@@ -19,6 +19,11 @@ private struct JamPlaylistPresenter: ViewModifier {
   @State private var saving = false
   @State private var created: JamPlaylist?
   @State private var failed = false
+  @State private var failureMessage = ""
+
+  private var libraryEditable: Bool {
+    JamPlaylistFeedback.shouldKeepOpen(ended: client.ended != nil, allowLibraryEdits: client.live?.allowLibraryEdits)
+  }
 
   func body(content: Content) -> some View {
     content
@@ -26,7 +31,15 @@ private struct JamPlaylistPresenter: ViewModifier {
       .onChange(of: client.playlistPicker?.id) {
         guard let picker = client.playlistPicker else { return }
         client.playlistPicker = nil
-        guard client.canEditLibrary, !saving else { return }
+        guard libraryEditable else { return }
+        if saving {
+          client.notice = "Still saving the new playlist. Try again in a moment."
+          return
+        }
+        guard client.canEditLibrary else {
+          client.notice = "Reconnecting to the host. Try again in a moment."
+          return
+        }
         if picker.tracks.isEmpty || picker.newName != nil {
           prepare(picker)
           if picker.snapshot { saving = true } else { asking = true }
@@ -35,7 +48,7 @@ private struct JamPlaylistPresenter: ViewModifier {
         }
       }
       .sheet(item: $sheet, onDismiss: {
-        if naming != nil && client.canEditLibrary { asking = true }
+        if naming != nil && libraryEditable { asking = true }
       }) { picker in
         JamPlaylistSheet(picker: picker) {
           prepare(picker)
@@ -48,15 +61,18 @@ private struct JamPlaylistPresenter: ViewModifier {
         .tint(.primary)
       }
       .alert("New Playlist", isPresented: $asking) {
-        TextField("", text: $name)
+        TextField("Playlist Name", text: $name)
         Button("Cancel", role: .cancel, action: reset)
         Button("Create") {
           name = JamPlaylistPicker.name(name)
-          guard !name.isEmpty, client.canEditLibrary else { return reset() }
+          guard !name.isEmpty, client.canEditLibrary else { return }
           UISelectionFeedbackGenerator().selectionChanged()
           saving = true
         }
         .keyboardShortcut(.defaultAction)
+        .disabled(JamPlaylistPicker.name(name).isEmpty || !client.canEditLibrary)
+      } message: {
+        if client.disconnected { Text("Reconnecting…") }
       }
       .alert(created.map { "Made “\($0.name)”" } ?? "Couldn’t Create the Playlist", isPresented: $failed) {
         Button("Cancel", role: .cancel, action: reset)
@@ -64,9 +80,9 @@ private struct JamPlaylistPresenter: ViewModifier {
           if created == nil && naming?.snapshot != true { asking = true } else { saving = true }
         }
         .keyboardShortcut(.defaultAction)
+        .disabled(!client.canEditLibrary)
       } message: {
-        if created == nil { Text("Check your connection and try again.") }
-        else { Text("Couldn’t add \(naming?.tracks.count == 1 ? "the song" : "the songs") to it. Try again.") }
+        Text(failureMessage)
       }
       // Use the window accent for the default button and cursor. An explicit
       // SwiftUI tint also recolors the labels inside the system alert.
@@ -77,8 +93,8 @@ private struct JamPlaylistPresenter: ViewModifier {
       .task(id: saving) {
         if saving, let naming { await create(naming) }
       }
-      .onChange(of: client.canEditLibrary) {
-        if !client.canEditLibrary {
+      .onChange(of: libraryEditable) {
+        if !libraryEditable {
           sheet = nil
           reset()
         }
@@ -89,6 +105,7 @@ private struct JamPlaylistPresenter: ViewModifier {
     naming = picker
     name = picker.suggestedName
     created = nil
+    failureMessage = ""
   }
 
   private func reset() {
@@ -98,11 +115,17 @@ private struct JamPlaylistPresenter: ViewModifier {
     saving = false
     created = nil
     failed = false
+    failureMessage = ""
   }
 
   // The alert owns the retry, including an already-created playlist. Do
   // not leave a second, generic error over the page behind the alert.
-  private func creationFailed(_: Error) {
+  private func creationFailed(_ error: Error?) {
+    if created == nil {
+      failureMessage = JamPlaylistFeedback.createFailure(error)
+    } else {
+      failureMessage = JamPlaylistFeedback.addFailure(error, trackCount: naming?.tracks.count)
+    }
     failed = true
     saving = false
   }
@@ -111,7 +134,12 @@ private struct JamPlaylistPresenter: ViewModifier {
     // Retrying an unsuccessful add reuses the playlist we already created.
     if created == nil {
       let playlist = await client.editLibrary(onFailure: creationFailed) { try await $0.createPlaylist(name: name) }
-      guard client.canEditLibrary, !Task.isCancelled else { return }
+      guard !Task.isCancelled else { return }
+      guard libraryEditable else { return reset() }
+      guard let playlist else {
+        if !failed { creationFailed(nil) }
+        return
+      }
       created = playlist
     }
     guard let playlist = created else { return }
@@ -119,10 +147,15 @@ private struct JamPlaylistPresenter: ViewModifier {
       open(playlist)
     } else {
       let added = await client.editLibrary(onFailure: creationFailed) {
-        try await $0.add(picker.tracks, to: playlist.id, skipDuplicates: true)
+        try await $0.add(picker.tracks, to: playlist.id, skipDuplicates: JamPlaylistPicker.skipDuplicatesOnNewPlaylist)
       }
-      guard client.canEditLibrary, !Task.isCancelled, added != nil else { return }
-      if picker.snapshot { client.savedPlaylist(playlist) }
+      guard !Task.isCancelled else { return }
+      guard libraryEditable else { return reset() }
+      guard added != nil else {
+        if !failed { creationFailed(nil) }
+        return
+      }
+      client.savedPlaylist(playlist)
     }
     reset()
   }
@@ -141,7 +174,14 @@ private struct JamPlaylistSheet: View {
   @State private var duplicates: JamPlaylistDuplicates?
   @State private var asking = false
   @State private var addedAny = false
+  @State private var skippedPlaylists: [String] = []
+  @State private var skippedMessage: String?
   @State private var error: String?
+
+  private var busy: Bool { step != nil }
+  private var libraryEditable: Bool {
+    JamPlaylistFeedback.shouldKeepOpen(ended: client.ended != nil, allowLibraryEdits: client.live?.allowLibraryEdits)
+  }
 
   /// A duplicate question suspends this step. Its buttons resume the same
   /// playlist or advance to the next. Closing the sheet cancels the task.
@@ -165,17 +205,18 @@ private struct JamPlaylistSheet: View {
             guard let id = chosen.first?.id, client.canEditLibrary, step == nil else { return }
             UISelectionFeedbackGenerator().selectionChanged()
             addedAny = false
+            skippedPlaylists = []
             error = nil
             step = .check(id)
           } label: {
             Image(systemName: "checkmark")
               .font(.system(size: 24))
-              .foregroundStyle(chosen.isEmpty || step != nil ? Color.jamMuted : .white)
+              .foregroundStyle(chosen.isEmpty || busy || !client.canEditLibrary ? Color.jamMuted : .white)
           }
-          .accessibilityLabel(chosen.count > 1 ? "Add to \(chosen.count) Playlists" : "Add")
+          .accessibilityLabel(busy ? "Adding to playlist" : chosen.count > 1 ? "Add to \(chosen.count) Playlists" : "Add")
           .buttonStyle(.glassProminent)
           .tint(scheme == .dark ? Color(RGB(106, 80, 196)) : .jamAccent)
-          .disabled(chosen.isEmpty || step != nil || !client.canEditLibrary)
+          .disabled(chosen.isEmpty || busy || !client.canEditLibrary)
         }
       }
     }
@@ -184,8 +225,20 @@ private struct JamPlaylistSheet: View {
       if !prompt.remaining.isEmpty { Button("Skip") { append(anyway: false) } }
       Button("Add Anyway") { append(anyway: true) }
     } message: { Text($0.message) }
+    .alert("Already in Playlist",
+           isPresented: Binding(get: { skippedMessage != nil }, set: { if !$0 { skippedMessage = nil } }),
+           presenting: skippedMessage) { _ in
+      Button("OK") {
+        skippedMessage = nil
+        if addedAny { dismiss() }
+      }
+    } message: { Text($0) }
     .task(id: step) {
-      guard let step, client.canEditLibrary else { return }
+      guard let step else { return }
+      guard client.canEditLibrary else {
+        if libraryEditable { fail(nil, disconnected: true) }
+        return
+      }
       switch step {
       case .check(let id): await check(id)
       case .append(let id, let anyway): await send(id, anyway: anyway)
@@ -197,6 +250,7 @@ private struct JamPlaylistSheet: View {
     let many = owned.count > 8 || footer.more
     let filter = JamLibraryQuery(many ? query : "")
     let matches = owned.filter { filter.matches($0.name) }
+    let interactive = !busy && client.canEditLibrary
     return Form {
       if let album = picker.album {
         Section {
@@ -212,6 +266,15 @@ private struct JamPlaylistSheet: View {
           .accessibilityElement(children: .combine)
         }
       }
+      if client.disconnected {
+        Section {
+          HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("Reconnecting…").font(.footnote).foregroundStyle(Color.jamMuted)
+          }
+          .listRowBackground(Color.clear)
+        }
+      }
       if let error {
         Section { Text(error).font(.footnote).foregroundStyle(.red).listRowBackground(Color.clear) }
       }
@@ -220,11 +283,12 @@ private struct JamPlaylistSheet: View {
           TextField("Find a playlist", text: $query)
             .accessibilityLabel("Find a playlist")
             .submitLabel(.done)
+            .disabled(!interactive)
         }
       }
       Section {
         Button {
-          guard step == nil else { return }
+          guard step == nil, client.canEditLibrary else { return }
           UISelectionFeedbackGenerator().selectionChanged()
           create()
         } label: {
@@ -235,8 +299,10 @@ private struct JamPlaylistSheet: View {
           }
           .frame(minHeight: 30)
           .contentShape(Rectangle())
+          .opacity(interactive ? 1 : 0.45)
         }
         .buttonStyle(.plain)
+        .disabled(!interactive)
       }
       if !matches.isEmpty || !footer.complete {
         Section {
@@ -251,7 +317,6 @@ private struct JamPlaylistSheet: View {
     }
     .listSectionSpacing(.compact)
     .scrollDismissesKeyboard(.interactively)
-    .disabled(!client.canEditLibrary)
     .onChange(of: owned.map(\.id)) { _, ids in
       if footer.complete, step == nil { chosen.removeAll { !ids.contains($0.id) } }
     }
@@ -259,8 +324,10 @@ private struct JamPlaylistSheet: View {
 
   private func row(_ playlist: JamPlaylist) -> some View {
     let selected = chosen.contains { $0.id == playlist.id }
+    let active = busy && chosen.first?.id == playlist.id
+    let dimmed = (busy && !active) || !client.canEditLibrary
     return Button {
-      guard step == nil else { return }
+      guard step == nil, client.canEditLibrary else { return }
       UISelectionFeedbackGenerator().selectionChanged()
       if selected { chosen.removeAll { $0.id == playlist.id } }
       else { chosen.append((playlist.id, playlist.name)) }
@@ -272,7 +339,7 @@ private struct JamPlaylistSheet: View {
           Text(plural(playlist.trackCount, "song")).font(.subheadline).foregroundStyle(Color.jamMuted)
         }
         Spacer(minLength: 8)
-        if step != nil, chosen.first?.id == playlist.id {
+        if active {
           ProgressView()
         } else if selected {
           Image(systemName: "checkmark").font(.system(size: 16)).foregroundStyle(Color.jamAccent)
@@ -280,8 +347,10 @@ private struct JamPlaylistSheet: View {
       }
       .frame(minHeight: 30)
       .contentShape(Rectangle())
+      .opacity(dimmed ? 0.45 : 1)
     }
     .buttonStyle(.plain)
+    .disabled(busy || !client.canEditLibrary)
     .accessibilityLabel("\(playlist.name), \(plural(playlist.trackCount, "song"))")
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
@@ -289,12 +358,16 @@ private struct JamPlaylistSheet: View {
   private func check(_ id: String) async {
     do {
       let playlist = try await client.api.playlist(id)
-      guard !Task.isCancelled, client.canEditLibrary else { return }
-      guard playlist.editable else { return fail() }
+      guard !Task.isCancelled else { return }
+      guard client.canEditLibrary else {
+        if libraryEditable { fail(nil, disconnected: true) }
+        return
+      }
+      guard playlist.editable else { return fail(nil) }
       duplicates = JamPlaylistDuplicates(picker.tracks, in: playlist)
       if duplicates != nil { asking = true } else { append(anyway: false) }
     } catch {
-      if !Task.isCancelled { fail() }
+      if !Task.isCancelled, libraryEditable { fail(error, disconnected: !client.canEditLibrary) }
     }
   }
 
@@ -304,21 +377,36 @@ private struct JamPlaylistSheet: View {
 
   private func send(_ id: String, anyway: Bool) async {
     let tracks = duplicates.map { anyway ? $0.requested : $0.remaining } ?? picker.tracks
-    let result = await client.editLibrary(onFailure: { _ in fail() }) {
+    var failureError: Error?
+    let result = await client.editLibrary(onFailure: { failureError = $0 }) {
       try await $0.add(tracks, to: id, skipDuplicates: !anyway)
     }
-    guard !Task.isCancelled, client.canEditLibrary, let result else { return }
-    if !anyway, let name = chosen.first?.name, let prompt = JamPlaylistDuplicates(tracks, after: result, name: name) {
-      duplicates = prompt
-      asking = true
+    guard !Task.isCancelled else { return }
+    guard let result else {
+      if libraryEditable { fail(failureError, disconnected: !client.canEditLibrary) }
       return
+    }
+    guard libraryEditable else { return }
+    if !anyway, let name = chosen.first?.name {
+      if let prompt = JamPlaylistDuplicates(tracks, after: result, name: name) {
+        duplicates = prompt
+        asking = true
+        return
+      }
+      if result.skipped == true {
+        skippedPlaylists.append(name)
+      }
     }
     advance(added: true)
   }
 
-  private func fail() {
-    error = chosen.first.map { "Couldn’t add to “\($0.name)”. Try again." } ?? "Couldn’t add to the playlist. Try again."
-    UIAccessibility.post(notification: .announcement, argument: error)
+  private func fail(_ error: Error?, disconnected: Bool = false) {
+    if disconnected {
+      self.error = "Disconnected while saving. Try again once reconnected."
+    } else {
+      self.error = JamPlaylistFeedback.addFailure(error, playlist: chosen.first?.name)
+    }
+    UIAccessibility.post(notification: .announcement, argument: self.error)
     step = nil
   }
 
@@ -327,6 +415,13 @@ private struct JamPlaylistSheet: View {
     duplicates = nil
     if !chosen.isEmpty { chosen.removeFirst() }
     step = chosen.first.map { .check($0.id) }
-    if step == nil && addedAny { dismiss() }
+    if step == nil {
+      if let message = JamPlaylistFeedback.skippedDuplicates(playlists: skippedPlaylists) {
+        skippedMessage = message
+        skippedPlaylists = []
+      } else if addedAny {
+        dismiss()
+      }
+    }
   }
 }

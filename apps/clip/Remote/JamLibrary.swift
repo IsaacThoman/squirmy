@@ -88,6 +88,10 @@ struct JamPlaylistPicker: Identifiable {
   /// name. Ordinary New Playlist actions still ask for a name first.
   var snapshot: Bool { newName != nil && !tracks.isEmpty && !suggestedName.isEmpty }
 
+  /// Brand-new playlists keep every requested song, including intentional
+  /// compilation or album duplicates.
+  static let skipDuplicatesOnNewPlaylist = false
+
   var suggestedName: String {
     Self.name(newName ?? album?.title ?? tracks.first?.title ?? "")
   }
@@ -103,6 +107,51 @@ struct JamPlaylistPicker: Identifiable {
       result.append(character)
     }
     return result
+  }
+}
+
+/// Guest-facing feedback and lifecycle rules for creating playlists and adding songs.
+enum JamPlaylistFeedback {
+  /// Momentary disconnects keep open playlist drafts alive with offline feedback.
+  /// Only session end or switching the shared Library to View Only dismisses.
+  static func shouldKeepOpen(ended: Bool, allowLibraryEdits: Bool?) -> Bool {
+    !ended && allowLibraryEdits == true
+  }
+
+  static func createFailure(_ error: Error?) -> String {
+    switch (error as? JamFailure)?.code {
+    case "too_many_playlists": "This library has reached its playlist limit."
+    case "rate_limited": "Too many requests. Try again in a moment."
+    default: "Check your connection and try again."
+    }
+  }
+
+  static func addFailure(_ error: Error?, playlist: String? = nil, trackCount: Int? = nil) -> String {
+    switch (error as? JamFailure)?.code {
+    case "playlist_full":
+      return playlist.map { "“\($0)” is full and can’t hold more songs." } ?? "This playlist is full and can’t hold more songs."
+    case "too_many_playlists":
+      return "This library has reached its playlist limit."
+    case "rate_limited":
+      return "Too many requests. Try again in a moment."
+    case "playlist_not_found":
+      return playlist.map { "“\($0)” is no longer available." } ?? "This playlist is no longer available."
+    default:
+      if let playlist { return "Couldn’t add to “\(playlist)”. Try again." }
+      if let trackCount { return "Couldn’t add \(trackCount == 1 ? "the song" : "the songs") to it. Try again." }
+      return "Couldn’t add to the playlist. Try again."
+    }
+  }
+
+  static func skippedDuplicates(playlists: [String]) -> String? {
+    switch playlists.count {
+    case 0: return nil
+    case 1: return "Songs already in “\(playlists[0])” were skipped."
+    default:
+      let quoted = playlists.map { "“\($0)”" }
+      let list = quoted.dropLast().joined(separator: ", ") + " and " + quoted.last!
+      return "Songs already in \(list) were skipped."
+    }
   }
 }
 
@@ -282,13 +331,17 @@ extension JamHomeShelves {
   }
 }
 
-/// One letter filters the loaded rows immediately. With two, the host can
-/// also find music beyond the last page, ranked within the shared Library.
+/// One letter filters the loaded rows immediately. With two searchable
+/// characters, the host can also find music beyond the last page, ranked
+/// within the shared Library. Punctuation-only queries like "!!!" stay on
+/// local matching so the server's alphanumeric matchKey never hides them.
 struct JamLibraryQuery: Equatable {
   let text: String
   private let terms: [Substring]
   var empty: Bool { terms.isEmpty }
-  var ranked: Bool { text.unicodeScalars.count >= 2 }
+  var ranked: Bool {
+    text.unicodeScalars.count >= 2 && JamSearchKey.normalized(text).unicodeScalars.count >= 2
+  }
 
   /// A one-letter filter still follows the list to its next page. Longer
   /// queries have a ranked answer. Playlists and mixes read their own index.
@@ -383,6 +436,17 @@ extension LibraryItem {
     }
     return jamByline
   }
+
+  /// Skeleton row count for loading previews; never collapses to 0 when trackCount is 0.
+  var previewSkeletonRows: Int {
+    switch self {
+    case .album(let album, _, _): album.trackCount > 0 ? album.trackCount : 8
+    case .artist: 5
+    case .playlist(let playlist, _, _): playlist.trackCount > 0 ? playlist.trackCount : 8
+    case .mix(let mix, _, _): mix.trackCount > 0 ? mix.trackCount : 8
+    case .liked: 8
+    }
+  }
 }
 
 /// Keep a scrolled list in place while another participant edits it. Cursors
@@ -396,17 +460,24 @@ struct JamLibraryPages<Row: Identifiable & Codable & Sendable>: Sendable where R
   // Keep the ID index with the cursor. Scrolling one page further shouldn't
   // have to read every previously loaded song to rebuild it.
   private var seen = Set<Row.ID>()
+  private var visitedCursors = Set<String>()
 
   func loaded(revision: Int, pageCount: Int, fetch: (String?) async throws -> Page<Row>) async throws -> Self {
     var result = self.revision == revision ? self : Self()
     while result.count < pageCount, result.count == 0 || result.cursor != nil {
       try Task.checkCancellation()
-      let next = try await fetch(result.cursor)
+      let current = result.cursor
+      if let current { result.visitedCursors.insert(current) }
+      let next = try await fetch(current)
       try Task.checkCancellation()
       for row in next.items where result.seen.insert(row.id).inserted { result.rows.append(row) }
       result.count += 1
       result.revision = revision
-      result.cursor = next.nextCursor == result.cursor ? nil : next.nextCursor
+      if let nextCursor = next.nextCursor, !nextCursor.isEmpty, !result.visitedCursors.contains(nextCursor) {
+        result.cursor = nextCursor
+      } else {
+        result.cursor = nil
+      }
     }
     return result
   }

@@ -22,11 +22,9 @@ struct JamCollectionPreview: View {
       .accessibilityLabel(item.jamTitle)
       .accessibilityAddTraits(.isHeader)
       switch item {
-      case .album(let album, _, _): JamSkeletonRows(count: album.trackCount, numbered: true)
-      case .artist: JamSkeletonRows(count: 5).padding(.top, 76)
-      case .playlist(let playlist, _, _): JamSkeletonRows(count: playlist.trackCount)
-      case .mix(let mix, _, _): JamSkeletonRows(count: mix.trackCount)
-      case .liked: JamSkeletonRows()
+      case .album: JamSkeletonRows(count: item.previewSkeletonRows, numbered: true)
+      case .artist: JamSkeletonRows(count: item.previewSkeletonRows).padding(.top, 76)
+      case .playlist, .mix, .liked: JamSkeletonRows(count: item.previewSkeletonRows)
       }
     }
     .padding(.top, layout?.header ?? 0)
@@ -450,11 +448,11 @@ private struct AlbumFooter: View {
 }
 
 private extension ArtistSongKind {
-  var byline: String {
+  func byline(host: String?) -> String {
     switch self {
     case .top: "Updates with the artist’s top songs"
     case .played: "Played in this listening session"
-    case .liked: "Updates as you like songs"
+    case .liked: host.map { "Updates with \($0)’s liked songs" } ?? "Updates with the host’s liked songs"
     }
   }
 }
@@ -674,7 +672,7 @@ struct ArtistSongs: View {
     return GeometryReader { bounds in
       JamNativeList(content: rows(songs, remaining: remaining), slots: [
         "header": AnyView(JamListHeader(item: .mix(mix, playedAt: nil, pinned: false), width: bounds.size.width,
-                                        byline: kind.byline)),
+                                        byline: kind.byline(host: client.live?.hostName))),
         "footer": complete
           ? AnyView(JamListFooter(count: songs.tracks.count, durationMs: songs.tracks.reduce(0) { $0 + $1.durationMs },
                                   message: kind.emptyMessage))

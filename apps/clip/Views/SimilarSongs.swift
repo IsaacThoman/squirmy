@@ -43,11 +43,11 @@ struct JamSimilarSongs: View {
   // Unlike the cover rails above, this title shares a row with the phone's
   // 44-point BrowseButton. At large text sizes the button wraps underneath.
   private var header: some View {
-    let title = Text("Similar Songs").font(.title2.bold()).foregroundStyle(ink.text).accessibilityAddTraits(.isHeader)
+    let title = Text("Similar Songs").font(.title2.bold()).foregroundStyle(ink.text).lineLimit(2).accessibilityAddTraits(.isHeader)
     let button = BrowseButton(label: "See all similar songs", icon: "chevron.right", title: "See All",
                               textColor: ink.text, accentColor: ink.muted, action: seeAll)
     return ViewThatFits(in: .horizontal) {
-      HStack(spacing: 0) { title.fixedSize(); Spacer(minLength: 10); button.fixedSize() }
+      HStack(spacing: 0) { title.lineLimit(1).fixedSize(); Spacer(minLength: 10); button.fixedSize() }
       VStack(alignment: .leading, spacing: 2) { title; button }.frame(maxWidth: .infinity, alignment: .leading)
     }
   }
