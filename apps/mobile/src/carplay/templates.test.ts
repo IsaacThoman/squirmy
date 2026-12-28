@@ -72,7 +72,7 @@ describe('CarPlay browse templates', () => {
     const [chips, rail] = visibleRows(result);
     expect(chips).toMatchObject({ id: 'chips:jump-back-in', title: '', chips: true });
     expect(chips?.images?.slice(0, 3)).toEqual([
-      { id: 'home:jump-back-in:artist:artist', title: 'Daine', imageUrl: 'file:///row-cover.webp', icon: 'person.crop.circle', round: true, enabled: true },
+      { id: 'home:jump-back-in:artist:artist', title: 'Daine', imageUrl: 'file:///chip-cover.webp', icon: 'person.crop.circle', round: true, enabled: true },
       { id: 'home:jump-back-in:liked', title: 'Liked Songs', imageUrl: undefined, icon: 'heart.fill', round: undefined, enabled: true },
       { id: 'home:jump-back-in:mix:mix', title: 'Mix 1', imageUrl: undefined, icon: 'music.note.list', round: undefined, enabled: false },
     ]);

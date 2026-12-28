@@ -107,13 +107,38 @@ export async function listPlaylists(userId: string, query: PageQuery, options: {
   return toPage(playlistOrdering, rows, query.limit, await playlistSummaries(rows.slice(0, query.limit).map((row) => row.id), userId))
 }
 
+type PlaylistHeadRow = {
+  id: string
+  name: string
+  description: string | null
+  ownerId: string
+  ownerName: string
+  isPublic: boolean
+  updatedAt: string
+  folderId: string | null
+  collaboratorRole: 'add' | 'edit' | null
+  customCover: boolean
+  cover: Artwork | null
+  collaborative: boolean
+}
+
 /** A playlist with its items. Visible to its owner, collaborators and, when public, all users. */
 export async function getPlaylist(userId: string, id: string): Promise<PlaylistDetail> {
-  const [[row], [summary], items] = await Promise.all([
-    db.execute<{ collaborative: boolean }>(sql`
-      select exists (select 1 from playlist_collaborators c where c.playlist_id = p.id) as collaborative
-      from playlists p where p.id = ${id} and ${playlistVisibleTo(userId)}`),
-    playlistSummaries([id], userId),
+  const role = sql`(select case when c.can_edit then 'edit' else 'add' end
+    from playlist_collaborators c where c.playlist_id = p.id and c.user_id = ${userId})`
+  const [[head], items] = await Promise.all([
+    db.execute<PlaylistHeadRow>(sql`
+      select p.id, p.name, p.description, p.owner_id as "ownerId", coalesce(u.display_name, u.username) as "ownerName",
+        p.is_public as "isPublic", ${isoTime('p.updated_at')} as "updatedAt",
+        case when p.owner_id = ${userId} then p.folder_id end as "folderId",
+        ${role} as "collaboratorRole",
+        (p.artwork_asset_id is not null) as "customCover",
+        case when custom.id is not null then json_build_object('id', custom.id, 'color', custom.color, 'thumbhash', custom.thumbhash) end as cover,
+        exists (select 1 from playlist_collaborators c where c.playlist_id = p.id) as collaborative
+      from playlists p
+      join users u on u.id = p.owner_id
+      left join assets custom on custom.id = p.artwork_asset_id and ${servable('custom')}
+      where p.id = ${id} and ${playlistVisibleTo(userId)}`),
     db.execute<{ id: string; recordingId: string; albumId: string | null; addedAt: string; addedByName: string | null }>(sql`
       select i.id, i.recording_id as "recordingId", i.album_id as "albumId", ${isoTime('i.added_at')} as "addedAt",
         coalesce(u.display_name, u.username) as "addedByName"
@@ -123,15 +148,29 @@ export async function getPlaylist(userId: string, id: string): Promise<PlaylistD
       where i.playlist_id = ${id} and ${playlistVisibleTo(userId)}
       order by i.position, i.id`),
   ])
-  if (!row || !summary) throw playlistNotFound()
+  if (!head) throw playlistNotFound()
   const tracks = await alignedTrackSummaries(userId, items.map((item) => ({ id: item.recordingId, albumId: item.albumId })))
+  const detailItems: PlaylistDetail['items'] = []
+  let durationMs = 0
+  const seenCovers = new Set<string>()
+  const mosaic: Artwork[] = []
+  for (const [index, item] of items.entries()) {
+    const track = tracks[index]
+    if (!track) continue
+    detailItems.push({ itemId: item.id, addedAt: item.addedAt, addedByName: item.addedByName, track })
+    durationMs += track.durationMs
+    if (!head.cover && mosaic.length < 4 && item.albumId && track.album?.artwork && !seenCovers.has(track.album.artwork.id)) {
+      seenCovers.add(track.album.artwork.id)
+      mosaic.push(track.album.artwork)
+    }
+  }
+  const { cover, ...rest } = head
   return {
-    ...summary,
-    collaborative: row.collaborative,
-    items: items.flatMap((item, index) => {
-      const track = tracks[index]
-      return track ? [{ itemId: item.id, addedAt: item.addedAt, addedByName: item.addedByName, track }] : []
-    }),
+    ...rest,
+    trackCount: detailItems.length,
+    durationMs,
+    artworks: cover ? [cover] : mosaic,
+    items: detailItems,
   }
 }
 

@@ -83,23 +83,23 @@ async function loadHome(userId: string, { tz }: HomeQuery = {}): Promise<HomeRes
   const pickArtistIds = picks
     ? [...new Set([...picks.becauseArtistIds, ...(picks.becauseArtistId ? [picks.becauseArtistId] : []), ...picks.topArtistIds])]
     : []
-  const [mixes, jump, pickArtistById, rediscover, mostPlayed, playlists, customMixes, recentlyAdded, newReleases, wanted, daypart] = await Promise.all([
+  const [mixes, jumpPlaces, pickArtistById, rediscover, mostPlayed, playlists, customMixes, recentlyAdded, newReleases, wanted, daypart] = await Promise.all([
     madeForYouMixes(userId, picks?.madeForYouSlugs),
-    jumpBackIn(userId, requester),
+    db.execute<Place>(jumpBackInQuery(userId)),
     pickArtistIds.length ? artistSummaryMap(pickArtistIds, userId) : Promise.resolve(new Map()),
     picks ? trackSummaries(userId, picks.rediscover).then(async (tracks) => {
       const blocked = blockedArtists.size > 0 ? await blockedRecordingsFor(userId, tracks.map((track) => track.id)) : new Set<string>()
       return tracks.filter((track) => !blocked.has(track.id) && playable(track)).slice(0, RAIL)
     }) : [],
-    mostPlayedTracks(userId, allowsExplicit, blockedArtists, mostPlayedWindow),
+    mostPlayedTracks(userId, allowsExplicit, blockedArtists, mostPlayedWindow, playable),
     listPlaylists(userId, { limit: RAIL }, { ownOnly: true }),
     listCustomMixes(userId, { limit: RAIL }),
     listLibraryAlbums(null, { sort: 'recent', limit: RAIL }),
     newReleaseAlbumIds(userId, RAIL).then(albumSummaries),
     wantlistEnabled ? homeWantedAlbums(userId) : [],
     tz && picks ? daypartFit(picks.hourly, tz) : null,
-    queueHomePicksWhenDue(userId, picks, picks?.madeForYouSlugs.length ?? 0),
   ])
+  void queueHomePicksWhenDue(userId, picks, picks?.madeForYouSlugs.length ?? 0).catch(() => {})
   const because = picks
     ? picks.becauseArtistIds.flatMap((id) => { const artist = pickArtistById.get(id); return artist && !artist.blocked ? [artist] : [] })
     : []
@@ -125,6 +125,13 @@ async function loadHome(userId: string, { tz }: HomeQuery = {}): Promise<HomeRes
     userId, slug: 'most-played', tracks: mostPlayed.tracks, generatedAt: mostPlayed.generatedAt,
     liked: likedHomeMixIds.has(homeMixId(userId, 'most-played')), blockedArtists, mostPlayedWindow,
   })
+  const precomputedMixes = new Map<string, MixSummary>([
+    [rediscoverMix.id, rediscoverMix],
+    [mostPlayedMix.id, mostPlayedMix],
+    ...mixes.map((one) => [one.mix.id, one.mix] as const),
+    ...customMixes.items.map((mix) => [mix.id, mix] as const),
+  ])
+  const jump = await hydrateJumpBackIn(userId, requester, jumpPlaces, precomputedMixes)
   const personal: { section: HomeSection; cards: string[][] }[] = [
     { section: { kind: 'items', id: 'made-for-you', title: 'Made for you', items: orderedMixes.map(mixItem) }, cards: rankedMixes.map((one) => one.artistIds) },
     {
@@ -183,6 +190,7 @@ async function mostPlayedTracks(
   allowed: boolean,
   blockedArtists: ReadonlySet<string>,
   window: MostPlayedWindow,
+  playable: (track: TrackSummary) => boolean,
 ): Promise<{ tracks: TrackSummary[]; generatedAt: Date }> {
   const rows = await db.execute<{ id: string; albumId: string | null; lastPlayed: Date | string }>(mostPlayedQuery(userId, window))
   const latest = rows.reduce((max, row) => {
@@ -192,7 +200,7 @@ async function mostPlayedTracks(
   const tracks = withoutExplicit(await trackSummaries(userId, rows), allowed)
   const blocked = blockedArtists.size > 0 ? await blockedRecordingsFor(userId, tracks.map((track) => track.id)) : new Set<string>()
   return {
-    tracks: tracks.filter((track) => !track.blocked && !blocked.has(track.id) && !track.artists.some((artist) => blockedArtists.has(artist.id))),
+    tracks: tracks.filter((track) => !blocked.has(track.id) && playable(track)),
     generatedAt: latest > 0 ? new Date(latest) : new Date(0),
   }
 }
@@ -231,20 +239,25 @@ export const jumpBackInQuery = (userId: string) => sql`
  * row on Home or the history names no place. What the user can no longer open is left out
  * (`opens`), and so is an album with nothing they can play now.
  */
-async function jumpBackIn(userId: string, requester: boolean): Promise<HomeItem[]> {
-  const places = await db.execute<Place>(jumpBackInQuery(userId))
+async function hydrateJumpBackIn(
+  userId: string,
+  requester: boolean,
+  places: readonly Place[],
+  knownMixes: ReadonlyMap<string, MixSummary>,
+): Promise<HomeItem[]> {
   const idsOf = (kind: Place['kind']) => places.flatMap((place) => (place.kind === kind ? [place.id] : []))
-  const [albums, artists, playlists, mixes] = await Promise.all([
+  const missingMixIds = idsOf('mix').filter((id) => !knownMixes.has(id))
+  const [albums, artists, playlists, fetchedMixes] = await Promise.all([
     albumSummaries(idsOf('album')),
     artistSummaries(idsOf('artist'), userId),
     playlistSummaries(idsOf('playlist'), userId),
-    mixSummaries(userId, idsOf('mix')),
+    missingMixIds.length ? mixSummaries(userId, missingMixIds) : [],
   ])
   const opensAlbum = (album: AlbumSummary) => album.availability !== 'none' && (album.availability !== 'on_demand' || requester)
   const albumOf = new Map(albums.filter(opensAlbum).map((album) => [album.id, album]))
   const artistOf = new Map(artists.map((artist) => [artist.id, artist]))
   const playlistOf = new Map(playlists.map((playlist) => [playlist.id, playlist]))
-  const mixOf = new Map(mixes.map((mix) => [mix.id, mix]))
+  const mixOf = new Map<string, MixSummary>([...knownMixes, ...fetchedMixes.map((mix) => [mix.id, mix] as const)])
 
   const itemOf = (place: Place): HomeItem | undefined => {
     switch (place.kind) {

@@ -689,6 +689,8 @@ export async function mixSummaries(userId: string, ids: readonly string[]): Prom
   return ids.flatMap((id) => byId.get(id) ?? [])
 }
 
+const OPENED_AT_TOUCH_MS = 60 * 60_000
+
 /**
  * One of the user's mixes with the songs they can play now, in play order. A Similar songs
  * mix counts as opened, and is made again first when it was made on an earlier day.
@@ -701,18 +703,17 @@ export async function mixDetail(userId: string, id: string): Promise<MixDetail> 
   const [[row], [custom], [preset], artistRows, [similar]] = await Promise.all([
     db.select().from(mixes).where(and(eq(mixes.id, id), eq(mixes.userId, userId))),
     db.select().from(customMixes).where(and(eq(customMixes.id, id), eq(customMixes.userId, userId))),
-    db.update(presetMixes).set({ openedAt: sql`now()` })
-      .where(and(eq(presetMixes.id, id), eq(presetMixes.userId, userId)))
-      .returning(),
+    db.select().from(presetMixes).where(and(eq(presetMixes.id, id), eq(presetMixes.userId, userId))),
     artistMixRows(userId, [id]),
-    db.update(similarMixes).set({ openedAt: sql`now()` })
-      .where(and(eq(similarMixes.id, id), eq(similarMixes.userId, userId)))
-      .returning(),
+    db.select().from(similarMixes).where(and(eq(similarMixes.id, id), eq(similarMixes.userId, userId))),
   ])
   if (row) return mixDetailOf(userId, row)
   if (custom) return mixDetailOf(userId, custom)
   if (preset) {
     const refreshed = await refreshPresetMix(userId, preset)
+    if (refreshed === preset && Date.now() - preset.openedAt.getTime() >= OPENED_AT_TOUCH_MS) {
+      await db.update(presetMixes).set({ openedAt: sql`now()` }).where(and(eq(presetMixes.id, id), eq(presetMixes.userId, userId)))
+    }
     const detail = await mixDetailOf(userId, refreshed)
     const definition = findPresetDefinition(refreshed.slug)
     return definition ? { ...detail, config: definition.config } : detail
@@ -721,6 +722,12 @@ export async function mixDetail(userId: string, id: string): Promise<MixDetail> 
     const [artist] = await hydrateArtistMixRows(userId, artistRows)
     if (artist) return artist
   }
-  if (similar) return mixDetailOf(userId, await refreshSimilarMix(userId, similar))
+  if (similar) {
+    const refreshed = await refreshSimilarMix(userId, similar)
+    if (refreshed === similar && Date.now() - similar.openedAt.getTime() >= OPENED_AT_TOUCH_MS) {
+      await db.update(similarMixes).set({ openedAt: sql`now()` }).where(and(eq(similarMixes.id, id), eq(similarMixes.userId, userId)))
+    }
+    return mixDetailOf(userId, refreshed)
+  }
   throw notFound('No such mix')
 }

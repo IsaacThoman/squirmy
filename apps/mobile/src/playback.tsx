@@ -489,7 +489,6 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           holdingBackgroundTime = hold.backgroundTime;
           void NowPlaying?.holdBackgroundTime(hold.backgroundTime);
         }
-        refreshQueuePosition();
       };
       const stopHolding = client.subscribe(holdWhilePlaying);
       const stopHoldingEngine = engine.subscribe(holdWhilePlaying);

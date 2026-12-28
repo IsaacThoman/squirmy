@@ -85,8 +85,12 @@ final class WebSockets: NSObject, URLSessionWebSocketDelegate, @unchecked Sendab
   func send(id: Int, message: URLSessionWebSocketTask.Message) {
     guard let task = lock.withLock({ tasks[id] }) else { return }
     task.send(message) { [weak self] error in
-      // A failed send means the connection failed; the task's completion closes the socket.
-      if let error { self?.emit?("error", ["id": id, "message": error.localizedDescription]) }
+      guard let self, let error else { return }
+      let isClosing = self.lock.withLock { self.closing[id] != nil }
+      if !isClosing {
+        // A failed send means the connection failed; the task's completion closes the socket.
+        self.emit?("error", ["id": id, "message": error.localizedDescription])
+      }
     }
   }
 

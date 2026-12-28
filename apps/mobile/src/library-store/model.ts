@@ -903,17 +903,23 @@ export class LibraryIndex {
     const v2 = this.mixes.size;
     const v3 = this.libraryVersion;
     const cached = this.composed.get('mixes') as Composed<readonly MixSummary[]> | undefined;
-    if (cached && cached.v1 === v1 && cached.v2 === v2 && cached.v3 === v3) return cached.value;
+    if (cached && cached.from[0] === this.localPins && cached.v1 === v1 && cached.v2 === v2 && cached.v3 === v3) return cached.value;
+    let effectivePins = library.pins;
+    if (this.localPins.size) {
+      const keptPins = library.pins.filter(id => this.localPins.get(id) !== false);
+      const addedPins = [...this.localPins.entries()].filter(([, pinned]) => pinned).map(([id]) => id).reverse().filter(id => !keptPins.includes(id));
+      effectivePins = [...addedPins, ...keptPins];
+    }
     const seen = new Set<string>();
     const rows: SyncMix[] = [];
-    for (const id of [...library.pins, ...(library.order.recent ?? []), ...this.mixes.keys()]) {
+    for (const id of [...effectivePins, ...(library.order.recent ?? []), ...this.mixes.keys()]) {
       if (seen.has(id)) continue;
       const row = this.mixes.get(id);
       if (!row) continue;
       seen.add(id);
       rows.push(row);
     }
-    return this.compose('mixes', rows, v1, v2, v3, 0, () => rows.map(row => this.mixSummary(row)));
+    return this.compose('mixes', [this.localPins, ...rows], v1, v2, v3, 0, () => rows.map(row => this.mixSummary(row)));
   }
 
   /** Cached per-row playlist and mix summaries so unchanged entries keep object identity. */

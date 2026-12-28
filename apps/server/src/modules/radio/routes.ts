@@ -57,16 +57,28 @@ export async function radioRoutes(app: FastifyInstance) {
     const query = MixDiscoverQuery.parse(request.query)
     return cachedRead(request, reply, { userId, tags: mixPage }, (): Promise<MixDiscoverResponse> => discoverMixes(userId, query))
   })
-  app.get('/mixes/preset/:slug', async (request): Promise<MixDetail> =>
-    openPresetMix(requireUser(request).id, SlugParams.parse(request.params).slug))
+  app.get('/mixes/preset/:slug', async (request, reply) => {
+    const userId = requireUser(request).id
+    const { slug } = SlugParams.parse(request.params)
+    return cachedRead(request, reply, { userId, tags: mixPage }, (): Promise<MixDetail> => openPresetMix(userId, slug))
+  })
 
   // Similar songs mixes (before `/mixes/:id`). GET: to a client it is a read, made once a day.
-  app.get('/mixes/track/:id', async (request): Promise<MixDetail> =>
-    openSimilarMix(requireUser(request).id, 'track', IdParams.parse(request.params).id))
-  app.get('/mixes/album/:id', async (request): Promise<MixDetail> =>
-    openSimilarMix(requireUser(request).id, 'album', IdParams.parse(request.params).id))
-  app.get('/mixes/artist/:id', async (request): Promise<MixDetail> =>
-    openSimilarMix(requireUser(request).id, 'artist', IdParams.parse(request.params).id))
+  app.get('/mixes/track/:id', async (request, reply) => {
+    const userId = requireUser(request).id
+    const { id } = IdParams.parse(request.params)
+    return cachedRead(request, reply, { userId, tags: mixPage }, (): Promise<MixDetail> => openSimilarMix(userId, 'track', id))
+  })
+  app.get('/mixes/album/:id', async (request, reply) => {
+    const userId = requireUser(request).id
+    const { id } = IdParams.parse(request.params)
+    return cachedRead(request, reply, { userId, tags: mixPage }, (): Promise<MixDetail> => openSimilarMix(userId, 'album', id))
+  })
+  app.get('/mixes/artist/:id', async (request, reply) => {
+    const userId = requireUser(request).id
+    const { id } = IdParams.parse(request.params)
+    return cachedRead(request, reply, { userId, tags: mixPage }, (): Promise<MixDetail> => openSimilarMix(userId, 'artist', id))
+  })
 
   // Any mix owned by the user (daily, live Home, Similar songs, or custom).
   app.get('/mixes/:id', async (request, reply) => {

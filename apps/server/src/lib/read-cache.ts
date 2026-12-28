@@ -23,13 +23,13 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 import { getConfig } from '../config.js'
 import { etagMatches, revalidate, weakEtag } from './conditional.js'
 
-/** The first element of a `queryKeys` key: what changed. */
+/** The first element of a `queryKeys` key: what changed (plus narrow sub-roots for hot lists). */
 export type CacheTag =
-  | 'home' | 'library' | 'album' | 'artist' | 'track' | 'search' | 'likes' | 'playlists' | 'history' | 'wants' | 'blocked-artists' | 'mixes'
+  | 'home' | 'library' | 'library-items' | 'album' | 'artist' | 'track' | 'search' | 'likes' | 'playlists' | 'playlists-list' | 'history' | 'wants' | 'blocked-artists' | 'mixes'
 
 /** Key roots that never change what a cached read returns. */
 const unrelated = new Set(['admin', 'settings', 'scrobbling', 'me', 'lyrics', 'uploads'])
-const known = new Set<string>(['home', 'library', 'album', 'artist', 'track', 'search', 'likes', 'playlists', 'history', 'wants', 'blocked-artists', 'mixes'])
+const known = new Set<string>(['home', 'library', 'library-items', 'album', 'artist', 'track', 'search', 'likes', 'playlists', 'playlists-list', 'history', 'wants', 'blocked-artists', 'mixes'])
 
 const ttlMs = 5 * 60_000
 /** A dropped entry that was read this recently is computed again in the background. */
@@ -87,12 +87,15 @@ const byOwner = new Map<string, Set<string>>()
 const byUser = new Map<string, Set<string>>()
 const byTag = new Map<CacheTag, Set<string>>()
 let storedBytes = 0
-/** Bumped by every drop, so a read that overlapped one knows not to store its result. */
-let globalGeneration = 0
-const userGenerations = new Map<string, number>()
 export type CatalogStubChanges = { entities: Set<string>; discographies: Set<string> }
 type LoadedRead = { body: string; rawBytes: number; etag: string }
-type Flight = { pending: Promise<LoadedRead>; catalogChanges: CatalogStubChanges }
+type Flight = {
+  userId: string
+  tags: readonly CacheTag[]
+  dropped: boolean
+  pending: Promise<LoadedRead>
+  catalogChanges: CatalogStubChanges
+}
 const inFlight = new Map<string, Flight>()
 const rewarmTimers = new Map<string, NodeJS.Timeout>()
 const rewarmQueue = new Map<string, RewarmTask>()
@@ -103,8 +106,7 @@ function maxBytes() {
   return (config.SQUIRMY_READ_CACHE_MB ?? (config.NODE_ENV === 'test' ? 0 : 64)) * 1024 * 1024
 }
 
-const generationOf = (userId: string) => `${globalGeneration}:${userGenerations.get(userId) ?? 0}`
-const pageRead = /\|\/api\/v1\/(?:artists|albums)\/([^/?]+)(\/releases)?(?:\?|$)/
+const pageRead = /\|\/api\/v1\/(?:artists|albums|playlists|mixes)\/([^/?]+)(\/releases)?(?:\?|$)/
 /** Roots of entity keys (`['album', id]`): an invalidation of one drops only the reads that show it. */
 const entityRoots = new Set(['album', 'artist', 'track'])
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -251,12 +253,19 @@ async function compressedBody(key: string, entry: Entry, encoding: CompressedEnc
   return run
 }
 
-async function load(key: string, userId: string, tags: readonly CacheTag[], compute: Compute, rewarm: boolean, keep?: (result: unknown) => boolean) {
-  const generation = generationOf(userId)
-  const flightKey = `${generation}|${key}`
+async function load(
+  key: string,
+  flightKey: string,
+  userId: string,
+  tags: readonly CacheTag[],
+  compute: Compute,
+  rewarm: boolean,
+  keep?: (result: unknown) => boolean,
+) {
   const existing = inFlight.get(flightKey)
-  if (existing) return existing.pending
+  if (existing && !existing.dropped) return existing.pending
   const catalogChanges: CatalogStubChanges = { entities: new Set(), discographies: new Set() }
+  let flight!: Flight
   const pending = (async () => {
     const result = await compute()
     const body = JSON.stringify(result)
@@ -266,13 +275,16 @@ async function load(key: string, userId: string, tags: readonly CacheTag[], comp
     // A detail page supplies the resolved id when the URL named a redirect.
     const owner = page && !page[2] ? (result as { id: string }).id : page?.[1]
     const ids = idsIn(body)
-    if (generationOf(userId) === generation && !showsCatalogChanges(ids, owner, catalogChanges) && (keep?.(result) ?? true)) {
+    if (!flight.dropped && !showsCatalogChanges(ids, owner, catalogChanges) && (keep?.(result) ?? true)) {
       const now = Date.now()
       store(key, { userId, tags, owner, ids, body, rawBytes, bytes: rawBytes, etag, expiresAt: now + ttlMs, readAt: now, rewarm: rewarm ? compute : undefined })
     }
     return { body, rawBytes, etag }
-  })().finally(() => inFlight.delete(flightKey))
-  inFlight.set(flightKey, { pending, catalogChanges })
+  })().finally(() => {
+    if (inFlight.get(flightKey) === flight) inFlight.delete(flightKey)
+  })
+  flight = { userId, tags, dropped: false, pending, catalogChanges }
+  inFlight.set(flightKey, flight)
   return pending
 }
 
@@ -309,7 +321,10 @@ export async function cachedRead(request: FastifyRequest, reply: FastifyReply, r
     answer = hit
     entry = hit
   } else {
-    answer = await load(key, read.userId, read.tags, compute, read.rewarm ?? false, read.keep)
+    // Coalesce in-flight work by raw request URL so a `?wait=15000` follow-pending request
+    // never stalls a normal `wait=0` request, while finished entries share `key`.
+    const flightKey = `${read.userId}|${request.url}`
+    answer = await load(key, flightKey, read.userId, read.tags, compute, read.rewarm ?? false, read.keep)
     const stored = entries.get(key)
     if (stored && stored.etag === answer.etag) entry = stored
   }
@@ -343,7 +358,7 @@ function drainRewarms() {
     rewarmQueue.delete(key)
     if (entries.has(key) || maxBytes() === 0) continue
     activeRewarms++
-    void load(key, task.userId, task.tags, task.compute, true)
+    void load(key, key, task.userId, task.tags, task.compute, true)
       .then(() => { const stored = entries.get(key); if (stored) stored.readAt = task.readAt })
       .catch(() => {})
       .finally(() => {
@@ -418,7 +433,14 @@ export function dropCachedReads(target: Target | readonly Target[], keys: readon
     const root = String(key[0])
     if (unrelated.has(root)) continue
     const id = key[1]
-    if (entityRoots.has(root) && typeof id === 'string' && uuid.test(id)) {
+    if (root === 'library' && key.length === 2 && id === 'items') {
+      roots.add('library-items')
+    } else if (root === 'playlists' && typeof id === 'string' && uuid.test(id)) {
+      shown.add(id)
+      roots.add('playlists-list')
+    } else if (root === 'home' && id === 'mix' && typeof key[2] === 'string' && uuid.test(key[2])) {
+      shown.add(key[2])
+    } else if (entityRoots.has(root) && typeof id === 'string' && uuid.test(id)) {
       shown.add(id)
     } else roots.add(root)
   }
@@ -435,19 +457,20 @@ export function dropCachedReads(target: Target | readonly Target[], keys: readon
   const targets: readonly Target[] = Array.isArray(target) ? target : [target as Target]
   const global = targets.some((one) => one === 'all' || one === 'admins')
   const users = global ? null : new Set(targets.flatMap((one) => typeof one === 'object' ? [one.user] : []))
-  if (roots.size > 0) {
-    if (global) globalGeneration++
-    if (users) for (const user of users) userGenerations.set(user, (userGenerations.get(user) ?? 0) + 1)
-  }
-  // A read computing meanwhile is not stored when it shows one of them (any user's: an
-  // entity change is everyone's).
-  if (inFlight.size > 0 && (shown.size > 0 || related.length > 0)) {
-    for (const { catalogChanges } of inFlight.values()) {
-      for (const id of shown) {
-        catalogChanges.entities.add(id)
-        catalogChanges.discographies.add(id)
+  // Mark matching in-flight reads so they are not stored if their tags or entities changed meanwhile.
+  if (inFlight.size > 0) {
+    for (const flight of inFlight.values()) {
+      const targetMatches = global || (users?.has(flight.userId) ?? false)
+      if (targetMatches && (everything || (roots.size > 0 && flight.tags.some((tag) => roots.has(tag))))) {
+        flight.dropped = true
       }
-      for (const id of related) catalogChanges.discographies.add(id)
+      if (shown.size > 0 || related.length > 0) {
+        for (const id of shown) {
+          flight.catalogChanges.entities.add(id)
+          flight.catalogChanges.discographies.add(id)
+        }
+        for (const id of related) flight.catalogChanges.discographies.add(id)
+      }
     }
   }
   if (entries.size === 0) return
@@ -528,7 +551,7 @@ export function clearReadCache() {
   byUser.clear()
   byTag.clear()
   storedBytes = 0
-  globalGeneration++
+  for (const flight of inFlight.values()) flight.dropped = true
   for (const timer of rewarmTimers.values()) clearTimeout(timer)
   rewarmTimers.clear()
   rewarmQueue.clear()

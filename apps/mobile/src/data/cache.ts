@@ -1,6 +1,7 @@
 import { dehydrate, hashKey, type Query, type QueryClient, type QueryCacheNotifyEvent } from '@tanstack/react-query';
 import Storage from 'expo-sqlite/kv-store';
 import { AppState } from 'react-native';
+import { getCarPlayState, subscribeCarPlay } from '../carplay/state';
 import { libraryStoreOf } from '../library-store/registry';
 import { firstPagesOnly, isDetailKey, keptPages, type SavedPage } from './cacheBudget';
 import { dataSerialiser, decodeSaved, encodeSaved, hydrateSaved, saveLimits, serialiseQueries, withSavedParts, type SavedQueries } from './cacheFormat';
@@ -118,6 +119,12 @@ export function restorePages(queryClient: QueryClient, buster: string): Promise<
     if (removal !== removals) return;
     const pages: SavedPages = { buster, index, written: new Map() };
     saved = pages;
+    // Retroactively hydrate detail queries that mounted while the page index was still loading.
+    for (const query of queryClient.getQueryCache().getAll()) {
+      if (!pages.index.has(query.queryHash)) continue;
+      if (query.state.data === undefined) readPage(queryClient, pages, query.queryHash);
+      else if (query.state.dataUpdatedAt === 0) addSavedParts(query, pages);
+    }
     stopOnDemand = queryClient.getQueryCache().subscribe(event => {
       if (event.type !== 'added' || !pages.index.has(event.query.queryHash)) return;
       if (event.query.state.data === undefined) readPage(queryClient, pages, event.query.queryHash);
@@ -140,6 +147,21 @@ function readLine(pages: SavedPages, hash: string): string | null {
   }
   if (line === null) pages.index.delete(hash);
   return line;
+}
+
+/**
+ * Synchronously reads and hydrates a saved v4 detail page into `queryClient` when its index is
+ * ready and the page is not in memory yet, returning the cached data if present.
+ */
+export function peekSavedPage<T>(queryClient: QueryClient, queryKey: readonly unknown[]): T | undefined {
+  const existing = queryClient.getQueryData<T>(queryKey);
+  if (existing !== undefined) return existing;
+  const pages = saved;
+  if (!pages) return undefined;
+  const hash = hashKey(queryKey);
+  if (!pages.index.has(hash)) return undefined;
+  readPage(queryClient, pages, hash);
+  return queryClient.getQueryData<T>(queryKey);
 }
 
 /** Puts the saved page `hash` into its query, which has just been made with no data. */
@@ -239,6 +261,12 @@ export function saveCache(queryClient: QueryClient, buster: string): CacheSaver 
   const app = AppState.addEventListener('change', status => {
     if (status !== 'active' && timer !== undefined) save();
   });
+  let wasCarPlayActive = getCarPlayState().active;
+  const stopCarPlay = subscribeCarPlay(() => {
+    const active = getCarPlayState().active;
+    if (wasCarPlayActive && !active && timer !== undefined) save();
+    wasCarPlayActive = active;
+  });
   const stop = () => {
     if (stopped) return;
     stopped = true;
@@ -246,6 +274,7 @@ export function saveCache(queryClient: QueryClient, buster: string): CacheSaver 
     timer = undefined;
     unsubscribe();
     app.remove();
+    stopCarPlay();
   };
   return {
     stop,

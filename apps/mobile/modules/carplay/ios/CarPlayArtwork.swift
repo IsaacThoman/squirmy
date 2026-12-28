@@ -1,28 +1,68 @@
 import ImageIO
 import UIKit
 
+private let carPlayDecodeQueue = DispatchQueue(
+  label: "squirmy.carplay.artwork.decode", qos: .userInitiated, attributes: .concurrent
+)
+private let carPlayDecodeLimit = DispatchSemaphore(value: 4)
+
 @MainActor
 final class CarPlayArtwork {
   private static var placeholders: [String: UIImage] = [:]
+  private static let diskCache: URLCache = {
+    let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+    let dir = base?.appendingPathComponent("SquirmyCarPlayArtwork", isDirectory: true)
+    return URLCache(memoryCapacity: 16 * 1024 * 1024, diskCapacity: 64 * 1024 * 1024, directory: dir)
+  }()
+
   private let cache = NSCache<NSString, UIImage>()
   private let session: URLSession
+  /// External server artwork URLs may carry auth tokens in their query string; keep them out of disk cache.
+  private let ephemeralSession: URLSession
   private var pending: [String: [(UIImage) -> Void]] = [:]
+  private var tasks: [String: URLSessionDataTask] = [:]
 
   init() {
-    cache.totalCostLimit = 16 * 1024 * 1024
-    let config = URLSessionConfiguration.ephemeral
-    config.timeoutIntervalForResource = 12
-    config.httpMaximumConnectionsPerHost = 4
+    cache.totalCostLimit = 24 * 1024 * 1024
+    let config = URLSessionConfiguration.default
+    config.urlCache = Self.diskCache
+    config.requestCachePolicy = .returnCacheDataElseLoad
+    config.timeoutIntervalForRequest = 15
+    config.timeoutIntervalForResource = 25
+    config.httpMaximumConnectionsPerHost = 8
     session = URLSession(configuration: config)
+
+    let ephemeral = URLSessionConfiguration.ephemeral
+    ephemeral.timeoutIntervalForRequest = 15
+    ephemeral.timeoutIntervalForResource = 25
+    ephemeral.httpMaximumConnectionsPerHost = 8
+    ephemeralSession = URLSession(configuration: ephemeral)
   }
 
   deinit {
     session.invalidateAndCancel()
+    ephemeralSession.invalidateAndCancel()
+  }
+
+  private static func cacheKey(url: URL, pixels: Int, scale: CGFloat) -> String {
+    "\(pixels):\(scale):\(url.absoluteString)"
+  }
+
+  /** Returns an already-decoded cover synchronously so rows and tiles skip placeholder flashes. */
+  func cached(_ url: URL, pixels: Int, scale: CGFloat) -> UIImage? {
+    cache.object(forKey: Self.cacheKey(url: url, pixels: pixels, scale: scale) as NSString)
+  }
+
+  /** Drops in-memory decoded images and cancels in-flight downloads without tearing down the HTTP/disk cache. */
+  func resetInFlight() {
+    for task in tasks.values { task.cancel() }
+    tasks.removeAll()
+    pending.removeAll()
   }
 
   func load(_ url: URL, pixels: Int, scale: CGFloat, receive: @escaping (UIImage) -> Void) {
     guard url.isFileURL || ["https", "http"].contains(url.scheme?.lowercased()) else { return }
-    let key = "\(pixels):\(scale):\(url.absoluteString)"
+    let key = Self.cacheKey(url: url, pixels: pixels, scale: scale)
     if let cached = cache.object(forKey: key as NSString) {
       receive(cached)
       return
@@ -34,27 +74,37 @@ final class CarPlayArtwork {
     pending[key] = [receive]
 
     if url.isFileURL {
-      DispatchQueue.global(qos: .utility).async { [weak self] in
+      carPlayDecodeQueue.async { [weak self] in
+        carPlayDecodeLimit.wait()
         let source = CGImageSourceCreateWithURL(url as CFURL, nil)
         let thumbnail = Self.thumbnail(source, pixels: pixels)
+        carPlayDecodeLimit.signal()
         DispatchQueue.main.async { [weak self] in self?.complete(key, with: thumbnail, scale: scale) }
       }
     } else {
-      session.dataTask(with: url) { [weak self] data, response, _ in
+      let activeSession = url.query == nil ? session : ephemeralSession
+      let task = activeSession.dataTask(with: url) { [weak self] data, response, _ in
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        let thumbnail: CGImage?
-        if (200..<300).contains(status), let data, data.count <= 10 * 1024 * 1024 {
-          let source = CGImageSourceCreateWithData(data as CFData, nil)
-          thumbnail = Self.thumbnail(source, pixels: pixels)
-        } else {
-          thumbnail = nil
+        guard (200..<300).contains(status), let data, data.count <= 10 * 1024 * 1024 else {
+          DispatchQueue.main.async { [weak self] in self?.complete(key, with: nil, scale: scale) }
+          return
         }
-        DispatchQueue.main.async { [weak self] in self?.complete(key, with: thumbnail, scale: scale) }
-      }.resume()
+        // Decode off URLSession's serial delegate queue so multiple covers decompress in parallel.
+        carPlayDecodeQueue.async { [weak self] in
+          carPlayDecodeLimit.wait()
+          let source = CGImageSourceCreateWithData(data as CFData, nil)
+          let thumbnail = Self.thumbnail(source, pixels: pixels)
+          carPlayDecodeLimit.signal()
+          DispatchQueue.main.async { [weak self] in self?.complete(key, with: thumbnail, scale: scale) }
+        }
+      }
+      tasks[key] = task
+      task.resume()
     }
   }
 
   private func complete(_ key: String, with thumbnail: CGImage?, scale: CGFloat) {
+    tasks.removeValue(forKey: key)
     let receivers = pending.removeValue(forKey: key)
     guard let thumbnail else { return }
     let image = UIImage(cgImage: thumbnail, scale: scale, orientation: .up)
@@ -68,6 +118,7 @@ final class CarPlayArtwork {
       kCGImageSourceCreateThumbnailFromImageAlways: true,
       kCGImageSourceCreateThumbnailWithTransform: true,
       kCGImageSourceThumbnailMaxPixelSize: pixels,
+      kCGImageSourceShouldCacheImmediately: true,
     ] as CFDictionary)
   }
 
@@ -79,6 +130,7 @@ final class CarPlayArtwork {
     let size = CGSize(width: size, height: size)
     let format = UIGraphicsImageRendererFormat()
     format.scale = scale
+    format.opaque = true
     let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
       let rect = CGRect(origin: .zero, size: size)
       let fill = dark ? UIColor(red: 0.16, green: 0.13, blue: 0.23, alpha: 1)

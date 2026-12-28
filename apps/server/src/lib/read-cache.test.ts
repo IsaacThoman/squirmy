@@ -371,4 +371,54 @@ describe('read cache', () => {
       await small.close()
     }
   })
+
+  it('keeps album and playlist pages cached when libraryItems or another playlist invalidates', async () => {
+    const album = await createAlbum({ title: 'Kept Across Play', owned: true })
+    const p1 = (await call('POST', '/playlists', { name: 'One' })).json() as { id: string }
+    const p2 = (await call('POST', '/playlists', { name: 'Two' })).json() as { id: string }
+    await get(`/albums/${album.albumId}`)
+    await get(`/playlists/${p1.id}`)
+    await get(`/playlists/${p2.id}`)
+    await get('/library/items')
+
+    await rename(album.albumId, 'Changed Quietly')
+    dropCachedReads({ user: user.id }, [queryKeys.libraryItems()])
+    // Collection play / pin invalidation drops `/library/items` without evicting album pages.
+    expect(body(await get(`/albums/${album.albumId}`), AlbumDetail).title).toBe('Kept Across Play')
+
+    const beforeP2 = readCacheStats().entries
+    dropCachedReads({ user: user.id }, [queryKeys.playlist(p1.id)])
+    // Per-playlist invalidation drops p1 and list endpoints without evicting unrelated p2 or albums.
+    expect(readCacheStats().entries).toBeLessThan(beforeP2)
+    expect(body(await get(`/albums/${album.albumId}`), AlbumDetail).title).toBe('Kept Across Play')
+  })
+
+  it('does not coalesce an in-flight wait=15000 request with a concurrent wait=0 request', async () => {
+    const small = Fastify()
+    let releaseWait!: () => void
+    let calls = 0
+    small.get('/api/v1/albums/:id', (request, reply) => {
+      const hasWait = request.url.includes('wait=')
+      const url = request.url.split('?')[0]!
+      return cachedRead(request, reply, { userId: 'u1', tags: ['album'], url }, async () => {
+        calls++
+        if (hasWait) {
+          await new Promise<void>((resolve) => { releaseWait = resolve })
+          return { id: 'a1', waited: true }
+        }
+        return { id: 'a1', waited: false }
+      })
+    })
+    try {
+      const waiting = small.inject({ url: '/api/v1/albums/a1?wait=15000' })
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      const fast = await small.inject({ url: '/api/v1/albums/a1' })
+      expect(fast.json()).toEqual({ id: 'a1', waited: false })
+      releaseWait()
+      expect((await waiting).json()).toEqual({ id: 'a1', waited: true })
+      expect(calls).toBe(2)
+    } finally {
+      await small.close()
+    }
+  })
 })

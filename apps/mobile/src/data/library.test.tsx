@@ -31,7 +31,10 @@ vi.mock('../account/AccountProvider', () => ({
   useWantlistEnabled: () => false,
 }));
 vi.mock('socket.io-client', () => ({ io: mocks.io }));
-vi.mock('expo-network', () => ({ addNetworkStateListener: () => ({ remove: () => undefined }) }));
+vi.mock('expo-network', () => ({
+  addNetworkStateListener: () => ({ remove: () => undefined }),
+  getNetworkStateAsync: () => Promise.resolve({ isConnected: true }),
+}));
 vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) } }));
 vi.mock('./nativeSocket', () => ({ socketTransports: () => undefined }));
 vi.mock('../carplay/bridge', () => ({ getCarPlayState: () => ({ connected: false }), subscribeCarPlay: () => () => undefined }));

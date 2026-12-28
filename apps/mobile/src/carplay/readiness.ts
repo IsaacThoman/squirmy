@@ -11,11 +11,13 @@ export type PlaybackReadiness = {
   thisDeviceId: string;
   connection: ConnectionStatus;
   offline: boolean;
+  /** True when the chosen audio is already on this phone (downloaded or cached) and can start without waiting for the socket. */
+  localReady?: boolean;
 };
 
 /** Whether the phone's playback runtime is ready to accept a CarPlay or Siri play command. */
-export function isPlaybackReady({ thisDeviceId, connection, offline }: PlaybackReadiness): boolean {
-  return Boolean(thisDeviceId) && (connection === 'online' || offline);
+export function isPlaybackReady({ thisDeviceId, connection, offline, localReady }: PlaybackReadiness): boolean {
+  return Boolean(thisDeviceId) && (connection === 'online' || offline || Boolean(localReady));
 }
 
 /**

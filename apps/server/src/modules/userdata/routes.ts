@@ -46,7 +46,7 @@ async function requireWantlist() {
 
 // What the cached userdata reads depend on (lib/read-cache.ts). Covers and durations come
 // from the albums and recordings; items carry track summaries.
-const playlistList: CacheTag[] = ['playlists', 'album', 'track']
+const playlistList: CacheTag[] = ['playlists', 'playlists-list', 'album', 'track']
 const playlistPage: CacheTag[] = ['playlists', 'album', 'artist', 'track', 'library', 'search', 'likes']
 const likeList: CacheTag[] = ['likes', 'library', 'album', 'artist', 'track', 'blocked-artists']
 const mixLikeList: CacheTag[] = [...likeList, 'mixes', 'home', 'history']

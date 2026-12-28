@@ -83,6 +83,10 @@ function useStoredPages<T>(query: PagedQuery<T>, stored: readonly T[] | undefine
   const loadMore = useCallback(() => {
     if (more && step && items) setShown(items.length + Math.max(step, items.length));
   }, [items, more, step]);
+  const fetchNextPage = useCallback(async () => {
+    loadMore();
+    return { data, isError: false, isSuccess: true, error: null } as unknown as Awaited<ReturnType<PagedQuery<T>['fetchNextPage']>>;
+  }, [data, loadMore]);
   return useMemo(() => {
     if (!stored || !items || !data) return query;
     return {
@@ -93,9 +97,10 @@ function useStoredPages<T>(query: PagedQuery<T>, stored: readonly T[] | undefine
       // again for every step (UIKit's list layout), so ten thousand songs in steps of 300 cost the
       // square of their length; doubling makes that a handful of steps.
       loadMore,
+      fetchNextPage,
       showAll,
     } as StoredPages<T>;
-  }, [data, items, loadMore, more, query, showAll, stored]);
+  }, [data, fetchNextPage, items, loadMore, more, query, showAll, stored]);
 }
 
 /** `usePagedQuery`'s answer for a list the library store may hold whole: `all` of it, and `showAll` to show it so. */
@@ -153,12 +158,13 @@ export function useMix(id: string, enabled = true) {
   const queryClient = useQueryClient();
   const store = useLibraryStore();
   const stored = useStoredMix(id);
-  const [placeholder] = useState(() => {
-    if (stored || queryClient.getQueryData(queryKeys.mix(id)) !== undefined) return undefined;
+  const placeholder = useMemo(() => {
+    if (!id || stored || queryClient.getQueryData(queryKeys.mix(id)) !== undefined) return undefined;
     const summary = handedOff('mix', id);
     return summary && mixPlaceholder(summary);
-  });
-  const active = Boolean(api) && enabled;
+    // Re-evaluate only when `id` or `queryClient` changes so `handedOff` isn't consumed again mid-render.
+  }, [id, queryClient]);
+  const active = Boolean(api) && enabled && id.length > 0;
   useScreenQueries(...active ? [queryKeys.mix(id)] : []);
   const query = useQuery({
     queryKey: queryKeys.mix(id),
@@ -169,7 +175,7 @@ export function useMix(id: string, enabled = true) {
       return prime(mix, value => value.tracks);
     },
     enabled: active,
-    placeholderData: placeholder,
+    placeholderData: stored ? undefined : placeholder,
     initialData: stored,
     initialDataUpdatedAt: store?.freshAt(),
     refetchOnMount: query => (query.state.data?.artistSongs || query.state.data?.mostPlayedWindow) ? 'always' : true,
@@ -216,11 +222,11 @@ export function usePresetMix(slug: string, enabled = true) {
   const api = useSignedInApi();
   const queryClient = useQueryClient();
   const prime = usePrime();
-  const [placeholder] = useState(() => {
+  const placeholder = useMemo(() => {
     if (!slug || queryClient.getQueryData(queryKeys.presetMix(slug)) !== undefined) return undefined;
     const summary = handedOff('mix', `preset:${slug}`);
     return summary && mixPlaceholder(summary);
-  });
+  }, [queryClient, slug]);
   const active = enabled && Boolean(api) && slug.length > 0;
   useScreenQueries(...active ? [queryKeys.presetMix(slug)] : []);
   return useQuery({
@@ -242,10 +248,10 @@ export function useDiscoverMixes(enabled = true) {
 }
 
 /** Albums, artists, playlists and Liked Songs in one list, in `sort`'s order: whole from the library store once it has synced. */
-export function useLibraryItems(sort: LibraryItemsSort, enabled = true) {
-  const stored = useStoredLibraryItems(sort, enabled && sort === 'played');
+export function useLibraryItems(sort: LibraryItemsSort, enabled = true, { network = enabled }: { network?: boolean } = {}) {
+  const stored = useStoredLibraryItems(sort, enabled && sort === 'played', enabled);
   const query = usePagedQuery([...queryKeys.libraryItems(), sort], (api, cursor) => api.catalog.items({ sort, cursor, limit: pageSize }),
-    enabled && !stored);
+    network && !stored);
   return useStoredPages(query, enabled ? stored : undefined);
 }
 
@@ -303,18 +309,18 @@ export function useLibraryAlbumIds(enabled: boolean) {
 const likedStep = 300;
 
 /** Liked Songs, newest first: from the library store once it has synced (`all` holds every song), else a page at a time. */
-export function useLikedTracks(enabled = true) {
+export function useLikedTracks(enabled = true, { network = enabled }: { network?: boolean } = {}) {
   const prime = usePrime();
-  const stored = useStoredLiked();
+  const stored = useStoredLiked(enabled);
   usePrimeStored(enabled ? stored : undefined);
   const query = usePagedQuery([...queryKeys.likes(), 'track'],
-    async (api, cursor) => prime(await api.userdata.likes('track', { cursor, limit: pageSize }), page => page.items), enabled && !stored);
+    async (api, cursor) => prime(await api.userdata.likes('track', { cursor, limit: pageSize }), page => page.items), network && !stored);
   return useStoredPages(query, enabled ? stored : undefined, likedStep);
 }
 
 /** Saved mixes, newest first: from the library store once it has synced, else a page at a time. */
 export function useLikedMixes(enabled = true) {
-  const stored = useStoredMixes();
+  const stored = useStoredMixes(enabled);
   const query = usePagedQuery([...queryKeys.likes(), 'mix'],
     (api, cursor) => api.userdata.likes('mix', { cursor, limit: pageSize }), enabled && !stored);
   return useStoredPages(query, enabled ? stored : undefined);
@@ -338,7 +344,7 @@ export function useHistory() {
 
 /** Visible playlists, newest updated first: from the library store once it has synced, else a page at a time. */
 export function usePlaylists(enabled = true) {
-  const stored = useStoredPlaylists();
+  const stored = useStoredPlaylists(enabled);
   const query = usePagedQuery([...queryKeys.playlists(), 'list'],
     (api, cursor) => api.userdata.playlists({ cursor, limit: pageSize }), enabled && !stored);
   return useStoredPages(query, enabled ? stored : undefined);
@@ -403,35 +409,36 @@ function pageQueries(api: Api, prime: ReturnType<typeof usePrime>, store: Librar
  */
 function usePagePlaceholder<T>(queryKey: readonly unknown[], id: string, handed: () => T | undefined, find: (data: unknown[]) => T | undefined): { id: string; summary: T | undefined } {
   const queryClient = useQueryClient();
-  const [initial] = useState(() => ({
+  return useMemo(() => ({
     id,
     summary: !id || queryClient.getQueryData(queryKey) !== undefined ? undefined
       : handed() ?? find(queryClient.getQueryCache().getAll().map(query => query.state.data)),
-  }));
-  return initial;
+    // Re-evaluate only when `id` or `queryClient` changes so `handed()` is read once per route.
+  }), [id, queryClient]);
 }
 
 /** `enabled: false` for a screen that may not need the album, such as a song's add-to-playlist sheet. */
-export function useAlbum(id: string, { enabled = true, background = false }: { enabled?: boolean; background?: boolean } = {}) {
+export function useAlbum(id: string, { enabled = true, background = false, libraryOnly = false }: { enabled?: boolean; background?: boolean; libraryOnly?: boolean } = {}) {
   const prime = usePrime();
   const api = useSignedInApi();
   const store = useLibraryStore();
   // A library album opens from the device, whole: the server's answer then adds only its
-  // other versions and More by, which the store does not keep (so it is asked for at once).
+  // other versions and More by, which the store does not keep (so it is asked for at once,
+  // unless the caller only needs the tracks, as CarPlay does).
   const stored = useStoredAlbum(id);
   // Looked up once per page: the header draws from the tile that opened it.
   const initial = usePagePlaceholder(queryKeys.album(id), id, () => (stored ? undefined : handedOff('album', id)),
     data => (stored ? undefined : findAlbumSummary(data, id)));
-  const [placeholder] = useState(() => initial.summary && albumPlaceholder(initial.summary));
-  const active = Boolean(api) && enabled;
+  const placeholder = useMemo(() => initial.summary && albumPlaceholder(initial.summary), [initial.summary]);
+  const active = Boolean(api) && enabled && id.length > 0;
   useScreenQueries(...active ? [queryKeys.album(id)] : []);
   const songs = (album: AlbumDetail) => album.discs.flatMap(disc => disc.tracks);
   const query = useQuery({
     ...pageQueries(api!, prime, store).album(id),
     enabled: active,
     initialData: stored,
-    initialDataUpdatedAt: 0,
-    placeholderData: initial.id === id ? placeholder : undefined,
+    initialDataUpdatedAt: libraryOnly ? store?.freshAt() : 0,
+    placeholderData: stored ? undefined : initial.id === id ? placeholder : undefined,
   });
   // An album the server has only heard of (from search or an artist's discography) comes
   // back without songs while the server looks them up: the page asks again with `wait`, and
@@ -474,8 +481,8 @@ export function useArtist(id: string, { enabled = true, poll = true, background 
   // As for albums: the header draws at once from the tile or row that opened the page,
   // checking the O(1) library store before walking cached queries.
   const initial = usePagePlaceholder(queryKeys.artist(id), id, () => handedOff('artist', id) ?? stored, data => findArtistSummary(data, id));
-  const [placeholder] = useState(() => initial.summary && artistPlaceholder(initial.summary));
-  const active = Boolean(api) && enabled;
+  const placeholder = useMemo(() => initial.summary && artistPlaceholder(initial.summary), [initial.summary]);
+  const active = Boolean(api) && enabled && id.length > 0;
   useScreenQueries(...active ? [queryKeys.artist(id)] : []);
   const query = useQuery({
     ...pageQueries(api!, prime).artist(id),
@@ -514,15 +521,15 @@ export function usePlaylist(id: string, enabled = true) {
   const queryClient = useQueryClient();
   const store = useLibraryStore();
   const stored = useStoredPlaylist(id);
-  const [placeholder] = useState(() => {
-    if (stored || queryClient.getQueryData(queryKeys.playlist(id)) !== undefined) return undefined;
+  const placeholder = useMemo(() => {
+    if (!id || stored || queryClient.getQueryData(queryKeys.playlist(id)) !== undefined) return undefined;
     const summary = handedOff('playlist', id);
     return summary && playlistPlaceholder(summary);
-  });
-  const active = Boolean(api) && enabled;
+  }, [id, queryClient]);
+  const active = Boolean(api) && enabled && id.length > 0;
   useScreenQueries(...active ? [queryKeys.playlist(id)] : []);
   const query = useQuery({
-    ...pageQueries(api!, prime, store).playlist(id), enabled: active, placeholderData: placeholder,
+    ...pageQueries(api!, prime, store).playlist(id), enabled: active, placeholderData: stored ? undefined : placeholder,
     initialData: stored,
     initialDataUpdatedAt: store?.freshAt(),
   });
