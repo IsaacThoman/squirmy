@@ -7,6 +7,7 @@ struct JamSimilarSongs: View {
   let albumID: String
   let width: CGFloat
   let seeAll: () -> Void
+  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
   private var source = JamListSource()
   private var ink = CatalogInk()
 
@@ -43,13 +44,17 @@ struct JamSimilarSongs: View {
   // Unlike the cover rails above, this title shares a row with the phone's
   // 44-point BrowseButton. At large text sizes the button wraps underneath.
   private var header: some View {
-    let title = Text("Similar Songs").font(.title2.bold()).foregroundStyle(ink.text).accessibilityAddTraits(.isHeader)
+    let title = Text("Similar Songs")
+      .font(.title2.bold())
+      .foregroundStyle(ink.text)
+      .accessibilityAddTraits(.isHeader)
     let button = BrowseButton(label: "See all similar songs", icon: "chevron.right", title: "See All",
                               textColor: ink.text, accentColor: ink.muted, action: seeAll)
     return ViewThatFits(in: .horizontal) {
-      HStack(spacing: 0) { title.fixedSize(); Spacer(minLength: 10); button.fixedSize() }
-      VStack(alignment: .leading, spacing: 2) { title; button }.frame(maxWidth: .infinity, alignment: .leading)
+      HStack(spacing: 0) { title.lineLimit(1).fixedSize(); Spacer(minLength: 10); button.fixedSize() }
+      VStack(alignment: .leading, spacing: 2) { title.lineLimit(2); button }.frame(maxWidth: .infinity, alignment: .leading)
     }
+    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
   }
 
   private struct Columns: ScrollTargetBehavior {
@@ -71,10 +76,12 @@ struct JamSimilarSongs: View {
     var list = JamListContent()
     list.bottomPadding = 0
     list.addSongs(selection, source: source, indices: indices, inset: 0, insetTrailing: 0, separatorTrailing: 16)
-    // A sideways drag always pages the rail. The long-press menu retains
-    // Play Next and Add to Queue.
-    list.swipes = [:]
-    list.fullSwipe = []
+    // A sideways drag pages the rail instead of opening swipe actions,
+    // while VoiceOver keeps those actions available on its rotor.
+    if !voiceOver {
+      list.swipes = [:]
+      list.fullSwipe = []
+    }
     let category = UIContentSizeCategory(source.type)
     let scale = source.displayScale
     let height = list.visibleItems([:]).values.reduce(CGFloat.zero) {

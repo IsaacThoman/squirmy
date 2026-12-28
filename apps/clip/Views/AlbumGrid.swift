@@ -25,7 +25,7 @@ struct JamAlbumGrid: View {
   }
 
   private func grid(_ albums: [AlbumSummary], width: CGFloat, footer: JamPageFooter) -> some View {
-    let layout = JamBrowseLayout.grid(width: width, view: view.gridSize(previous: previousGrid), wrap: source.type.isAccessibilitySize,
+    let layout = JamBrowseLayout.grid(width: width, view: view.gridSize(previous: previousGrid), wrap: source.type >= .xxxLarge,
                                       largest: source.type >= .accessibility3)
     let empty = albums.isEmpty && recommended.isEmpty
     var content = JamListContent()
@@ -35,7 +35,7 @@ struct JamAlbumGrid: View {
       content.addTitle("Recommended", section: "recommendedTitle")
       content.addCollections(recommended.map { .album($0, playedAt: nil, pinned: false) },
                              source: source, section: "recommended", layout: .grid(layout))
-      if !albums.isEmpty { content.addTitle("In your library", section: "albumsTitle", top: 10) }
+      if !albums.isEmpty { content.addTitle("In \(source.client.hostLibrary)", section: "albumsTitle", top: 10) }
     }
     content.addCollections(albums.map { .album($0, playedAt: nil, pinned: false) },
                            source: source, section: "albums", layout: .grid(layout),
@@ -49,6 +49,8 @@ struct JamAlbumGrid: View {
     content.addSection("footer", slot: "footer")
     if empty && (footer.loading || loadingRecommendations) {
       slots["footer"] = AnyView(JamSkeletonGrid(layout: layout, expected: expected))
+    } else if empty && footer.failed {
+      slots["footer"] = AnyView(JamLoadFailure(action: footer.action))
     } else if empty && footer.complete {
       slots["footer"] = AnyView(RemoteEmpty(title: "No Albums Yet", symbol: "square.stack",
                                           message: artist == nil ? "Albums tagged \(title) show up here." : ""))
