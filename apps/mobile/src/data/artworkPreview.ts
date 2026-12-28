@@ -44,10 +44,20 @@ export class ArtworkPreviews {
         const preview = await sample(id, local, id + ':original').catch(() => null);
         if (preview) return preview;
       }
-      const cacheKey = id + ':' + pixels;
-      const path = offline && await Image.getCachePathAsync(cacheKey);
-      const uri = offline ? (path ? 'file://' + path : null)
-        : artworkUrl(this.server, { id, thumbhash: null, color: null }, pixels);
+      const external = id[14] === '8';
+      const cacheKey = external ? `${id}:${pixels}` : `${id}:${pixels}.webp`;
+      if (offline) {
+        const keys = external ? [cacheKey] : [cacheKey, `${id}:300.webp`, `${id}:600.webp`];
+        for (const candidate of keys) {
+          const path = await Image.getCachePathAsync(candidate);
+          if (path) {
+            const preview = await sample(id, 'file://' + path, candidate).catch(() => null);
+            if (preview) return preview;
+          }
+        }
+        return null;
+      }
+      const uri = artworkUrl(this.server, { id, thumbhash: null, color: null }, pixels);
       return uri ? sample(id, uri, cacheKey) : null;
     };
     const work = read().then(preview => {
@@ -65,9 +75,13 @@ export class ArtworkPreviews {
 export const ArtworkPreviewContext = createContext<{ previews: ArtworkPreviews; offline: boolean } | null>(null);
 const noop = () => {};
 const empty = () => null;
-const previewId = (artwork: Artwork | null | undefined) => artwork?.id[14] === '8' && !artwork.thumbhash ? artwork.id : null;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const previewId = (artwork: Artwork | null | undefined) => artwork && !artwork.thumbhash && uuid.test(artwork.id) ? artwork.id : null;
 
-/** External covers have no server ThumbHash. Keep the derived values out of the query cache. */
+/**
+ * External covers and lazy Squirmy remote covers can arrive without a server ThumbHash.
+ * Sample a small cached rendition on-device and keep the derived values out of the query cache.
+ */
 export function useArtworkPreview(artwork: Artwork | null | undefined) {
   const context = use(ArtworkPreviewContext);
   const previews = context?.previews;

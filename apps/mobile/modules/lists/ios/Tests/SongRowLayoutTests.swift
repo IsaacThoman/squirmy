@@ -3,11 +3,14 @@ import XCTest
 @testable import SquirmyLists
 
 final class SongRowLayoutTests: XCTestCase {
-  private func song(_ title: String, canContinue: Bool = false) throws -> SongContent {
+  private func song(_ title: String, canContinue: Bool = false, hasHeart: Bool = true) throws -> SongContent {
     var fields: [String: Any] = [
       "title": title, "label": "Play \(title)", "explicit": true, "detail": "The Strokes",
       "mark": ["symbol": "arrow.down.circle.fill", "tone": "accent"],
     ]
+    if hasHeart {
+      fields["heart"] = ["icon": "heart", "label": "Save", "selected": false]
+    }
     if canContinue {
       fields["cover"] = ["uri": ""]
       fields["continueLabel"] = "Continue from here"
@@ -35,8 +38,10 @@ final class SongRowLayoutTests: XCTestCase {
       for category: UIContentSizeCategory in [.large, .extraExtraExtraLarge, .accessibilityMedium] {
         let layout = SongRowLayout(content, width: width, category: category, scale: 3)
         let resume = try XCTUnwrap(layout.continueButton)
+        let heart = try XCTUnwrap(layout.heart)
+        let menu = try XCTUnwrap(layout.menu)
         XCTAssertGreaterThan(lines(layout, category, scale: 3), 1)
-        for frame in [resume, layout.heart, layout.menu] {
+        for frame in [resume, heart, menu] {
           XCTAssertEqual(frame.size, CGSize(width: 44, height: 44))
         }
         if category.isAccessibilityCategory {
@@ -44,9 +49,9 @@ final class SongRowLayoutTests: XCTestCase {
         } else {
           XCTAssertEqual(layout.song.maxX, resume.minX)
         }
-        XCTAssertEqual(resume.maxX, layout.heart.minX)
-        XCTAssertEqual(layout.heart.maxX, layout.menu.minX)
-        XCTAssertEqual(layout.menu.maxX, width)
+        XCTAssertEqual(resume.maxX, heart.minX)
+        XCTAssertEqual(heart.maxX, menu.minX)
+        XCTAssertEqual(menu.maxX, width)
         XCTAssertLessThanOrEqual(try XCTUnwrap(layout.mark).maxX, layout.song.maxX - SongRowLayout.spacer + 0.01)
       }
     }
@@ -105,5 +110,48 @@ final class SongRowLayoutTests: XCTestCase {
     let badge = try XCTUnwrap(layout.badge)
     let capTop = layout.title.minY + SongRowLayout.firstBaseline(font, 3) - font.capHeight
     XCTAssertEqual(badge.minY - capTop, capTop + font.capHeight - badge.maxY, accuracy: 0.5)
+  }
+
+  func testHiddenHeartAndMenuReclaimWidthAndSkipAccessibilityStacking() throws {
+    let width: CGFloat = 360
+    // No heart, menu + continue shown: continue sits flush against menu, song spans to continue.
+    let noHeartContinue = try song("Barely Legal", canContinue: true, hasHeart: false)
+    let layoutA = SongRowLayout(noHeartContinue, width: width, category: .large, scale: 3)
+    XCTAssertNil(layoutA.heart)
+    let menuA = try XCTUnwrap(layoutA.menu)
+    let continueA = try XCTUnwrap(layoutA.continueButton)
+    XCTAssertEqual(menuA.maxX, width)
+    XCTAssertEqual(continueA.maxX, menuA.minX)
+    XCTAssertEqual(layoutA.song.maxX, continueA.minX)
+
+    // No heart, menu only: song reclaims the 44 pt heart column.
+    let noHeart = try song("Barely Legal", canContinue: false, hasHeart: false)
+    let layoutB = SongRowLayout(noHeart, width: width, category: .large, scale: 3)
+    XCTAssertNil(layoutB.heart)
+    XCTAssertNil(layoutB.continueButton)
+    let menuB = try XCTUnwrap(layoutB.menu)
+    XCTAssertEqual(menuB.maxX, width)
+    XCTAssertEqual(layoutB.song.maxX, menuB.minX)
+
+    // Neither heart nor menu: song spans the full width, and Accessibility Dynamic Type does not stack an empty button row.
+    let layoutC = SongRowLayout(noHeart, width: width, category: .large, scale: 3, showMenu: false)
+    XCTAssertNil(layoutC.heart)
+    XCTAssertNil(layoutC.menu)
+    XCTAssertNil(layoutC.continueButton)
+    XCTAssertEqual(layoutC.song.maxX, width)
+
+    let largeWithMenu = SongRowLayout(noHeart, width: width, category: .accessibilityMedium, scale: 3, showMenu: true)
+    let largeNoButtons = SongRowLayout(noHeart, width: width, category: .accessibilityMedium, scale: 3, showMenu: false)
+    let largeEditing = SongRowLayout(noHeart, width: width, category: .accessibilityMedium, scale: 3, editing: true)
+    XCTAssertNil(largeNoButtons.menu)
+    XCTAssertEqual(largeNoButtons.height, largeEditing.height, accuracy: 0.01)
+    XCTAssertEqual(largeWithMenu.height - largeNoButtons.height, SongRowLayout.buttonHeight - SongRowLayout.largePadding, accuracy: 0.01)
+    XCTAssertEqual(largeNoButtons.song.height, largeNoButtons.height, accuracy: 0.01)
+
+    // Nil content reserves no buttons even when showMenu defaults to true.
+    let empty = SongRowLayout(nil, width: width, category: .accessibilityMedium, scale: 3)
+    XCTAssertNil(empty.menu)
+    XCTAssertNil(empty.heart)
+    XCTAssertEqual(empty.song.maxX, width)
   }
 }

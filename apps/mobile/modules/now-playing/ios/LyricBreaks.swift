@@ -39,12 +39,50 @@ enum LyricBreaks {
     return UIFont.systemFont(ofSize: size, weight: .bold)
   }
 
+  private final class Box<Value>: NSObject {
+    let value: Value
+    init(_ value: Value) { self.value = value }
+  }
+
+  private final class Cache<Value>: @unchecked Sendable {
+    private let storage = NSCache<NSString, Box<Value>>()
+    init(limit: Int) { storage.countLimit = limit }
+    func get(_ key: String) -> Value? { storage.object(forKey: key as NSString)?.value }
+    func set(_ value: Value, for key: String) { storage.setObject(Box(value), forKey: key as NSString) }
+  }
+
+  private static let maxCachedTextLength = 512
+  private static let candidatesCache = Cache<[Int]>(limit: 512)
+  private static let balancedCache = Cache<[Int]>(limit: 1024)
+
+  static func needsBalancing(_ text: String, width: CGFloat) -> Bool {
+    width > 0 && width.isFinite && !text.contains(where: \.isNewline) && text.unicodeScalars.contains(where: isCJK)
+  }
+
+  private static func balancedKey(_ text: String, width: CGFloat, font: UIFont) -> String {
+    let widthBucket = Int((min(max(0, width), 10_000) * 2).rounded())
+    let sizeBucket = Int((min(max(0, font.pointSize), 1_000) * 10).rounded())
+    return "\(widthBucket)|\(sizeBucket)|\(font.fontName)|\(text)"
+  }
+
+  static func cachedBalanced(_ text: String, width: CGFloat, font: UIFont) -> [Int]? {
+    guard needsBalancing(text, width: width) else { return [] }
+    guard text.utf16.count <= maxCachedTextLength else { return nil }
+    return balancedCache.get(balancedKey(text, width: width, font: font))
+  }
+
   static func balanced(_ text: String, width: CGFloat, font: UIFont) -> [Int] {
-    guard width > 0, !text.contains(where: \.isNewline), text.unicodeScalars.contains(where: isCJK) else { return [] }
+    guard needsBalancing(text, width: width) else { return [] }
+    let cacheable = text.utf16.count <= maxCachedTextLength
+    let key = cacheable ? balancedKey(text, width: width, font: font) : ""
+    if cacheable, let cached = balancedCache.get(key) { return cached }
     let room = width * slack
     let whole = measure(text, font: font)
     // One line, or more than two even at the best break: nothing to balance.
-    guard whole > room, whole <= room * 2 else { return [] }
+    guard whole > room, whole <= room * 2 else {
+      if cacheable { balancedCache.set([], for: key) }
+      return []
+    }
     let utf16 = Array(text.utf16)
     var best: (offset: Int, difference: CGFloat)?
     // Each line measured as it is set, without the spaces at the break (`withBreaks` drops them).
@@ -58,7 +96,9 @@ enum LyricBreaks {
       let difference = abs(first - second)
       if best == nil || difference < best!.difference { best = (offset, difference) }
     }
-    return best.map { [$0.offset] } ?? []
+    let result = best.map { [$0.offset] } ?? []
+    if cacheable { balancedCache.set(result, for: key) }
+    return result
   }
 
   /** The line's width set in `font`, as Core Text measures it (with its fallback fonts for these scripts). */
@@ -73,6 +113,8 @@ enum LyricBreaks {
    * belong to what precedes them, nor after an opening bracket.
    */
   static func candidates(_ text: String) -> [Int] {
+    let cacheable = text.utf16.count <= maxCachedTextLength
+    if cacheable, let cached = candidatesCache.get(text) { return cached }
     let string = text as NSString
     let range = CFRange(location: 0, length: string.length)
     let language = CFStringTokenizerCopyBestStringLanguage(text as CFString, range) ?? ("ja" as CFString)
@@ -91,6 +133,7 @@ enum LyricBreaks {
       if word.count == 1, let only = word.first, particles.contains(only) { continue }
       breaks.append(token.location)
     }
+    if cacheable { candidatesCache.set(breaks, for: text) }
     return breaks
   }
 

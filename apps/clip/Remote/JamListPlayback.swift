@@ -12,14 +12,29 @@ struct JamSongPages: Sendable {
     case artistLikes(String)
   }
 
+  /// Playable lookahead fetched ahead of a tapped row so large lists like Liked
+  /// Songs start promptly without walking up to 25 sequential pages first.
+  static let rowWindow = JamSelection.songWindow
+  /// Caps sequential page fetches on a row tap so long runs of unavailable
+  /// tracks cannot stall playback indefinitely.
+  static let maxRowPages = 10
+
   let cursor: String?
   let list: List
 
   func needsMore(_ selection: JamSelection, from index: Int) -> Bool {
-    selection.tracks.count - index < (selection.windowed ? JamSelection.songWindow : commandTrackLimit)
+    let start = max(0, index)
+    var playable = 0
+    if start < selection.tracks.count {
+      for track in selection.tracks[start...] where track.playableInJam {
+        playable += 1
+        if playable >= Self.rowWindow { return false }
+      }
+    }
+    return true
   }
 
-  func load(_ selection: JamSelection, from index: Int = 0, enqueue: Bool = false, api: JamAPI) async throws -> JamSelection {
+  func load(_ selection: JamSelection, from index: Int? = nil, enqueue: Bool = false, api: JamAPI) async throws -> JamSelection {
     try await load(selection, from: index, enqueue: enqueue) { cursor in
       switch list {
       case .library(let sort): try await api.songs(liked: false, sort: sort, cursor: cursor, limit: 200)
@@ -29,23 +44,49 @@ struct JamSongPages: Sendable {
     }
   }
 
-  func load(_ selection: JamSelection, from index: Int = 0, enqueue: Bool = false,
+  func load(_ selection: JamSelection, from index: Int? = nil, enqueue: Bool = false,
             fetch: (String?) async throws -> Page<TrackSummary>) async throws -> JamSelection {
     // A queue edit is all or nothing. Count playable songs, keeping the first
     // one over the limit so the client can reject an oversized addition.
-    let end = enqueue ? commandTrackLimit + 1 : index + (selection.windowed ? JamSelection.songWindow : commandTrackLimit)
-    var songs = enqueue ? Array(selection.tracks.lazy.filter(\.playableInJam).prefix(end)) : selection.tracks
-    var seen = Set(songs.map(\.id))
+    let target: Int
+    if enqueue {
+      target = commandTrackLimit + 1
+    } else if index != nil || selection.windowed {
+      target = Self.rowWindow
+    } else {
+      target = commandTrackLimit
+    }
+    var songs: [TrackSummary]
+    var playableCount: Int
+    var seen: Set<String>
+    if enqueue {
+      songs = Array(selection.tracks.lazy.filter(\.playableInJam).prefix(target))
+      playableCount = songs.count
+      seen = Set(songs.map(\.id))
+    } else {
+      // Preserve loaded rows up to `index` so row-index playback keeps targeting
+      // the tapped song, while counting only playable tracks toward the window.
+      songs = selection.tracks
+      seen = Set(songs.map(\.id))
+      let start = max(0, index ?? 0)
+      playableCount = start < songs.count ? songs[start...].lazy.filter(\.playableInJam).count : 0
+    }
+    let pageLimit = (!enqueue && index != nil) ? Self.maxRowPages : nil
+    var pages = 0
     var next = cursor
     var cursors = Set<String>()
-    while songs.count < end {
+    while playableCount < target {
+      if let pageLimit, pages >= pageLimit { break }
       try Task.checkCancellation()
       if let next, !cursors.insert(next).inserted { throw URLError(.cannotParseResponse) }
       let page = try await fetch(next)
+      pages += 1
       try Task.checkCancellation()
-      for song in page.items where (!enqueue || song.playableInJam) && seen.insert(song.id).inserted {
+      for song in page.items where seen.insert(song.id).inserted {
+        guard song.playableInJam else { continue }
         songs.append(song)
-        if songs.count == end { break }
+        playableCount += 1
+        if playableCount == target { break }
       }
       next = page.nextCursor
       if next == nil { break }
@@ -72,32 +113,45 @@ final class JamListPlayback {
     }
   }
 
-  private var loads: [Request: Task<Void, Never>] = [:]
+  private var loads: [Request: (token: UInt64, task: Task<Void, Never>)] = [:]
+  private var nextToken: UInt64 = 0
+
+  func cancel() {
+    cancelAll()
+  }
 
   func cancelPlayback() {
-    for key in loads.keys where key.startsPlayback { loads.removeValue(forKey: key)?.cancel() }
+    for key in loads.keys where key.startsPlayback { loads.removeValue(forKey: key)?.task.cancel() }
   }
 
   func cancelAll() {
-    for task in loads.values { task.cancel() }
+    for entry in loads.values { entry.task.cancel() }
     loads.removeAll()
   }
 
   @discardableResult
   func start(_ key: Request, load: @escaping @MainActor () async throws -> JamSelection,
              completion: @escaping @MainActor (Result<JamSelection, Error>) -> Void) -> Task<Void, Never> {
-    if let current = loads[key] { return current }
+    if let current = loads[key] {
+      if !current.task.isCancelled { return current.task }
+      loads.removeValue(forKey: key)
+    }
     if key.startsPlayback { cancelPlayback() }
+    nextToken &+= 1
+    let token = nextToken
     let task = Task { [weak self] in
+      defer {
+        if let self, self.loads[key]?.token == token { self.loads[key] = nil }
+      }
       guard !Task.isCancelled else { return }
       let result: Result<JamSelection, Error>
       do { result = .success(try await load()) }
       catch { result = .failure(error) }
-      guard let self, !Task.isCancelled else { return }
+      guard let self, !Task.isCancelled, self.loads[key]?.token == token else { return }
       self.loads[key] = nil
       completion(result)
     }
-    loads[key] = task
+    loads[key] = (token, task)
     return task
   }
 }

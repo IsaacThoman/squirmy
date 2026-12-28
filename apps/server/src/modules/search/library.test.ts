@@ -10,6 +10,7 @@ import { body, signIn } from '../../test/api.js'
 import { createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
+import { searchLibrary } from './library.js'
 
 describe('GET /search library results', () => {
   useTestDatabase()
@@ -271,5 +272,39 @@ describe('GET /search library results', () => {
     expect((await search('pharrell')).artists).toEqual([])
     const global = await app.inject({ url: '/api/v1/search?catalog=false&q=pharrell&scope=server', headers: user.headers })
     expect(body(global, SearchResponse).library.artists.map((artist) => artist.name)).toEqual(['Pharrell Williams'])
+  })
+
+  it('excludes unowned liked items from server scope and ignores likes when includeHistory is false', async () => {
+    const unownedArtist = await createArtist({ name: 'ServerScope Unowned Act' })
+    const unownedAlbum = await createAlbum({
+      artist: unownedArtist, title: 'ServerScope Unowned LP', owned: false,
+      tracks: [{ title: 'ServerScope Unowned Song' }],
+    })
+    await db.insert(likes).values([
+      { userId: user.id, entityType: 'artist', entityId: unownedArtist.id },
+      { userId: user.id, entityType: 'album', entityId: unownedAlbum.albumId },
+      { userId: user.id, entityType: 'recording', entityId: unownedAlbum.tracks[0]!.recordingId },
+    ])
+    try {
+      // Library scope includes unowned saves; server scope does not.
+      expect((await search('serverscope unowned')).tracks.map(t => t.id)).toContain(unownedAlbum.tracks[0]!.recordingId)
+      const server = body(await app.inject({ url: '/api/v1/search?catalog=false&q=serverscope+unowned&scope=server', headers: user.headers }), SearchResponse).library
+      expect(server.artists).toEqual([])
+      expect(server.albums).toEqual([])
+      expect(server.tracks).toEqual([])
+
+      // With includeHistory: false, likes do not re-order tied server results.
+      const tie1 = await createAlbum({ artist: await createArtist({ name: 'AnonTie A' }), title: 'AnonTie A LP', owned: true, tracks: [{ title: 'AnonTieSong' }] })
+      const tie2 = await createAlbum({ artist: await createArtist({ name: 'AnonTie B' }), title: 'AnonTie B LP', owned: true, tracks: [{ title: 'AnonTieSong' }] })
+      const baseline = (await searchLibrary(user.id, 'anontiesong', 10, { scope: 'server', includeHistory: false })).tracks
+      expect(baseline).toHaveLength(2)
+      const second = baseline[1]!
+      await db.insert(likes).values({ userId: user.id, entityType: 'recording', entityId: second })
+      expect((await searchLibrary(user.id, 'anontiesong', 10, { scope: 'server', includeHistory: true })).tracks[0]).toBe(second)
+      expect((await searchLibrary(user.id, 'anontiesong', 10, { scope: 'server', includeHistory: false })).tracks).toEqual(baseline)
+      expect([tie1.tracks[0]!.recordingId, tie2.tracks[0]!.recordingId].sort()).toEqual([...baseline].sort())
+    } finally {
+      await db.delete(likes).where(eq(likes.userId, user.id))
+    }
   })
 })

@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { queryKeys } from '@squirmy/contracts'
+import { queryKeys, type EntityChange } from '@squirmy/contracts'
 import { and, eq, isNull } from 'drizzle-orm'
 import sharp, { type Metadata } from 'sharp'
 import { rgbaToThumbHash } from 'thumbhash'
@@ -11,7 +11,8 @@ import { albums, artists, assets } from '../../database/schema.js'
 import { enqueue, enqueueMany } from '../../jobs/index.js'
 import { AppError, notFound } from '../../lib/errors.js'
 import { newPublicId } from '../../lib/ids.js'
-import { invalidate } from '../../realtime/index.js'
+import { dropCatalogStubReads } from '../../lib/read-cache.js'
+import { invalidate, publishChanges } from '../../realtime/index.js'
 import { downloadImage, imageSourceEnabled } from '../metadata/index.js'
 
 export type Asset = typeof assets.$inferSelect
@@ -201,7 +202,27 @@ async function download(assetId: string, url: string): Promise<StoredAsset> {
   // Prerender standard sizes in the background so other clients (such as CarPlay requesting 96/300
   // after iOS requested 160/600) hit disk instead of blocking on synchronous Sharp encodes.
   await enqueue('artwork.render', { assetId }, { singletonKey: assetId }).catch(() => {})
+  await announceReady(assetId)
   return updated as StoredAsset
+}
+
+/**
+ * A lazy remote asset just gained its color and ThumbHash: drop cached server reads that
+ * still hold null values for it and tell open pages of its albums and artists to refetch.
+ */
+async function announceReady(assetId: string) {
+  dropCatalogStubReads({ entities: new Set([assetId]), discographies: new Set() })
+  const [albumRows, artistRows] = await Promise.all([
+    db.select({ id: albums.id }).from(albums).where(eq(albums.artworkAssetId, assetId)),
+    db.select({ id: artists.id }).from(artists).where(eq(artists.imageAssetId, assetId)),
+  ])
+  const changes: EntityChange[] = []
+  if (albumRows.length > 0) changes.push({ kind: 'updated', entity: 'album', ids: albumRows.map((row) => row.id) })
+  if (artistRows.length > 0) changes.push({ kind: 'updated', entity: 'artist', ids: artistRows.map((row) => row.id) })
+  if (changes.length === 0) return
+  await publishChanges('all', changes).catch((error: unknown) => {
+    if (getConfig().LOG_LEVEL !== 'silent') console.warn('[artwork] Could not publish artwork update', error)
+  })
 }
 
 /**

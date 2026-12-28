@@ -1,15 +1,17 @@
 import { promisify } from 'node:util'
 import { brotliCompress, brotliCompressSync, constants as zlibConstants, gzip, gzipSync } from 'node:zlib'
 import { PREVIOUS_DISPLAY_LIMIT, streamFormat } from '@squirmy/client-core'
-import type { JamAck, JamInfo, JamJoined, JamJoinRequest, JamMember, JamSessionQuery, JamSnapshot, QueueEntry, SignalPath } from '@squirmy/contracts'
-import { JamListContext, JamRequest } from '@squirmy/contracts'
-import { eq } from 'drizzle-orm'
+import type { JamAck, JamInfo, JamJoined, JamJoinRequest, JamMember, JamSessionQuery, JamSnapshot, PlaybackContext, QueueEntry, SignalPath } from '@squirmy/contracts'
+import { Id, JamListContext, JamRequest } from '@squirmy/contracts'
+import { eq, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { users } from '../../database/schema.js'
 import { hashToken, randomToken, sign, verify } from '../../lib/crypto.js'
 import { AppError, conflict, forbidden, notFound, unauthorized } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { tokenBucket } from '../../lib/token-bucket.js'
+import { mixSummaries } from '../radio/mixes.js'
+import { playlistVisibleTo } from '../userdata/playlist-access.js'
 import { connectedDevice } from './presence.js'
 import { forgetUser, loadedOwn, loadedRecord, serial, type SessionRecord } from './store.js'
 
@@ -67,6 +69,7 @@ type BroadcastCache = {
   outputId: string | null
   volume: number
   signal: SignalPath | null
+  context: PlaybackContext | null
   json: string
   rawBytes: number
   br?: Buffer
@@ -95,8 +98,14 @@ type Room = {
   link: string
   guests: Map<string, Guest>
   nextNumber: number
+  /** Advances on guest-visible changes that do not commit a session version (signal, paused presence, context refresh). */
+  metaVersion: number
   libraryVersion: number
   membersVersion: number
+  lastPresence: string | null
+  lastSignalKey: string | null
+  sharedContextSource: PlaybackContext | null
+  sharedContext: PlaybackContext | null
   /** Ids of the entries guests may see behind the current one. See `share`. */
   shared: Set<string>
   sharedQueueVersion: number
@@ -207,30 +216,95 @@ function sanitizedQueue(room: Room): NonNullable<JamSnapshot['queue']> {
   return value
 }
 
+function sameContext(a: PlaybackContext | null, b: PlaybackContext | null): boolean {
+  return a === b || (a !== null && b !== null && a.type === b.type && a.id === b.id && a.title === b.title)
+}
+
+function roomVersion(room: Room): number {
+  return room.record.version + room.metaVersion
+}
+
+function outputSignature(record: SessionRecord): string | null {
+  const active = record.session.activeDeviceId
+  const device = active ? connectedDevice(record.userId, active) : null
+  return device?.canPlay ? `${device.id}\0${device.name}\0${device.kind}` : null
+}
+
+function visibleSignal(record: SessionRecord): {
+  timing: JamSnapshot['timing']
+  streamFormat: JamSnapshot['streamFormat']
+  key: string | null
+} {
+  const { session: { activeDeviceId, current }, signal } = record
+  const report = signal && signal.deviceId === activeDeviceId && signal.entryId === current?.id && !current.blocked ? signal : null
+  const timing = report?.timing
+  const format = report && report.trackId === current?.trackId ? streamFormat(report) ?? undefined : undefined
+  return {
+    timing,
+    streamFormat: format,
+    key: timing || format ? JSON.stringify({ timing, format }) : null,
+  }
+}
+
+/** Resolve playlist and mix contexts against the host's shared library so private titles or unsaved mixes never leak. */
+async function resolveSharedContext(hostId: string, context: PlaybackContext | null): Promise<PlaybackContext | null> {
+  if (!context) return null
+  if (context.type === 'playlist') {
+    if (!context.id || !Id.safeParse(context.id).success) return null
+    const [row] = await db.execute<{ id: string; name: string }>(sql`
+      select p.id, p.name from playlists p
+      where p.id = ${context.id} and ${playlistVisibleTo(hostId)}`)
+    return row ? { type: 'playlist', id: row.id, title: row.name } : null
+  }
+  if (context.type === 'mix') {
+    if (!context.id || !Id.safeParse(context.id).success) return null
+    const [visible] = await db.execute<{ found: boolean }>(sql`
+      select (
+        exists (select 1 from likes where user_id = ${hostId} and entity_type = 'mix' and entity_id = ${context.id})
+        or exists (select 1 from custom_mixes where user_id = ${hostId} and id = ${context.id})
+      ) as found`)
+    if (!visible?.found) return null
+    const [summary] = await mixSummaries(hostId, [context.id])
+    return summary ? { type: 'mix', id: summary.id, title: summary.name } : null
+  }
+  return null
+}
+
+function visibleContext(room: Room): PlaybackContext | null {
+  const { context, jam } = room.record.session
+  if (!context) return null
+  if (context.type === 'album' || context.type === 'artist') return context
+  if (context.type === 'other') return JamListContext.safeParse(context).data ?? null
+  if (jam?.allowLibraryEdits === undefined) return null
+  if (context.type === 'liked') return { type: 'liked', id: null, title: 'Liked Songs' }
+  if (context.type === 'playlist' || context.type === 'mix') {
+    return sameContext(room.sharedContextSource, context) ? room.sharedContext : null
+  }
+  return null
+}
+
 /** Return only what a remote can display. In particular nothing played before the session,
  * personal context, other devices, link token, or host account id, including in queue attribution. */
 function snapshot({ room, applied }: Guest, serverTime: number, heldQueue?: number): JamSnapshot {
-  const { session, version, queueVersion, userId, signal } = room.record
-  const { current, playing, positionMs, anchorAt, rate, stalled, shuffle, repeat, autoplay, fromManual, sleepTimer, activeDeviceId, context } = session
+  const { session, queueVersion, userId } = room.record
+  const { current, playing, positionMs, anchorAt, rate, stalled, shuffle, repeat, autoplay, fromManual, sleepTimer, activeDeviceId } = session
   const members = sanitizedMembers(room)
   const device = activeDeviceId ? connectedDevice(userId, activeDeviceId) : null
-  const report = signal && signal.deviceId === activeDeviceId && signal.entryId === current?.id && !current.blocked ? signal : null
+  const { timing, streamFormat: format } = visibleSignal(room.record)
   return {
-    version, queueVersion, serverTime, members, hostName: members[0]!.name,
+    version: roomVersion(room), queueVersion, serverTime, members, hostName: members[0]!.name,
     allowLibraryEdits: session.jam!.allowLibraryEdits === true, libraryVersion: room.libraryVersion,
     supportsLibraryFilters: true, supportsSimilarSongs: true,
     deviceName: device?.canPlay ? device.name : null,
     deviceKind: device?.canPlay ? device.kind : null,
     outputId: device?.canPlay ? guestOutputId(room, device.id) : null,
-    timing: report?.timing,
-    streamFormat: report && report.trackId === current?.trackId ? streamFormat(report) ?? undefined : undefined,
+    timing,
+    streamFormat: format,
     volume: activeDeviceId ? session.volumes[activeDeviceId] ?? 1 : 1,
     appliedCommandId: applied,
     state: {
       current: current && sanitizeEntry(room, current), playing, positionMs, anchorAt, rate, stalled, shuffle, repeat, autoplay, fromManual, sleepTimer,
-      // Never forward arbitrary list names or playlist, search and saved mix IDs.
-      context: context?.type === 'album' || context?.type === 'artist' ? context
-        : context?.type === 'other' ? JamListContext.safeParse(context).data ?? null : null,
+      context: visibleContext(room),
     },
     ...(heldQueue === queueVersion ? {} : { queue: sanitizedQueue(room) }),
   }
@@ -278,6 +352,7 @@ async function encodeSnapshot(
     && existing.outputId === snap.outputId
     && existing.volume === snap.volume
     && existing.signal === signal
+    && sameContext(existing.context, snap.state.context)
   ) {
     cache = existing
   } else {
@@ -294,6 +369,7 @@ async function encodeSnapshot(
       outputId: snap.outputId,
       volume: snap.volume,
       signal,
+      context: snap.state.context,
       json,
       rawBytes: Buffer.byteLength(json),
     }
@@ -355,10 +431,65 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
     const room = byHost.get(record.userId)
     if (room?.record !== record) return
     if (record.session.activeDeviceId) room.lastOutput = record.session.activeDeviceId
+    room.lastPresence = outputSignature(record)
+    room.lastSignalKey = visibleSignal(record).key
+    const { context } = record.session
+    if (!context || (context.type !== 'playlist' && context.type !== 'mix')) {
+      room.sharedContextSource = null
+      room.sharedContext = null
+    }
     ensureShared(room)
     const now = clock.now()
     room.expiresAt = now + IDLE_MS
     wake(room, now)
+  }
+
+  /** Advance the jam snapshot version when guest-visible streamFormat or timing changes. */
+  function signalChanged(record: SessionRecord) {
+    const room = byHost.get(record.userId)
+    if (room?.record !== record) return
+    const nextKey = visibleSignal(record).key
+    if (nextKey === room.lastSignalKey) return
+    room.lastSignalKey = nextKey
+    room.metaVersion += 1
+    const now = clock.now()
+    room.expiresAt = now + IDLE_MS
+    wake(room, now)
+  }
+
+  /** Resolve a pending playlist or mix context before committing so the first snapshot sees it. */
+  async function prepareContext(record: SessionRecord, context: PlaybackContext | null): Promise<void> {
+    const room = byHost.get(record.userId)
+    if (room?.record !== record) return
+    if (!context || (context.type !== 'playlist' && context.type !== 'mix')) {
+      room.sharedContextSource = null
+      room.sharedContext = null
+      return
+    }
+    if (sameContext(room.sharedContextSource, context)) return
+    const resolved = await resolveSharedContext(record.userId, context)
+    if (byHost.get(record.userId) !== room) return
+    room.sharedContextSource = context
+    room.sharedContext = resolved
+  }
+
+  function refreshContext(room: Room) {
+    const { context } = room.record.session
+    if (!context || (context.type !== 'playlist' && context.type !== 'mix')) return
+    void serial(room.record.userId, async () => {
+      if (!byKey.has(room.key)) return
+      const current = room.record.session.context
+      if (!current || (current.type !== 'playlist' && current.type !== 'mix')) return
+      const next = await resolveSharedContext(room.record.userId, current)
+      if (!byKey.has(room.key) || !sameContext(room.record.session.context, current)) return
+      const changedContext = !sameContext(room.sharedContext, next)
+      room.sharedContextSource = current
+      room.sharedContext = next
+      if (changedContext) {
+        room.metaVersion += 1
+        wake(room, clock.now())
+      }
+    }).catch(() => {})
   }
 
   /** Library changes can arrive from any device, even with playback paused. */
@@ -367,6 +498,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
     const refresh = (room: Room) => {
       room.libraryVersion++
       wake(room, now)
+      refreshContext(room)
     }
     if (userId === undefined) byHost.forEach(refresh)
     else {
@@ -380,10 +512,22 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
     const room = byHost.get(record.userId)
     if (!room || room.record !== record) return
     const { activeDeviceId, jam } = record.session
-    if (activeDeviceId === deviceId) wake(room, clock.now())
-    else if (jam && !activeDeviceId && room.lastOutput === deviceId && connectedDevice(record.userId, deviceId)?.canPlay) {
+    if (activeDeviceId === deviceId) {
+      const nextPresence = outputSignature(record)
+      if (nextPresence !== room.lastPresence) {
+        room.lastPresence = nextPresence
+        room.metaVersion += 1
+        wake(room, clock.now())
+      }
+    } else if (jam && !activeDeviceId && room.lastOutput === deviceId && connectedDevice(record.userId, deviceId)?.canPlay) {
       update(record, jam, deviceId)
     }
+  }
+
+  /** Current guest-facing snapshot version for `record` (monotonic with `JamSnapshot.version`). */
+  function versionFor(record: SessionRecord): number {
+    const room = byHost.get(record.userId)
+    return room?.record === record ? roomVersion(room) : record.version
   }
 
   function rotate(room: Room, members: JamMember[]) {
@@ -418,12 +562,20 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
       if (request.action === 'start') {
         if (loadedOwn(userId, device.id)) return { ok: false, error: 'jam_detached' }
         if (!room) {
-          const [user] = await db.select({ name: users.displayName, username: users.username, disabled: users.disabledAt, role: users.role }).from(users).where(eq(users.id, userId))
+          const initialContext = record.session.context
+          const [[user], sharedContext] = await Promise.all([
+            db.select({ name: users.displayName, username: users.username, disabled: users.disabledAt, role: users.role }).from(users).where(eq(users.id, userId)),
+            initialContext && (initialContext.type === 'playlist' || initialContext.type === 'mix')
+              ? resolveSharedContext(userId, initialContext)
+              : Promise.resolve(null),
+          ])
           if (!user || user.disabled || user.role === 'pending' || !connectedDevice(userId, device.id)) return { ok: false, error: 'hello_required' }
           const now = clock.now()
           const created: Room = {
             record, key: randomToken(18), publicHostId: newId(), link: randomToken(24), lastOutput: null,
-            guests: new Map(), nextNumber: 1, libraryVersion: 0, membersVersion: 0,
+            guests: new Map(), nextNumber: 1, metaVersion: 0, libraryVersion: 0, membersVersion: 0,
+            lastPresence: outputSignature(record), lastSignalKey: visibleSignal(record).key,
+            sharedContextSource: sharedContext ? initialContext : null, sharedContext,
             shared: new Set(), sharedQueueVersion: -1, sharedCurrentId: null,
             waiters: new Set(), expiresAt: now + IDLE_MS, timer: null,
           }
@@ -518,11 +670,11 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
   /** Wait outside the command queue. Reading the version and installing the waiter
    * are synchronous, so a commit between two polls is never missed. */
   async function poll(guest: Guest, query: JamSessionQuery, signal: AbortSignal): Promise<JamSnapshot> {
-    const { room, record } = guest
+    const { room } = guest
     guest.check()
     const libraryCurrent = query.libraryVersion === undefined || query.libraryVersion === room.libraryVersion
     let wokeAt: number | undefined
-    if (query.version === record.version && libraryCurrent && !signal.aborted) {
+    if (query.version === roomVersion(room) && libraryCurrent && !signal.aborted) {
       // Allow the same guest in a few tabs and an overlapping reconnect.
       if (guest.waiting >= 4) throw limited()
       wokeAt = await new Promise<number | undefined>(resolve => {
@@ -570,5 +722,8 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
     return behind(room).playedInCycle.some(entry => entry.state !== 'failed' && !entry.blocked)
   }
 
-  return { manage, changed, sees, stepsBack, libraryChanged, presence, stop, tokenForHost, guestFor, join, poll, encodeSnapshot, leave, rename, endForUser }
+  return {
+    manage, changed, signalChanged, prepareContext, versionFor, sees, stepsBack, libraryChanged, presence, stop,
+    tokenForHost, guestFor, join, poll, encodeSnapshot, leave, rename, endForUser,
+  }
 }

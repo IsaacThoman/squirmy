@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
+import { cleanup, render } from '@testing-library/react';
 import type { PropsWithChildren } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { backdropColor } from '@squirmy/client-core';
 import { backdropImage, gradientThumbhash, pageBackdrop } from './backdrop';
 import { ArtworkBackdrop } from './ArtworkBackdrop';
@@ -67,9 +68,19 @@ describe('ArtworkBackdrop', () => {
     expect(draw(true)).toEqual({ color: pageBackdrop(artwork, 'dark').color, uri: null, transition: undefined });
   });
 
+  afterEach(cleanup);
+
   it('fades between covers, at once under Reduce Motion', () => {
     expect(draw(true).transition).toBe('600');
     state.reduceMotion = true;
     expect(draw(true).transition).toBe('0');
+  });
+
+  it('drops a previously held backdrop image when Reduce Transparency turns on', () => {
+    const view = render(<ArtworkBackdrop artwork={artwork} dark />);
+    expect(view.container.querySelector('img')?.getAttribute('src')).toBe(backdropImage(artwork.thumbhash, 'dark')!.uri);
+    state.reduceTransparency = true;
+    view.rerender(<ArtworkBackdrop artwork={{ ...artwork }} dark />);
+    expect(view.container.querySelector('img')).toBeNull();
   });
 });

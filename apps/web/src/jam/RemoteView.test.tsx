@@ -1,6 +1,6 @@
 import { createInitialSession } from '@squirmy/client-core'
-import { LIKED_SONGS_ID, queryKeys } from '@squirmy/contracts/runtime'
-import { JamCommandRequest, type AlbumDetail, type JamJoined, type JamSnapshot, type QueueEntry, type SearchResponse, type SearchResults } from '@squirmy/contracts'
+import { COMMAND_TRACK_LIMIT, LIKED_SONGS_ID, queryKeys } from '@squirmy/contracts/runtime'
+import { JamCommandRequest, type AlbumDetail, type JamJoined, type JamSnapshot, type QueueEntry, type SearchResponse, type SearchResults, type TrackSummary } from '@squirmy/contracts'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { StrictMode } from 'react'
@@ -387,7 +387,10 @@ describe('a guest link', () => {
     const result = await screen.findByRole('button', { name: 'Play ' + demo.title })
     expect(button('Play Night Swimming')).toBeEnabled()
     expect(button(/Soft Signal \(Live\), Not available/)).toBeDisabled()
+    expect(within(screen.getByRole('group', { name: 'Show' })).getAllByRole('button').map(chip => chip.textContent))
+      .toEqual(['All', 'Songs', 'Albums', 'Artists', 'Lyrics', 'Credits'])
     expect(screen.queryByRole('button', { name: 'Playlists' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Mixes' })).toBeNull()
     await userEvent.click(result)
     await click('Add ' + demo.title + ' to queue')
     await click('More options for ' + demo.title)
@@ -538,8 +541,87 @@ describe('a guest link', () => {
     act(() => window.dispatchEvent(new Event('online')))
     await guest.update(Response.json({ error: { code: 'jam_removed', message: 'Removed' } }, { status: 403 }))
     expect(await screen.findByRole('heading', { name: /host removed you/ })).toBeVisible()
+    expect(sessionStorage.getItem('squirmy.jam.' + link)).toBe(guestToken)
     expect(screen.queryByRole('slider')).toBeNull()
     expect(guest.route('join')).toHaveLength(1)
+  })
+
+  it('previews sleep timer edits optimistically and settles pending edits from appliedCommandId before HTTP ack', async () => {
+    const guest = invite()
+    let acknowledge!: (response: Response) => void
+    guest.reply.mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve }))
+    await open()
+    await click('Sleep timer')
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: 'End of song' }))
+    await waitFor(() => expect(guest.commands).toHaveLength(1))
+    expect(guest.commands[0]?.command).toEqual({ type: 'setSleepTimer', timer: { kind: 'track' } })
+    const timerButton = screen.getByRole('button', { name: /Sleep timer/ })
+    expect(timerButton).toHaveAttribute('aria-pressed', 'true')
+    // Snapshot arrives before the HTTP command reply: host already applied the command
+    // and then turned the sleep timer off at a newer version.
+    await guest.update(Response.json({
+      ...session(),
+      version: 9,
+      appliedCommandId: guest.commands[0]!.commandId,
+      queue: undefined,
+    }))
+    expect(screen.getByRole('button', { name: 'Sleep timer' })).toHaveAttribute('aria-pressed', 'false')
+    await act(async () => acknowledge(Response.json({ ok: true, version: 8 })))
+    expect(screen.getByRole('button', { name: 'Sleep timer' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('clears the stored token on jam_expired so reloading or retrying joins cleanly without looping', async () => {
+    const guest = invite()
+    await open()
+    expect(sessionStorage.getItem('squirmy.jam.' + link)).toBe(guestToken)
+    await guest.update(Response.json({ error: { code: 'jam_expired', message: 'This remote has expired.' } }, { status: 401 }))
+    expect(await screen.findByRole('heading', { name: 'Your access has expired' })).toBeVisible()
+    expect(sessionStorage.getItem('squirmy.jam.' + link)).toBeNull()
+    await click('Try again')
+    expect(await screen.findByRole('heading', { name: song.title })).toBeVisible()
+    expect(guest.route('join')).toHaveLength(2)
+    expect(JSON.parse(String(guest.route('join')[1]![1].body))).toEqual({ token: link })
+  })
+
+  it('clears a stale token when join rejects with jam_expired and shows dedicated copy for jam_full', async () => {
+    sessionStorage.setItem('squirmy.jam.' + link, 'stale-token')
+    const joined: JamJoined = { guestToken, participantId, snapshot: session() }
+    const joins: Record<string, unknown>[] = []
+    let attempt = 0
+    vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+      const url = new URL(path, 'https://example.test')
+      const route = url.pathname.slice('/api/v1/jam/'.length)
+      if (route === 'join') {
+        joins.push(JSON.parse(String(init.body)))
+        attempt++
+        if (attempt === 1) return Response.json({ error: { code: 'jam_expired', message: 'This remote has expired.' } }, { status: 401 })
+        if (attempt === 2) return Response.json({ error: { code: 'jam_full', message: 'This listening session is full.' } }, { status: 409 })
+        return Response.json(joined)
+      }
+      if (route === 'session') return new Promise<Response>(() => {})
+      if (route === 'tracks/summaries') {
+        const wanted: { id: string }[] = JSON.parse(String(init.body)).tracks
+        return Response.json({ tracks: wanted.map(({ id }) => allTracks.find(item => item.id === id)), requestedIds: wanted.map(item => item.id) })
+      }
+      throw new Error('Unexpected guest request ' + path)
+    }))
+    render(
+      <StrictMode>
+        <MemoryRouter initialEntries={['/jam/' + link]}>
+          <TooltipProvider><AppRoutes /></TooltipProvider>
+        </MemoryRouter>
+      </StrictMode>,
+    )
+    expect(await screen.findByRole('heading', { name: 'Your access has expired' })).toBeVisible()
+    expect(sessionStorage.getItem('squirmy.jam.' + link)).toBeNull()
+    expect(joins[0]).toEqual({ token: link, guestToken: 'stale-token' })
+    await click('Try again')
+    expect(await screen.findByRole('heading', { name: 'This listening session is full' })).toBeVisible()
+    expect(screen.queryByText('Couldn’t load this listening session')).toBeNull()
+    expect(joins[1]).toEqual({ token: link })
+    await click('Try again')
+    expect(await screen.findByRole('heading', { name: song.title })).toBeVisible()
+    expect(joins[2]).toEqual({ token: link })
   })
 
   it('explains preparing and failed playback, and can skip a failed song', async () => {
@@ -833,5 +915,44 @@ describe('the host’s library on a guest link', () => {
     const create = guest.route('library/playlists').find(([, init]) => init.method === 'POST')
     expect(JSON.parse(String(create![1].body))).toEqual({ name: 'New from phone' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  }, 15_000)
+
+  it('plays a Liked Songs row past COMMAND_TRACK_LIMIT without dropping the tail or surrounding tracks', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(56)
+    const generated = (index: number): TrackSummary => ({
+      ...song,
+      id: `00000000-0000-4000-8000-${(index + 1).toString(16).padStart(12, '0')}`,
+      title: `Liked Song ${index}`,
+    })
+    const firstPage = Array.from({ length: COMMAND_TRACK_LIMIT + 100 }, (_, index) => generated(index))
+    const tailPage = Array.from({ length: 300 }, (_, index) => generated(COMMAND_TRACK_LIMIT + 100 + index))
+    const guest = hosted()
+    const baseLibrary = guest.library.getMockImplementation()!
+    guest.library.mockImplementation((path, url, init) => {
+      if (path === 'liked') {
+        return url.searchParams.get('cursor') === 'tail' ? page(tailPage) : page(firstPage, 'tail')
+      }
+      return baseLibrary(path, url, init)
+    })
+    await open()
+    await click('Library')
+    await userEvent.click(await screen.findByRole('button', { name: 'Liked Songs' }))
+    const list = await screen.findByRole('list', { name: 'Liked Songs' })
+    const scroller = list.closest('section')!
+    const targetIndex = COMMAND_TRACK_LIMIT + 5
+    fireEvent.scroll(scroller, { target: { scrollTop: targetIndex * 56 } })
+    await userEvent.click(await within(list).findByRole('button', { name: `Play Liked Song ${targetIndex}` }))
+    await waitFor(() => expect(guest.commands).toHaveLength(1))
+    const command = guest.commands[0]!.command
+    expect(command.type).toBe('playTracks')
+    if (command.type !== 'playTracks') return
+    expect(command.tracks).toHaveLength(COMMAND_TRACK_LIMIT)
+    expect(command.startIndex).toBe(COMMAND_TRACK_LIMIT - 300)
+    expect(command.tracks[command.startIndex!]?.trackId).toBe(firstPage[targetIndex]!.id)
+    // Tail songs after the tapped row are loaded and kept in the command window.
+    expect(command.tracks.at(-1)?.trackId).toBe(tailPage[204]!.id)
+    // Preceding songs remain available before startIndex for Previous.
+    expect(command.tracks[0]?.trackId).toBe(firstPage[305]!.id)
+    expect(guest.route('library/liked').some(([url]) => url.includes('cursor=tail'))).toBe(true)
   }, 15_000)
 })

@@ -618,6 +618,162 @@ final class CellReuseTests: XCTestCase {
     attrsAfter.size = CGSize(width: boundaryWidth, height: oneLine)
     XCTAssertEqual(cell.preferredLayoutAttributesFitting(attrsAfter).size.height, twoLines, accuracy: 0.5)
   }
+
+  func testSongRowEditingBlocksTapAndUpdatesAccessibilityTraits() throws {
+    final class Listener: NSObject, ListCellDelegate {
+      var played: [String] = []
+      func cellDidPlay(_ id: String) { played.append(id) }
+      func cell(_ id: String, didSelect entry: String) {}
+      func cell(_ id: String, requestMenu menu: String, number: Int) {}
+      func cellDidHeart(_ id: String) {}
+      func cellDidStatusAction(_ id: String) {}
+      func cell(_ id: String, reordering: Bool) {}
+      func cellDidContinue(_ id: String) {}
+      func cell(_ id: String, didSwipe action: String) {}
+    }
+    let cell = SongRowCell(frame: frame)
+    let listener = Listener()
+    cell.delegate = listener
+    try configureSong(cell)
+    let songArea = try XCTUnwrap((cell.contentView.accessibilityElements as? [UIView])?.first)
+    let tap = try XCTUnwrap(songArea.gestureRecognizers?.compactMap { $0 as? UITapGestureRecognizer }.first)
+    XCTAssertTrue(songArea.accessibilityTraits.contains(.button))
+    XCTAssertTrue(tap.isEnabled)
+    cell.tapped()
+    XCTAssertEqual(listener.played, ["track"])
+
+    // Entering playlist reorder mode disables taps and removes the .button trait.
+    var state = cell.configurationState
+    state.isEditing = true
+    cell.updateConfiguration(using: state)
+    XCTAssertFalse(songArea.accessibilityTraits.contains(.button))
+    XCTAssertFalse(tap.isEnabled)
+    cell.tapped()
+    XCTAssertEqual(listener.played, ["track"])
+
+    // Leaving editing restores the .button trait and tap playback.
+    state.isEditing = false
+    cell.updateConfiguration(using: state)
+    XCTAssertTrue(songArea.accessibilityTraits.contains(.button))
+    XCTAssertTrue(tap.isEnabled)
+    cell.tapped()
+    XCTAssertEqual(listener.played, ["track", "track"])
+
+    // An unavailable song omits the .button trait while still forwarding taps (for Search album navigation).
+    let unavailableData = try JSONSerialization.data(withJSONObject: [
+      "kind": "song",
+      "song": ["title": "Track", "label": "Track, Unavailable", "number": "1", "unavailable": true],
+    ])
+    let unavailable = try JSONDecoder().decode(ItemContent.self, from: unavailableData)
+    cell.configure(id: "missing", content: unavailable, colors: colors, reorders: false, category: .large,
+                   covered: false, separatorTrailing: 0, swipes: [])
+    XCTAssertFalse(songArea.accessibilityTraits.contains(.button))
+    XCTAssertTrue(tap.isEnabled)
+    cell.tapped()
+    XCTAssertEqual(listener.played, ["track", "track", "missing"])
+  }
+
+  func testSongRowReleasesCoverBitmapWhenReusedAsNumberedRow() throws {
+    let key = UUID().uuidString
+    let size = CGSize(width: 2, height: 2)
+    let image = UIGraphicsImageRenderer(size: size).image { $0.fill(CGRect(origin: .zero, size: size)) }
+    SDImageCache.shared.storeImage(toMemory: image, forKey: key)
+    defer { SDImageCache.shared.removeImageFromMemory(forKey: key) }
+
+    let coverData = try JSONSerialization.data(withJSONObject: [
+      "kind": "song",
+      "song": ["title": "Cover Track", "label": "Play Cover Track", "cover": ["uri": key, "key": key]],
+    ])
+    let coverItem = try JSONDecoder().decode(ItemContent.self, from: coverData)
+    let cell = SongRowCell(frame: frame)
+    cell.configure(id: "cover", content: coverItem, colors: colors, reorders: false, category: .large,
+                   covered: false, separatorTrailing: 0, swipes: [])
+    func holdsImage() -> Bool { cell.descendants(of: UIImageView.self).contains { $0.image === image } }
+    XCTAssertTrue(holdsImage())
+
+    try configureSong(cell)
+    XCTAssertFalse(holdsImage())
+  }
+
+  func testQueueRowDestructiveSwipeResetsWhenDetachedFromWindow() throws {
+    let window = UIWindow(frame: frame)
+    window.isHidden = false
+    defer { window.isHidden = true }
+    let cell = QueueRowCell(frame: frame)
+    window.addSubview(cell)
+    cell.configure(id: "first", content: ItemContent(kind: "queue"), colors: colors, reorders: false, category: .large, trailing: [remove])
+    cell.layoutIfNeeded()
+    let pill = try XCTUnwrap(cell.subviews.compactMap { $0 as? SwipePill }.first { $0.spec == remove })
+    let row = try XCTUnwrap(cell.contentView.subviews.first)
+    pill.sendActions(for: .touchUpInside)
+    XCTAssertLessThan(cell.swipeOffset, 0)
+
+    // Collapsing Now Playing detaches the cell from its window: swipe state must reset cleanly.
+    cell.removeFromSuperview()
+    XCTAssertEqual(cell.swipeOffset, 0)
+    XCTAssertEqual(row.transform, .identity)
+    XCTAssertTrue(pill.isHidden)
+
+    // Even if a destructive swipe commits while detached, the 1.2s rollback timer still resets it.
+    pill.sendActions(for: .touchUpInside)
+    XCTAssertLessThan(cell.swipeOffset, 0)
+    let rolledBack = expectation(description: "detached swipe rollback")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.35) { rolledBack.fulfill() }
+    wait(for: [rolledBack], timeout: 2.0)
+    XCTAssertEqual(cell.swipeOffset, 0)
+    XCTAssertEqual(row.transform, .identity)
+    XCTAssertTrue(pill.isHidden)
+  }
+
+  func testCollectionTitlesUsesThemeTextColor() throws {
+    var theme = ListTheme()
+    theme.text = "#123456"
+    let customColors = ListColors(theme)
+    let tile = TileSpec(id: "album", title: "Midnight", subtitle: "Artist", cover: CoverArt(radius: 8))
+    let view = TileView(frame: CGRect(x: 0, y: 0, width: 140, height: 190))
+    view.configure(tile, size: 140, item: "row", colors: customColors, category: .large)
+    let titleLabel = try XCTUnwrap(view.descendants(of: UILabel.self).first { $0.text == "Midnight" })
+    let color = try XCTUnwrap(titleLabel.attributedText?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+    XCTAssertEqual(color, customColors.text)
+  }
+
+  func testRailCellClampsHorizontalOffsetWhenItemsShrinkOrCellWidens() throws {
+    final class RailDelegate: BrowseCellDelegate {
+      var railOffsets: [String: CGFloat] = [:]
+      func browseOpen(_ tile: String, in item: String) {}
+      func browseRequestMenu(_ tile: String, number: Int) {}
+      func browse(_ tile: String, didSelect entry: String) {}
+      func browseAction(_ item: String) {}
+    }
+    let delegate = RailDelegate()
+    let tiles = (0..<12).map { TileSpec(id: "t\($0)", title: "Album \($0)", subtitle: "Artist", cover: CoverArt(radius: 8)) }
+    let cell = RailCell(frame: CGRect(x: 0, y: 0, width: 320, height: 220))
+    cell.delegate = delegate
+    cell.configure(id: "rail:1", content: ItemContent(kind: "rail", browse: BrowseContent(tiles: tiles, size: 130)), colors: colors, category: .large)
+    cell.layoutIfNeeded()
+    let rail = try XCTUnwrap(cell.contentView.subviews.compactMap { $0 as? UICollectionView }.first)
+    rail.layoutIfNeeded()
+    let maxInitial = max(0, rail.contentSize.width - rail.bounds.width)
+    XCTAssertGreaterThan(maxInitial, 500)
+    rail.contentOffset = CGPoint(x: maxInitial, y: 0)
+
+    // Shrinking the rail to 2 tiles clamps contentOffset back into valid bounds.
+    cell.configure(id: "rail:1", content: ItemContent(kind: "rail", browse: BrowseContent(tiles: Array(tiles.prefix(2)), size: 130)), colors: colors, category: .large)
+    rail.layoutIfNeeded()
+    let maxShrunk = max(0, rail.contentSize.width - rail.bounds.width)
+    XCTAssertLessThanOrEqual(rail.contentOffset.x, maxShrunk + 0.5)
+    XCTAssertGreaterThanOrEqual(rail.contentOffset.x, 0)
+
+    // Widening the cell (iPad window resize) also clamps a saved offset.
+    cell.configure(id: "rail:1", content: ItemContent(kind: "rail", browse: BrowseContent(tiles: tiles, size: 130)), colors: colors, category: .large)
+    rail.layoutIfNeeded()
+    rail.contentOffset = CGPoint(x: max(0, rail.contentSize.width - rail.bounds.width), y: 0)
+    cell.frame = CGRect(x: 0, y: 0, width: 900, height: 220)
+    cell.layoutIfNeeded()
+    rail.layoutIfNeeded()
+    let maxWider = max(0, rail.contentSize.width - rail.bounds.width)
+    XCTAssertLessThanOrEqual(rail.contentOffset.x, maxWider + 0.5)
+  }
 }
 
 extension UIView {

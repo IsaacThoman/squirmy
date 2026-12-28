@@ -89,6 +89,9 @@ public enum PlaybackContextType: String, TolerantEnum {
 
 /// Where playback was started from. Pages send their own for Play, Shuffle and their rows.
 public struct PlaybackContext: Codable, Sendable, Hashable {
+  /// Maximum `title` length accepted by the server contract, in UTF-16 code units.
+  public static let maxTitleUTF16Count = 512
+
   public var type: PlaybackContextType
   public var id: String?
   public var title: String?
@@ -96,14 +99,39 @@ public struct PlaybackContext: Codable, Sendable, Hashable {
   public init(type: PlaybackContextType, id: String? = nil, title: String? = nil) {
     self.type = type
     self.id = id
-    self.title = title
+    self.title = title.map { Self.truncateTitle($0) }
   }
 
   public func encode(to encoder: Encoder) throws {
     var c = encoder.container(keyedBy: CodingKeys.self)
     try c.encode(type, forKey: .type)
     try c.encode(id, forKey: .id)
-    try c.encode(title, forKey: .title)
+    try c.encode(title.map { Self.truncateTitle($0) }, forKey: .title)
+  }
+
+  static func truncateTitle(_ value: String, maxUTF16: Int = maxTitleUTF16Count) -> String {
+    guard value.utf16.count > maxUTF16 else { return value }
+    var end = value.startIndex
+    var units = 0
+    while end < value.endIndex {
+      let next = value.index(after: end)
+      let step = value[end..<next].utf16.count
+      if units + step > maxUTF16 { break }
+      units += step
+      end = next
+    }
+    if end == value.startIndex {
+      var scalarEnd = value.unicodeScalars.startIndex
+      var scalarUnits = 0
+      while scalarEnd < value.unicodeScalars.endIndex {
+        let step = value.unicodeScalars[scalarEnd].utf16.count
+        if scalarUnits + step > maxUTF16 { break }
+        scalarUnits += step
+        scalarEnd = value.unicodeScalars.index(after: scalarEnd)
+      }
+      return String(value.unicodeScalars[..<scalarEnd])
+    }
+    return String(value[..<end])
   }
 
   public static func album(_ album: AlbumSummary) -> PlaybackContext { .init(type: .album, id: album.id, title: album.title) }
@@ -111,7 +139,10 @@ public struct PlaybackContext: Codable, Sendable, Hashable {
   public static func artist(_ artist: ArtistSummary) -> PlaybackContext { .init(type: .artist, id: artist.id, title: artist.name) }
   public static func mix(_ mix: MixSummary) -> PlaybackContext { .init(type: .mix, id: mix.id, title: mix.name) }
   public static let liked = PlaybackContext(type: .liked, id: nil, title: "Liked Songs")
-  public static func search(_ query: String) -> PlaybackContext { .init(type: .search, id: nil, title: query) }
+  public static func search(_ query: String) -> PlaybackContext {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    return .init(type: .search, id: nil, title: trimmed.isEmpty ? nil : trimmed)
+  }
 
   /**
    * Whether the list a song's row is in is another one than the session plays from, compared by
@@ -139,7 +170,9 @@ public enum SleepTimer: Codable, Sendable, Hashable {
     switch try c.decode(String.self, forKey: .kind) {
     case "time": self = .time(endsAt: try c.decode(Double.self, forKey: .endsAt), durationMs: try c.decode(Int.self, forKey: .durationMs))
     case "track": self = .track
-    default: self = .queue
+    case "queue": self = .queue
+    case let kind:
+      throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown sleep timer kind \(kind)")
     }
   }
 
@@ -181,7 +214,9 @@ public enum SleepTimerRequest: Codable, Sendable, Hashable {
     switch try c.decode(String.self, forKey: .kind) {
     case "time": self = .time(durationMs: try c.decode(Int.self, forKey: .durationMs))
     case "track": self = .track
-    default: self = .queue
+    case "queue": self = .queue
+    case let kind:
+      throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown sleep timer request kind \(kind)")
     }
   }
 

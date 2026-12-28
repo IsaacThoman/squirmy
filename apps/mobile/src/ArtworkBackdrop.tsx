@@ -57,13 +57,14 @@ export function useBackdrop(artwork: Artwork | null | undefined, dark = false) {
  */
 export const ArtworkBackdrop = memo(function ArtworkBackdrop({ artwork, dark = false }: { artwork: Artwork | null | undefined; dark?: boolean }) {
   const { color, uri } = useBackdrop(artwork, dark);
+  const { reduceTransparency } = useAccessibilityLook();
   const reduceMotion = useReducedMotion();
-  // Hold the previous cover's image while an external track's preview is still being generated,
+  // Hold the previous cover's image while a track's preview is still being generated,
   // avoiding a hard snap to the flat fallback colour between tracks.
   const heldUri = useRef<string | null>(null);
   if (uri) heldUri.current = uri;
-  else if (!artwork) heldUri.current = null;
-  const shownUri = uri ?? (artwork ? heldUri.current : null);
+  else if (!artwork || reduceTransparency) heldUri.current = null;
+  const shownUri = uri ?? (artwork && !reduceTransparency ? heldUri.current : null);
   return <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: color }]}>
     {shownUri && <Image source={{ uri: shownUri }} contentFit="cover" transition={reduceMotion ? 0 : fadeMs} style={StyleSheet.absoluteFill}
       accessible={false} />}

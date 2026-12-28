@@ -85,12 +85,14 @@ struct JamQueue: View {
       content.addSection(list.rawValue, items: items, header: header, kind: "queue", headerKind: "heading",
                          inset: 24, reorder: reorder && !items.isEmpty, moveGroup: "upcoming", clip: true, pin: pin)
     }
-    for id in ["last", "end"] {
-      content.swipes[id] = SwipeSpec(id: id, title: id == "last" ? "Add to queue" : "Move to end",
-                                     icon: "text.line.last.and.arrowtriangle.forward", tint: "#3D826D", destructive: nil)
+    if client.connected {
+      for id in ["last", "end"] {
+        content.swipes[id] = SwipeSpec(id: id, title: id == "last" ? "Add to queue" : "Move to end",
+                                       icon: "text.line.last.and.arrowtriangle.forward", tint: "#3D826D", destructive: nil)
+      }
+      content.swipes["remove"] = SwipeSpec(id: "remove", title: "Remove from queue", icon: "trash", tint: nil, destructive: true)
+      content.fullSwipe = ["leading", "trailing"]
     }
-    content.swipes["remove"] = SwipeSpec(id: "remove", title: "Remove from queue", icon: "trash", tint: nil, destructive: true)
-    content.fullSwipe = ["leading", "trailing"]
     content.windowedItems = { rows($0, in: window) }
     content.menu = menu
     content.action = perform
@@ -99,13 +101,13 @@ struct JamQueue: View {
 
   private var nowPlaying: ItemContent {
     let song = client.currentSummary
-    let title = song?.title ?? (live.state.current == nil ? "Not Playing" : "")
+    let copy = jamTitleAndCredit(song?.title ?? (live.state.current == nil ? "Not Playing" : ""), song?.artistCredit ?? "")
     let status = client.confirmation ?? motion.status(live)
-    let detail = song?.artistCredit ?? ""
-    return ItemContent(kind: "nowPlaying", title: title, detail: detail,
+    let statusAction = client.connected || client.confirmationPlaylistID != nil ? client.confirmationAction : nil
+    return ItemContent(kind: "nowPlaying", title: copy.title, detail: copy.credit,
                        cover: client.artworkAPI.cover(song?.album?.artwork, size: 600),
-                       label: [title, client.spokenConfirmation ?? status ?? detail].filter { !$0.isEmpty }.joined(separator: ", "),
-                       menu: live.state.current != nil, menuLabel: "Song options", status: status, statusAction: client.confirmationAction,
+                       label: [copy.title, client.spokenConfirmation ?? status ?? copy.credit].filter { !$0.isEmpty }.joined(separator: ", "),
+                       menu: live.state.current != nil, menuLabel: "Song options", status: status, statusAction: statusAction,
                        heart: song.flatMap { source.heart(.track($0)) }, links: song?.album != nil || song?.artists.isEmpty == false,
                        linksHint: "Shows the album and artist")
   }
@@ -114,7 +116,7 @@ struct JamQueue: View {
     switch list {
     case .manual:
       ItemContent(kind: "heading", title: live.heading(list), detail: plural(count, "song"),
-                  action: HeaderActionSpec(id: "clear", label: "Clear", spoken: "Clear queue"))
+                  action: client.connected ? HeaderActionSpec(id: "clear", label: "Clear", spoken: "Clear queue") : nil)
     case .queue:
       ItemContent(kind: "heading", title: live.heading(list),
                   detail: plural(count, "song"))
@@ -140,9 +142,11 @@ struct JamQueue: View {
           continue
         }
         var actions: [AccessibilityActionSpec] = []
-        if index > 0 || list != lists.first { actions.append(.init(id: "up", title: "Move up")) }
-        if index < items.count - 1 || list != lists.last { actions.append(.init(id: "down", title: "Move down")) }
-        actions.append(.init(id: "remove", title: "Remove from queue"))
+        if client.connected {
+          if index > 0 || list != lists.first { actions.append(.init(id: "up", title: "Move up")) }
+          if index < items.count - 1 || list != lists.last { actions.append(.init(id: "down", title: "Move down")) }
+          actions.append(.init(id: "remove", title: "Remove from queue"))
+        }
         let upcoming = JamUpcomingEntry(entry: entry, list: list, index: index, count: items.count)
         result[section.items[index]] = row(entry, added: added, upcoming: upcoming, actions: actions)
       }
@@ -154,7 +158,7 @@ struct JamQueue: View {
                    actions: [AccessibilityActionSpec]) -> ItemContent {
     let song = trackStore.summary(entry)
     let canPlay = entry.isPlayable && song?.playableInJam != false
-    let hasActions = song != nil || !actions.isEmpty
+    let hasActions = !actions.isEmpty || (song != nil && (client.connected || !player.links(song).isEmpty || live.state.current?.id == entry.id))
     let title = song?.title ?? (client.connected ? "Loading…" : "Song not loaded")
     let credit: String?
     if song == nil && !client.connected { credit = "Needs a connection" }
@@ -162,7 +166,8 @@ struct JamQueue: View {
     else { credit = canPlay ? song?.artistCredit : "Not available" }
     let detail = [credit, added].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     let leading: String?
-    if let upcoming { leading = upcoming.leadingSwipe(song) }
+    if !client.connected { leading = nil }
+    else if let upcoming { leading = upcoming.leadingSwipe(song) }
     else { leading = canPlay && song != nil ? "last" : nil }
     return ItemContent(
       kind: "queue", title: title, detail: detail, titleTone: song == nil ? "pending" : canPlay ? nil : "faded",
@@ -170,7 +175,7 @@ struct JamQueue: View {
       cover: client.artworkAPI.cover(song?.album?.artwork, size: JamBrowseLayout.artworkSize(48, scale: source.displayScale)),
       label: [title, detail].filter { !$0.isEmpty }.joined(separator: ", "),
       menu: hasActions, menuLabel: "More options for \(song?.title ?? "this song")", actions: actions,
-      leading: leading.map { [$0] } ?? [], trailing: upcoming == nil ? [] : ["remove"],
+      leading: leading.map { [$0] } ?? [], trailing: client.connected && upcoming != nil ? ["remove"] : [],
       heart: song.flatMap { source.heart(.track($0)) })
   }
 
@@ -179,69 +184,92 @@ struct JamQueue: View {
       // Like QueuePage.ios, the native list answers once at presentation.
       // The "now" row keeps its ID across skips, but its menu names this song.
       menuSong = client.currentSummary
-      return name == "links" ? player.queueLinks : player.options
+      if name == "links" { return player.queueLinks }
+      guard client.connected else {
+        return player.options.filter { entry in
+          entry.id != "last" && entry.id != "speed" && entry.id != "timer" && !entry.id.hasPrefix("undo:")
+        }
+      }
+      return player.options
     }
     if let row = Behind.entry(item, in: live) {
       let song = trackStore.summary(row.entry)
-      let play: [MenuEntry] = song?.playableInJam == true && row.entry.isPlayable
+      let play: [MenuEntry] = client.connected && song?.playableInJam == true && row.entry.isPlayable
         ? [.action("play", "Play", "play.fill"), .next, .last] : []
-      return songMenu(song, play: play)
+      return songMenu(song, entry: row.entry, play: play)
     }
     guard let row = live.displayedUpcoming(item) else { return [] }
     let list = row.list
     let song = trackStore.summary(row.entry)
-    let play = song != nil && row.canPlay(song) ? MenuEntry.queued(row) : []
+    let play = client.connected && song != nil && row.canPlay(song) ? MenuEntry.queued(row) : []
     var edit = [MenuEntry]()
-    if JamQueueDestination.step(entryID: row.entry.id, from: list, down: false, in: live) != nil {
-      edit.append(.action("up", "Move Up", "chevron.up"))
+    if client.connected {
+      if JamQueueDestination.step(entryID: row.entry.id, from: list, down: false, in: live) != nil {
+        edit.append(.action("up", "Move Up", "chevron.up"))
+      }
+      if JamQueueDestination.step(entryID: row.entry.id, from: list, down: true, in: live) != nil {
+        edit.append(.action("down", "Move Down", "chevron.down"))
+      }
+      // An unavailable song has no Play Next, and an empty manual queue has no drop target.
+      if list != .manual && !row.canPlay(song) && live.queue?.manual.isEmpty == true {
+        edit.append(.action("manual", "Move to Next in queue", "text.insert"))
+      }
+      edit.append(.action("remove", "Remove from Queue", "trash", destructive: true))
     }
-    if JamQueueDestination.step(entryID: row.entry.id, from: list, down: true, in: live) != nil {
-      edit.append(.action("down", "Move Down", "chevron.down"))
-    }
-    // An unavailable song has no Play Next, and an empty manual queue has no drop target.
-    if list != .manual && !row.canPlay(song) && live.queue?.manual.isEmpty == true {
-      edit.append(.action("manual", "Move to Next in queue", "text.insert"))
-    }
-    edit.append(.action("remove", "Remove from Queue", "trash", destructive: true))
-    return songMenu(song, play: play, edit: edit)
+    return songMenu(song, entry: row.entry, play: play, edit: edit)
   }
 
-  private func songMenu(_ song: TrackSummary?, play: [MenuEntry], edit: [MenuEntry] = []) -> [MenuEntry] {
-    var choices = play, links = player.links(song)
-    // The phone's trackActions offers Resume for another copy of the current
-    // song. Tapping its row still selects that particular queue entry.
-    if let song, live.state.current?.trackId == song.id {
+  private func songMenu(_ song: TrackSummary?, entry: QueueEntry, play: [MenuEntry], edit: [MenuEntry] = []) -> [MenuEntry] {
+    var choices = client.connected ? play : []
+    var links = player.links(song)
+    // Only treat this exact queue entry as the active one so duplicate copies
+    // of the current song elsewhere in Queue or History keep Play and Play Next.
+    if let current = live.state.current, current.id == entry.id {
       choices.removeAll { $0.id == "play" || $0.id == "next" }
-      if !live.state.playing && !play.isEmpty { choices.insert(.action("resume", "Play", "play.fill"), at: 0) }
-      links.append(.action("info", "Track Info", "info.circle"))
+      if client.connected && !live.state.playing && current.state != .failed && current.isPlayable && !play.isEmpty {
+        choices.insert(.action("resume", "Play", "play.fill"), at: 0)
+      }
+      if song != nil { links.append(.action("info", "Track Info", "info.circle")) }
     }
-    return MenuEntry.sections(play: choices, library: player.library(song), links: links, edit: edit, compactLibrary: false)
+    return MenuEntry.sections(play: choices, library: player.library(song), links: links,
+                              edit: client.connected ? edit : [], compactLibrary: false)
   }
 
-  private func songAction(_ action: String, _ song: TrackSummary) {
+  private func songAction(_ action: String, _ song: TrackSummary, entry: QueueEntry) {
     switch action {
     case "resume":
-      if let entry = client.live?.currentEntry(for: song.id) { client.playCurrent(entry, restart: false) }
+      guard client.connected else { return }
+      if let current = client.live?.state.current, current.id == entry.id, current.state != .failed, current.isPlayable {
+        client.playCurrent(current, restart: false)
+      }
     case "info":
-      if client.live?.state.current?.trackId == song.id { client.trackSheet = .info }
-    default: player.songAction(action, song)
+      if client.live?.state.current?.id == entry.id { client.trackSheet = .info }
+    default:
+      if !client.connected && action == "last" { return }
+      player.songAction(action, song)
     }
   }
 
   private func perform(_ type: String, _ item: String, _ id: String?) {
     let action = id ?? type
     if item == now {
+      let song = type == "select" ? menuSong : nil
+      if type == "select" { menuSong = nil }
+      if !client.connected && (action == "last" || action == "sleep:off" || action.hasPrefix("speed:")
+                               || action.hasPrefix("sleep:") || action.hasPrefix("undo:")
+                               || (action == "status" && client.confirmationPlaylistID == nil)) {
+        return
+      }
       if type == "select" {
-        player.perform(action, song: menuSong)
-        menuSong = nil
+        player.perform(action, song: song)
       } else {
         player.perform(action)
       }
       return
     }
     if type == "toggle" {
+      guard client.connected, let state = client.live?.state else { return }
       UISelectionFeedbackGenerator().selectionChanged()
-      guard let state = client.live?.state else { return }
       switch id {
       case "shuffle": client.send(.setShuffle(!state.shuffle, seed: randomSeed()))
       case "repeat": client.send(.setRepeat(state.repeat == .off ? .all : state.repeat == .all ? .one : .off))
@@ -250,36 +278,52 @@ struct JamQueue: View {
       }
       return
     }
-    if type == "header", item == "heading:manual", id == "clear" { client.send(.clearQueue); return }
+    if type == "header", item == "heading:manual", id == "clear" {
+      guard client.connected else { return }
+      client.send(.clearQueue)
+      return
+    }
     if let row = Behind.entry(item, in: client.live) { performBehind(type, action, row.list, row.entry); return }
     guard let current = client.live, let row = current.displayedUpcoming(item) else { return }
     let entry = row.entry, list = row.list
     let song = trackStore.summary(entry)
-    if type == "swipe", action != "remove" {
-      guard client.connected, action == row.leadingSwipe(song) else { return }
-      if action == "end" || client.canEnqueue(1) { UISelectionFeedbackGenerator().selectionChanged() }
+    if type == "swipe" {
+      guard client.connected else { return }
+      if action != "remove" {
+        guard action == row.leadingSwipe(song) else { return }
+        if action == "end" || client.canEnqueue(1) { UISelectionFeedbackGenerator().selectionChanged() }
+      }
     }
     switch action {
-    case "play": if song != nil { client.playQueued(entry.id) }
-    case "remove": client.send(.removeFromQueue(entryId: entry.id))
+    case "play":
+      guard client.connected, song != nil else { return }
+      client.playQueued(entry.id)
+    case "remove":
+      guard client.connected else { return }
+      client.send(.removeFromQueue(entryId: entry.id))
     case "end" where list == .manual && row.canAppend:
+      guard client.connected else { return }
       // The swipe reorders even an unavailable entry without playing it.
       client.move(entry, to: .manual, index: row.count - 1)
     case "last", "next":
+      guard client.connected else { return }
       client.queue(entry.id, placement: action == "next" ? .next : .last)
-    case "manual" where current.queue?.manual.isEmpty == true: client.move(entry, to: .manual, index: 0)
+    case "manual" where current.queue?.manual.isEmpty == true:
+      guard client.connected else { return }
+      client.move(entry, to: .manual, index: 0)
     case "up", "down":
+      guard client.connected else { return }
       if let target = JamQueueDestination.step(entryID: entry.id, from: list, down: action == "down", in: current) {
         client.move(entry, to: target.list, index: target.index)
       }
     default:
-      if let song { songAction(action, song) }
+      if let song { songAction(action, song, entry: entry) }
     }
   }
 
   private func performBehind(_ type: String, _ action: String, _ list: Behind, _ entry: QueueEntry) {
     guard let song = trackStore.summary(entry) else { return }
-    guard ["play", "next", "last"].contains(action) else { songAction(action, song); return }
+    guard ["play", "next", "last"].contains(action) else { songAction(action, song, entry: entry); return }
     guard client.connected, entry.isPlayable, song.playableInJam else { return }
     switch action {
     case "play" where list == .previous && type == "play": client.send(.playQueueEntry(entryId: entry.id))

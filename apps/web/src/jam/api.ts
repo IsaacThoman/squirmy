@@ -156,12 +156,13 @@ function libraryApi(token: string) {
 
 export type LibraryEditor = ReturnType<ReturnType<typeof libraryApi>['edit']>
 
-export type Exit = 'ended' | 'removed' | 'expired' | 'left'
+export type Exit = 'ended' | 'removed' | 'expired' | 'full' | 'left'
 
 export function exitReason(error: unknown): Exit | null {
   if (!(error instanceof ApiError)) return null
   if (error.code === 'jam_removed') return 'removed'
   if (error.code === 'jam_expired') return 'expired'
+  if (error.code === 'jam_full') return 'full'
   if (error.code === 'jam_ended' || error.code === 'jam_not_found' || error.status === 404) return 'ended'
   return null
 }
@@ -179,9 +180,17 @@ function savedToken(token: string, value?: string | null) {
 
 export async function join(token: string, signal: AbortSignal) {
   const body: JamJoinRequest = { token, guestToken: savedToken(token) }
-  const joined = await request('/join', 'JamJoined', undefined, body, signal)
-  if (!signal.aborted) savedToken(token, joined.guestToken)
-  return joined
+  try {
+    const joined = await request('/join', 'JamJoined', undefined, body, signal)
+    if (!signal.aborted) savedToken(token, joined.guestToken)
+    return joined
+  } catch (error) {
+    const reason = exitReason(error)
+    // Retain a revoked credential so reloading the same link still reports removal,
+    // but clear expired or ended tokens so reloading cannot loop on a dead credential.
+    if (reason && reason !== 'removed') savedToken(token, null)
+    throw error
+  }
 }
 
 function createGuestApiClient(fetch: FetchLike, unsupported: () => never): ApiClient {
@@ -243,6 +252,7 @@ export function guestApi(token: string, guestToken: string) {
     },
     command: (body: JamCommandRequest, signal: AbortSignal) => request('/command', 'JamCommandResponse', guestToken, body, signal),
     rename: (name: string, signal: AbortSignal) => request('/name', 'Ok', guestToken, { name }, signal),
+    forget: () => savedToken(token, null),
     leave: async () => {
       await request('/leave', 'Ok', guestToken, {})
       savedToken(token, null)

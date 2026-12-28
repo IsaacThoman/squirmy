@@ -30,8 +30,10 @@ public enum CollectionCovers {
   }
 
   static func mixTitle(_ name: String) -> String {
-    guard name.hasPrefix("Mix "), let dot = name.range(of: " · ") else { return name }
-    let slot = name[name.index(name.startIndex, offsetBy: 4)..<dot.lowerBound]
+    guard name.hasPrefix("Mix ") else { return name }
+    let start = name.index(name.startIndex, offsetBy: 4)
+    guard let dot = name.range(of: " · ", range: start..<name.endIndex) else { return name }
+    let slot = name[start..<dot.lowerBound]
     guard !slot.isEmpty, slot.allSatisfy(\.isASCII), slot.allSatisfy(\.isNumber) else { return name }
     let label = name[dot.upperBound...]
     return label.isEmpty ? name : "\(label) Mix"
@@ -43,10 +45,13 @@ public enum CollectionCovers {
     "new", "releases", "this", "server", "wantlist", "because", "listened", "recently", "added", "songs", "albums", "more", "like",
     "similar", "appears", "singles", "title", "year", "saved", "pinned", "result", "results", "viewed", "everything", "words",
   ]
+  private static let similarPrefix = "Similar to "
 
   /// Apple's title case for the server's own words (client-core's `headingTitle`); a name inside a title stays as written.
   static func headingTitle(_ title: String) -> String {
-    title.split(separator: " ", omittingEmptySubsequences: false).enumerated().map { index, part in
+    // "Similar to <artist>": everything after it is the artist's name, even a word of ours ("you").
+    if title.hasPrefix(similarPrefix) && title.utf8.count > similarPrefix.utf8.count { return title }
+    return title.split(separator: " ", omittingEmptySubsequences: false).enumerated().map { index, part in
       let word = String(part)
       if !headingWords.contains(word) && !minorWords.contains(word) { return word }
       if index > 0 && minorWords.contains(word) { return word }
@@ -66,10 +71,13 @@ public enum CollectionCovers {
     if let decoded {
       linear.reserveCapacity(decoded.width * decoded.height * 3)
       for index in 0..<(decoded.width * decoded.height) {
-        for channel in 0..<3 { linear.append(Float(toLinear(Double(decoded.pixels[index * 4 + channel])))) }
+        let base = index * 4
+        linear.append(Float(linearBytes[Int(decoded.pixels[base])]))
+        linear.append(Float(linearBytes[Int(decoded.pixels[base + 1])]))
+        linear.append(Float(linearBytes[Int(decoded.pixels[base + 2])]))
       }
     } else if let hex {
-      linear = [Float(toLinear(Double(hex.r))), Float(toLinear(Double(hex.g))), Float(toLinear(Double(hex.b)))]
+      linear = [Float(linearBytes[Int(hex.r)]), Float(linearBytes[Int(hex.g)]), Float(linearBytes[Int(hex.b)])]
     } else {
       return blankTone
     }
