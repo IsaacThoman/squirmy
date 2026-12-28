@@ -4,13 +4,13 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, homePicks } from '../../database/schema.js'
+import { albums, homePicks, mediaFiles } from '../../database/schema.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { createAsset, createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
 import { recordCollectionPlay } from '../sessions/collection-plays.js'
-import { homeMixId } from './home-mixes.js'
+import { HOME_MIX_LIMIT, homeMixId, homeMostPlayedQuery } from './home-mixes.js'
 
 describe('home live mixes (Most played & Rediscover)', () => {
   useTestDatabase()
@@ -180,5 +180,98 @@ describe('home live mixes (Most played & Rediscover)', () => {
     body(await app.inject({ method: 'PATCH', url: '/api/v1/me/settings', headers: quiet.headers, payload: { mostPlayedWindow: '7d' } }), UserSettings)
     const emptySeven = body(await app.inject({ url: `/api/v1/mixes/${homeMixId(quiet.id, 'most-played')}`, headers: quiet.headers }), MixDetail)
     expect(emptySeven).toMatchObject({ mostPlayedWindow: '7d', trackCount: 0, tracks: [] })
+  })
+
+  it('filters explicit tracks in SQL before LIMIT 20 so clean-only users still receive a full Most played list', async () => {
+    const cleanUser = await signIn({ settings: { allowExplicit: false } })
+    const restrictedUser = await signIn({ explicitRestricted: true })
+    const adultUser = await signIn({ settings: { allowExplicit: true } })
+
+    const artist = await createArtist({ name: 'Explicit Filter Band' })
+    const explicitAlbum = await createAlbum({
+      artist,
+      owned: true,
+      title: 'Explicit Top Hits',
+      tracks: Array.from({ length: 5 }, (_, i) => ({ title: `Explicit Hit ${i + 1}`, explicit: true })),
+    })
+    // A catalog-explicit track whose owned file is tagged clean (radio edit) counts as clean.
+    const cleanOverrideAlbum = await createAlbum({
+      artist,
+      owned: true,
+      title: 'Radio Edit Single',
+      tracks: [{ title: 'Radio Edit', explicit: true }],
+    })
+    await db.update(mediaFiles)
+      .set({ tags: { title: 'Radio Edit', explicit: false } })
+      .where(eq(mediaFiles.id, cleanOverrideAlbum.tracks[0]!.fileId!))
+    // A catalog-clean track whose owned file is tagged explicit counts as explicit.
+    const explicitFileAlbum = await createAlbum({
+      artist,
+      owned: true,
+      title: 'Tagged Explicit Single',
+      tracks: [{ title: 'Tagged Explicit', explicit: false }],
+    })
+    await db.update(mediaFiles)
+      .set({ tags: { title: 'Tagged Explicit', explicit: true } })
+      .where(eq(mediaFiles.id, explicitFileAlbum.tracks[0]!.fileId!))
+
+    const cleanAlbum = await createAlbum({
+      artist,
+      owned: true,
+      title: 'Clean Classics',
+      tracks: Array.from({ length: 20 }, (_, i) => ({ title: `Clean Song ${i + 1}`, explicit: false })),
+    })
+
+    const explicitIds = new Set([
+      ...explicitAlbum.tracks.map((t) => t.recordingId),
+      explicitFileAlbum.tracks[0]!.recordingId,
+    ])
+    const radioEditId = cleanOverrideAlbum.tracks[0]!.recordingId
+
+    // Seed all three users with heavy plays on the 6 explicit tracks (10 plays each),
+    // medium plays on the clean radio edit (6 plays), and 1–4 plays across 20 clean tracks.
+    for (const viewer of [cleanUser, restrictedUser, adultUser]) {
+      for (const track of [...explicitAlbum.tracks, explicitFileAlbum.tracks[0]!]) {
+        for (let p = 0; p < 10; p++) {
+          await createPlay({ userId: viewer.id, recordingId: track.recordingId, albumId: track === explicitFileAlbum.tracks[0] ? explicitFileAlbum.albumId : explicitAlbum.albumId, minutesAgo: 10 + p })
+        }
+      }
+      for (let p = 0; p < 6; p++) {
+        await createPlay({ userId: viewer.id, recordingId: radioEditId, albumId: cleanOverrideAlbum.albumId, minutesAgo: 30 + p })
+      }
+      for (const [index, track] of cleanAlbum.tracks.entries()) {
+        const count = index < 5 ? 4 : index < 10 ? 3 : index < 15 ? 2 : 1
+        for (let p = 0; p < count; p++) {
+          await createPlay({ userId: viewer.id, recordingId: track.recordingId, albumId: cleanAlbum.albumId, minutesAgo: 60 + index * 5 + p })
+        }
+      }
+    }
+
+    // Both allowExplicit=false and explicitRestricted=true users get a full 20 clean tracks
+    // on GET /mixes/:id, GET /home, and direct homeMostPlayedQuery() calls.
+    for (const viewer of [cleanUser, restrictedUser]) {
+      const mix = body(await app.inject({ url: `/api/v1/mixes/${homeMixId(viewer.id, 'most-played')}`, headers: viewer.headers }), MixDetail)
+      expect(mix.tracks).toHaveLength(HOME_MIX_LIMIT)
+      expect(mix.tracks[0]!.id).toBe(radioEditId)
+      expect(mix.tracks.some((t) => explicitIds.has(t.id))).toBe(false)
+
+      const home = body(await app.inject({ url: '/api/v1/home', headers: viewer.headers }), HomeResponse)
+      const section = home.sections.find((s) => s.id === 'most-played')
+      expect(section?.kind).toBe('tracks')
+      if (section?.kind === 'tracks') {
+        expect(section.tracks).toHaveLength(HOME_MIX_LIMIT)
+        expect(section.tracks[0]!.id).toBe(radioEditId)
+        expect(section.tracks.some((t) => explicitIds.has(t.id))).toBe(false)
+      }
+
+      const rawRows = await db.execute<{ id: string }>(homeMostPlayedQuery(viewer.id))
+      expect(rawRows).toHaveLength(HOME_MIX_LIMIT)
+      expect(rawRows.some((r) => explicitIds.has(r.id))).toBe(false)
+    }
+
+    // Adult user still gets all 6 explicit tracks at the top of their 20-track Most played mix.
+    const adultMix = body(await app.inject({ url: `/api/v1/mixes/${homeMixId(adultUser.id, 'most-played')}`, headers: adultUser.headers }), MixDetail)
+    expect(adultMix.tracks).toHaveLength(HOME_MIX_LIMIT)
+    expect(adultMix.tracks.slice(0, 6).every((t) => explicitIds.has(t.id))).toBe(true)
   })
 })
