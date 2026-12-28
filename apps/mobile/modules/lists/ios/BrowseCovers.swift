@@ -70,6 +70,10 @@ final class CoverImageView: UIView {
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+  deinit {
+    operation?.cancel()
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     imageView.frame = bounds
@@ -119,7 +123,7 @@ final class CoverImageView: UIView {
         return
       }
       // As `Cover` does (expo-image's `transition={120}`), except for a cover already in memory.
-      if fromMemory || self.window == nil {
+      if fromMemory || self.window == nil || UIAccessibility.isReduceMotionEnabled {
         self.imageView.image = image
       } else {
         UIView.transition(with: self.imageView, duration: 0.12, options: [.transitionCrossDissolve, .allowUserInteraction]) {
