@@ -27,9 +27,8 @@ import { customMixRuns, customMixes } from '../../database/schema.js'
 import { conflict, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
-import { collectionCounts } from '../catalog/availability.js'
 import { blockedArtistIds } from '../catalog/blocked.js'
-import { explicitAllowed } from '../catalog/explicit.js'
+import { viewerFlags } from '../catalog/explicit.js'
 import { uuidArray } from '../catalog/sql.js'
 import { recordCollectionAdd } from '../sessions/collection-plays.js'
 import { sonicPoints } from '../sonic/index.js'
@@ -40,7 +39,6 @@ import { parseReleaseDateMs, resolveMixSource, type SourceContext } from './cust
 import { artistLine, mixDetailOf, seededRandom, smoothOrder, summaries, type MixTrack } from './mix-shared.js'
 import { mixDetail } from './mixes.js'
 import { deduplicateMixSources } from './preset-catalog.js'
-import { isRequester } from './ranking.js'
 import { calibratePresetSonicBounds, type SonicBounds } from './sonic.js'
 
 const PREVIEW_TRACKS = 25
@@ -149,15 +147,13 @@ export async function generateCustomMixTracks(
   options: GenerateMixOptions = {},
 ): Promise<GeneratedMix> {
   const rawBounds = sonicBoundsOf(config.filters)
-  const [requester, allowsExplicit, includesServerRow, sonicBounds] = await Promise.all([
-    isRequester(userId),
-    explicitAllowed(userId),
-    db.execute<{ yes: boolean }>(sql`select ${collectionCounts(userId)} as yes`),
+  const [viewer, sonicBounds] = await Promise.all([
+    viewerFlags(userId),
     rawBounds && options.calibrateSonic
       ? calibratePresetSonicBounds(rawBounds)
       : Promise.resolve<SonicBounds | null>(rawBounds),
   ])
-  const includesServer = Boolean(includesServerRow[0]?.yes)
+  const { requester, allowsExplicit, libraryIncludesServerMusic: includesServer } = viewer
   const ownedOnly = config.filters.availability === 'owned' || !requester
   const random = options.seed ? seededRandom(options.seed) : Math.random
   const salt = Math.floor(random() * 2 ** 32)
@@ -385,10 +381,12 @@ async function cooldownIdsFor(mixId: string, currentTracks: readonly MixTrack[],
 // ---------------------------------------------------------------------------
 
 /** Lists the user's custom mixes, newest first (`GET /mixes`). */
-export async function listCustomMixes(userId: string): Promise<MixPage> {
-  const rows = await db.select().from(customMixes)
+export async function listCustomMixes(userId: string, options: { limit?: number } = {}): Promise<MixPage> {
+  if (options.limit !== undefined && options.limit <= 0) return { items: [], nextCursor: null }
+  const query = db.select().from(customMixes)
     .where(eq(customMixes.userId, userId))
     .orderBy(desc(customMixes.createdAt), desc(customMixes.id))
+  const rows = options.limit !== undefined ? await query.limit(options.limit) : await query
   return { items: await summaries(userId, rows), nextCursor: null }
 }
 

@@ -3,12 +3,12 @@ import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { newReleaseAlbumIds } from '../enrichment/releases.js'
-import { homeMixId, homeMixIds, homeMixSummaryOf, homeMostPlayedQuery, isRequester, listCustomMixes, madeForYouMixes, mixOwnedByUser, mixSummaries, mostPlayedWindowFor } from '../radio/index.js'
+import { homeMixId, homeMixIds, homeMixSummaryOf, homeMostPlayedQuery, listCustomMixes, madeForYouMixes, mixOwnedByUser, mixSummaries } from '../radio/index.js'
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
 import { listPlaylists, playlistSummaries } from '../userdata/playlists.js'
 import { refreshWants, wantedAlbumIds } from '../userdata/wants.js'
 import { albumByBlockedArtist, blockedArtistIds, blockedRecordingsFor } from './blocked.js'
-import { explicitAllowed, withoutExplicit } from './explicit.js'
+import { viewerFlags, withoutExplicit, withViewerFlags } from './explicit.js'
 import { homePicksOf, queueHomePicksWhenDue } from './home-picks.js'
 import { listLibraryAlbums } from './library.js'
 import { uuidArray } from './sql.js'
@@ -59,18 +59,21 @@ const MIN_ARTIST_PLAYS = 3
  * how well they fit this part of the day, by when the user plays their artists (`daypartFit`),
  * and the mixes among themselves too (`byTimeOfDay`); nothing says so.
  */
-export async function home(userId: string, { tz }: HomeQuery = {}): Promise<HomeResponse> {
-  const [{ wantlistEnabled }, picks, requester, allowsExplicit, blockedArtists, savedHomeMixes, mostPlayedWindow] = await Promise.all([
+export async function home(userId: string, query: HomeQuery = {}): Promise<HomeResponse> {
+  return withViewerFlags(() => loadHome(userId, query))
+}
+
+async function loadHome(userId: string, { tz }: HomeQuery = {}): Promise<HomeResponse> {
+  const [{ wantlistEnabled }, picks, viewer, blockedArtists, savedHomeMixes] = await Promise.all([
     getServerSettings(),
     homePicksOf(userId),
-    isRequester(userId),
-    explicitAllowed(userId),
+    viewerFlags(userId),
     blockedArtistIds(userId).then((list) => new Set(list)),
     db.execute<{ id: string }>(sql`
       select entity_id as id from likes
       where user_id = ${userId} and entity_type = 'mix' and entity_id = any(${uuidArray(homeMixIds(userId))})`),
-    mostPlayedWindowFor(userId),
   ])
+  const { requester, allowsExplicit, mostPlayedWindow } = viewer
   const likedHomeMixIds = new Set(savedHomeMixes.map((row) => row.id))
   const playable = (track: TrackSummary) =>
     !track.blocked
@@ -90,7 +93,7 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
     }) : [],
     mostPlayedTracks(userId, allowsExplicit, blockedArtists, mostPlayedWindow),
     listPlaylists(userId, { limit: RAIL }, { ownOnly: true }),
-    listCustomMixes(userId),
+    listCustomMixes(userId, { limit: RAIL }),
     listLibraryAlbums(null, { sort: 'recent', limit: RAIL }),
     newReleaseAlbumIds(userId, RAIL).then(albumSummaries),
     wantlistEnabled ? homeWantedAlbums(userId) : [],
@@ -152,16 +155,27 @@ const mixItem = (mix: MixSummary): HomeItem => ({ kind: 'mix', mix })
 
 export const mostPlayedQuery = homeMostPlayedQuery
 
+const refreshingWants = new Set<string>()
+
+function refreshWantsInBackground(userId: string) {
+  if (refreshingWants.has(userId)) return
+  refreshingWants.add(userId)
+  void refreshWants(userId)
+    .catch(() => {})
+    .finally(() => { refreshingWants.delete(userId) })
+}
+
 /**
  * Open album wants for Home: skips `refreshWants` entirely when the user has no open album
- * wants, and refreshes without mid-request cache invalidation when they do.
+ * wants, filters out already-complete albums immediately, and reconciles `wants.fulfilled_at`
+ * in the background so `GET /home` does not block on a write.
  */
 async function homeWantedAlbums(userId: string): Promise<AlbumSummary[]> {
-  let ids = await wantedAlbumIds(userId, RAIL)
+  const ids = await wantedAlbumIds(userId, RAIL)
   if (ids.length === 0) return []
-  const fulfilled = await refreshWants(userId, { announce: false })
-  if (fulfilled > 0) ids = await wantedAlbumIds(userId, RAIL)
-  return ids.length ? albumSummaries(ids) : []
+  const albums = await albumSummaries(ids)
+  refreshWantsInBackground(userId)
+  return albums.filter((album) => album.availability !== 'full')
 }
 
 async function mostPlayedTracks(

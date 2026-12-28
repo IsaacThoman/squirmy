@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, blockedArtists, blockedTracks, collectionPlays, homePicks, likes, plays, playlistCollaborators, playlistItems, playlists } from '../../database/schema.js'
+import { albums, blockedArtists, blockedTracks, collectionPlays, homePicks, likes, plays, playlistCollaborators, playlistItems, playlists, wants } from '../../database/schema.js'
 import { drainJobs, jobs, startJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -20,11 +20,20 @@ import { catalogModule } from './index.js'
 
 const covered = vi.hoisted(() => new Set<string>())
 const similar = vi.hoisted(() => ({ artists: [] as { artistId: string; name: string; score: number }[] }))
+const refreshWantsHook = vi.hoisted(() => ({ override: null as ((userId?: string) => Promise<number>) | null }))
 vi.mock('../radio/similar.js', () => ({ similarArtists: vi.fn(async () => similar.artists) }))
 vi.mock('../acquisition/coverage.js', () => ({
   onDemandRecordings: vi.fn(async (ids: readonly string[]) => new Set(ids.filter(id => covered.has(id)))),
   requestRecording: vi.fn(async () => {}),
 }))
+vi.mock('../userdata/wants.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../userdata/wants.js')>()
+  return {
+    ...actual,
+    refreshWants: vi.fn((userId?: string, options?: { announce?: boolean }) =>
+      refreshWantsHook.override ? refreshWantsHook.override(userId) : actual.refreshWants(userId, options)),
+  }
+})
 vi.mock('../../jobs/index.js', async (importOriginal) => ({ ...(await importOriginal<object>()), schedule: vi.fn(async () => {}) }))
 
 const HOUR = 60 * 60_000
@@ -362,5 +371,40 @@ describe('personal home', () => {
     await db.insert(blockedArtists).values({ userId: user.id, artistId: seedArtist.id })
     const afterSeedBlocked = await homeOf(user)
     expect(ids(afterSeedBlocked)).not.toContain('because-you-listened')
+  })
+
+  it('does not block GET /home on refreshWants and filters full wanted albums immediately', async () => {
+    const user = await signIn()
+    const open = await createAlbum({ title: 'Still Wanted', owned: false })
+    const owned = await createAlbum({ title: 'Already Owned Want', owned: true })
+    await db.insert(wants).values([
+      { userId: user.id, entityType: 'album', entityId: open.albumId },
+      { userId: user.id, entityType: 'album', entityId: owned.albumId },
+    ])
+    await updateServerSettings({ wantlistEnabled: true })
+
+    let releaseRefresh!: () => void
+    let started = false
+    refreshWantsHook.override = () => {
+      started = true
+      return new Promise<number>((resolve) => {
+        releaseRefresh = () => resolve(1)
+      })
+    }
+    try {
+      const sections = await homeOf(user)
+      expect(started).toBe(true)
+      expect(section(sections, 'wantlist', 'albums').albums.map((album) => album.id)).toEqual([open.albumId])
+      releaseRefresh()
+      await new Promise((resolve) => setTimeout(resolve, 10))
+
+      // A failing background refresh must not fail GET /home.
+      refreshWantsHook.override = () => Promise.reject(new Error('transient refresh failure'))
+      const afterError = await homeOf(user)
+      expect(section(afterError, 'wantlist', 'albums').albums.map((album) => album.id)).toEqual([open.albumId])
+    } finally {
+      refreshWantsHook.override = null
+      await updateServerSettings({ wantlistEnabled: false })
+    }
   })
 })
