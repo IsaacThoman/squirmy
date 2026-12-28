@@ -31,8 +31,8 @@ extension UINavigationController {
 
   @objc func squirmy_viewWillLayoutSubviews() {
     squirmy_viewWillLayoutSubviews()
-    // Only a tab's own stack: sheets keep the system's margins.
-    guard tabController(of: self) != nil else { return }
+    // Only a tab's own stack in the main app window: sheets and excluded overlay windows keep the system's margins.
+    guard !squirmy_inExcludedScrollEdgesWindow, tabController(of: self) != nil else { return }
     let margin = max(Self.pageGutter, systemMinimumLayoutMargins.trailing)
     // The margin this set, if any.
     let cleared = objc_getAssociatedObject(self, &Self.clearedKey) as? CGFloat

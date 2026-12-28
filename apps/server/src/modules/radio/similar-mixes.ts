@@ -32,7 +32,7 @@ import { matchKey } from '../../lib/text.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
 import { canonicalRelease, recordingHeld } from '../catalog/availability.js'
 import { albumByBlockedArtist, blockedRecordingsFor, isArtistBlockedFor, recordingBlockedFor } from '../catalog/blocked.js'
-import { explicitAllowed } from '../catalog/explicit.js'
+import { explicitAllowed, recordingExplicit } from '../catalog/explicit.js'
 import { resolveOne } from '../catalog/redirects.js'
 import { tastePlay, uuidArray } from '../catalog/sql.js'
 import { trackSummaries } from '../catalog/summaries.js'
@@ -59,6 +59,16 @@ const LEADING_ARTISTS = 4
 const KEPT_DAYS = 30
 
 type SeedKey = { type: MixSeed['type']; id: string }
+
+export type GuestSimilarOptions = {
+  /** Whether explicit recordings are playable for the host (default true). */
+  allowsExplicit?: boolean
+  /**
+   * Filters candidate seed tracks (already checked for availability and `allowsExplicit`)
+   * down to those playable under the host's rules. Return empty to reject the seed.
+   */
+  filterSeed?: (tracks: readonly TrackSummary[], resolved: SeedKey) => Promise<readonly string[]>
+}
 
 /** What a mix is made from: the song it opens on, and what its suggestions are seeded with. */
 type Seed = {
@@ -102,17 +112,24 @@ async function themeOf(albumIds: string[], artistIds: string[]): Promise<Map<str
  * applies (`playable`); a blocked song, or one by a blocked artist, never starts one either.
  * Else 409 `not_playable`.
  */
-async function startableTrack(userId: string, trackId: string): Promise<TrackSummary> {
+async function startableTrack(userId: string, trackId: string, options?: GuestSimilarOptions): Promise<TrackSummary> {
   const [[track], requester, allowsExplicit, blocked] = await Promise.all([
-    trackSummaries(userId, [{ id: trackId }]), isRequester(userId), explicitAllowed(userId), recordingBlockedFor(userId, trackId),
+    trackSummaries(userId, [{ id: trackId }]),
+    isRequester(userId),
+    options?.allowsExplicit !== undefined ? Promise.resolve(options.allowsExplicit) : explicitAllowed(userId),
+    recordingBlockedFor(userId, trackId),
   ])
   if (!track || blocked || !playable(track, requester, allowsExplicit)) throw new AppError(409, 'not_playable', 'This track cannot be played')
+  if (options?.filterSeed) {
+    const kept = await options.filterSeed([track], { type: 'track', id: trackId })
+    if (!kept.includes(track.id)) throw new AppError(409, 'not_playable', 'This track cannot be played')
+  }
   return track
 }
 
 /** A song the user can start, else 409 `not_playable`. */
-async function trackSeed(userId: string, trackId: string): Promise<Seed> {
-  const track = await startableTrack(userId, trackId)
+async function trackSeed(userId: string, trackId: string, options?: GuestSimilarOptions): Promise<Seed> {
+  const track = await startableTrack(userId, trackId, options)
   const artistIds = [...new Set(track.artists.map((artist) => artist.id))]
   return {
     opener: track,
@@ -129,7 +146,7 @@ async function trackSeed(userId: string, trackId: string): Promise<Seed> {
  * most popular, then in track-list order (the album's track list and the files of it the
  * server holds). 409 `not_playable` when it is by a blocked artist or none can be started.
  */
-async function albumSeed(userId: string, albumId: string): Promise<Seed> {
+async function albumSeed(userId: string, albumId: string, options?: GuestSimilarOptions): Promise<Seed> {
   const [[album], listed, requester, allowsExplicit] = await Promise.all([
     db.execute<{ blocked: boolean; artistIds: string[] }>(sql`
       select ${albumByBlockedArtist(sql`a.id`, sql`a.primary_artist_id`, userId)} as blocked,
@@ -148,12 +165,16 @@ async function albumSeed(userId: string, albumId: string): Promise<Seed> {
       order by (select count(*) from plays p where p.user_id = ${userId} and p.recording_id = l.id and ${tastePlay('p')}) desc,
         r.popularity desc nulls last, min(l.place), l.id`),
     isRequester(userId),
-    explicitAllowed(userId),
+    options?.allowsExplicit !== undefined ? Promise.resolve(options.allowsExplicit) : explicitAllowed(userId),
   ])
   if (!album || album.blocked) throw notPlayable()
   const ids = listed.map((row) => row.id)
   const [tracks, blocked] = await Promise.all([trackSummaries(userId, ids.map((id) => ({ id, albumId }))), blockedRecordingsFor(userId, ids)])
-  const startable = tracks.filter((track) => !blocked.has(track.id) && playable(track, requester, allowsExplicit))
+  let startable = tracks.filter((track) => !blocked.has(track.id) && playable(track, requester, allowsExplicit))
+  if (options?.filterSeed && startable.length > 0) {
+    const allowed = new Set(await options.filterSeed(startable, { type: 'album', id: albumId }))
+    startable = startable.filter((track) => allowed.has(track.id))
+  }
   if (startable.length === 0) throw notPlayable()
   const artistIds = [...new Set(album.artistIds)]
   return {
@@ -172,28 +193,34 @@ async function albumSeed(userId: string, albumId: string): Promise<Seed> {
  * start. The opener stays first; other songs by the artist remain eligible under radio's
  * variety rules.
  */
-async function artistSeed(userId: string, artistId: string, guest: boolean): Promise<Seed> {
-  const [[artist], listed, requester, allowsExplicit] = await Promise.all([
+async function artistSeed(userId: string, artistId: string, guest: boolean, options?: GuestSimilarOptions): Promise<Seed> {
+  const [[artist], requester, allowsExplicit] = await Promise.all([
     db.execute<{ blocked: boolean }>(sql`
       select exists (
         select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = a.id
       ) as blocked from artists a where a.id = ${artistId}`),
-    db.execute<{ id: string }>(sql`
-      select r.id from ${byArtist((column) => sql`${column} = ${artistId}`)} credit
-      join recordings r on r.id = credit.id
-      where r.merged_into_id is null
-        ${guest ? sql`and ${recordingHeld('r.id')}` : sql``}
-      order by (select count(*) from plays p where p.user_id = ${userId} and p.recording_id = r.id and ${tastePlay('p')}) desc,
-        r.popularity desc nulls last, r.id
-      limit ${ARTIST_CANDIDATES}`),
     isRequester(userId),
-    explicitAllowed(userId),
+    options?.allowsExplicit !== undefined ? Promise.resolve(options.allowsExplicit) : explicitAllowed(userId),
   ])
   if (!artist || artist.blocked) throw notPlayable()
+  const listed = await db.execute<{ id: string }>(sql`
+    select r.id from ${byArtist((column) => sql`${column} = ${artistId}`)} credit
+    join recordings r on r.id = credit.id
+    where r.merged_into_id is null
+      ${guest ? sql`and ${recordingHeld('r.id')}` : sql``}
+      ${allowsExplicit ? sql`` : sql`and not ${recordingExplicit(sql`r.id`, sql`r.explicit`)}`}
+      ${!guest ? sql`and not exists (select 1 from blocked_tracks bt where bt.user_id = ${userId} and bt.recording_id = r.id)` : sql``}
+    order by (select count(*) from plays p where p.user_id = ${userId} and p.recording_id = r.id and ${tastePlay('p')}) desc,
+      r.popularity desc nulls last, r.id
+    limit ${ARTIST_CANDIDATES}`)
   const ids = listed.map((row) => row.id)
   if (ids.length === 0) throw notPlayable()
   const [tracks, blocked] = await Promise.all([trackSummaries(userId, ids.map((id) => ({ id }))), blockedRecordingsFor(userId, ids)])
-  const startable = tracks.filter((track) => !blocked.has(track.id) && playable(track, requester, allowsExplicit))
+  let startable = tracks.filter((track) => !blocked.has(track.id) && playable(track, requester, allowsExplicit))
+  if (options?.filterSeed && startable.length > 0) {
+    const allowed = new Set(await options.filterSeed(startable, { type: 'artist', id: artistId }))
+    startable = startable.filter((track) => allowed.has(track.id))
+  }
   if (startable.length === 0) throw notPlayable()
   const picked = startable.slice(0, ALBUM_SEEDS)
   const albumIds = [...new Set(picked.flatMap((track) => (track.album ? [track.album.id] : [])))]
@@ -207,10 +234,10 @@ async function artistSeed(userId: string, artistId: string, guest: boolean): Pro
   }
 }
 
-const seedOf = (userId: string, key: SeedKey, guest = false) =>
-  key.type === 'track' ? trackSeed(userId, key.id)
-    : key.type === 'album' ? albumSeed(userId, key.id)
-      : artistSeed(userId, key.id, guest)
+const seedOf = (userId: string, key: SeedKey, guest = false, options?: GuestSimilarOptions) =>
+  key.type === 'track' ? trackSeed(userId, key.id, options)
+    : key.type === 'album' ? albumSeed(userId, key.id, options)
+      : artistSeed(userId, key.id, guest, options)
 
 /** The artists with the most songs in the list (by each song's lead), the seed's lead first. */
 function leadingArtists(tracks: readonly TrackSummary[], lead: string | undefined): string[] {
@@ -358,7 +385,7 @@ export function balanceMix(
 }
 
 /** Today's list for the seed: the opener, then discovery-balanced suggestions on its theme, in an order that flows. */
-async function makeList(userId: string, key: SeedKey, seed: Seed, day: string, guestId?: string): Promise<TrackSummary[]> {
+async function makeList(userId: string, key: SeedKey, seed: Seed, day: string, guestId?: string, guestAllowsExplicit?: boolean): Promise<TrackSummary[]> {
   const guest = guestId !== undefined
   // Unanalysed seeds are measured ahead of the backlog, for the next time; this mix does without.
   if (!guest) await analyzeSoon(seed.seeds).catch(() => {})
@@ -380,7 +407,7 @@ async function makeList(userId: string, key: SeedKey, seed: Seed, day: string, g
       { random: seededRandom(`${guestId ?? userId}:${key.type}:${key.id}:${day}`), sound },
     ),
     guest ? false : isRequester(userId),
-    guest ? true : explicitAllowed(userId),
+    guest ? (guestAllowsExplicit ?? true) : explicitAllowed(userId),
   ])
   // A mix made for this seed lists no song the user would only see skipped.
   const ranked = (await trackSummaries(userId, suggested.filter((one) => !one.blocked).map((one) => ({ id: one.trackId, albumId: one.albumId }))))
@@ -559,12 +586,13 @@ export async function guestSimilarMix(
   type: SeedKey['type'],
   seedId: string,
   present?: (tracks: TrackSummary[], resolved: SeedKey) => Promise<TrackSummary[]>,
+  options?: GuestSimilarOptions,
 ): Promise<MixDetail> {
   const key = await resolveSeed(type, seedId)
   const id = newPublicId()
-  const seed = await seedOf(id, key, true)
+  const seed = await seedOf(id, key, true, options)
   const now = new Date()
-  const ordered = await makeList(id, key, seed, dayOf(now), guestId)
+  const ordered = await makeList(id, key, seed, dayOf(now), guestId, options?.allowsExplicit)
   const tracks = present ? await present(ordered, key) : ordered
   if (tracks.length === 0) throw notPlayable()
   const lead = seed.artistIds[0]

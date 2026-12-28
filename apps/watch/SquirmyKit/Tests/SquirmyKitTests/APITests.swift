@@ -215,6 +215,108 @@ struct ServerPayloadTests {
     let context = try decode(PlaybackContext.self, #"{"type":"radio","id":"track:t1","title":"Old"}"#)
     #expect(context.type == .other)
   }
+
+  @Test func keepsTrackSummariesAlignedWhenAnElementFailsToDecode() throws {
+    // A malformed TrackSummary at index 1 must drop requestedIds[1] too so index 2 stays paired with "req-2".
+    let json = #"""
+    {
+      "tracks": [
+        {"id":"canon-0","title":"Zero","artistCredit":"A","artists":[]},
+        {"title":"Missing id"},
+        {"id":"canon-2","title":"Two","artistCredit":"B","artists":[]}
+      ],
+      "requestedIds": ["req-0", "req-1", "req-2"]
+    }
+    """#
+    let response = try decode(TrackSummariesResponse.self, json)
+    #expect(response.tracks.map(\.id) == ["canon-0", "canon-2"])
+    #expect(response.requestedIds == ["req-0", "req-2"])
+    #expect(Array(zip(response.requestedIds, response.tracks.map(\.id))).map { "\($0)=\($1)" } == ["req-0=canon-0", "req-2=canon-2"])
+
+    // A malformed requestedId at index 1 drops tracks[1] too so index 2 stays paired.
+    let badIdJSON = #"""
+    {
+      "tracks": [
+        {"id":"t0","title":"Zero","artistCredit":"A","artists":[]},
+        {"id":"t1","title":"One","artistCredit":"A","artists":[]},
+        {"id":"t2","title":"Two","artistCredit":"A","artists":[]}
+      ],
+      "requestedIds": ["req-0", null, "req-2"]
+    }
+    """#
+    let badIdResponse = try decode(TrackSummariesResponse.self, badIdJSON)
+    #expect(badIdResponse.tracks.map(\.id) == ["t0", "t2"])
+    #expect(badIdResponse.requestedIds == ["req-0", "req-2"])
+
+    // Missing or empty requestedIds still decodes valid tracks without dropping them.
+    let noIds = try decode(TrackSummariesResponse.self, #"{"tracks":[{"id":"t0","title":"Zero","artists":[]},{"bad":true}]}"#)
+    #expect(noIds.tracks.map(\.id) == ["t0"])
+    #expect(noIds.requestedIds.isEmpty)
+  }
+
+  @Test func rejectsUnknownSleepTimerKindsInsteadOfDefaultingToQueue() throws {
+    #expect(throws: DecodingError.self) {
+      _ = try decode(SleepTimer.self, #"{"kind":"chapter"}"#)
+    }
+    #expect(throws: DecodingError.self) {
+      _ = try decode(SleepTimerRequest.self, #"{"kind":"chapter"}"#)
+    }
+    #expect(try decode(SleepTimer.self, #"{"kind":"queue"}"#) == .queue)
+    #expect(try decode(SleepTimer.self, #"{"kind":"track"}"#) == .track)
+    #expect(try decode(SleepTimer.self, #"{"kind":"time","endsAt":1234,"durationMs":60000}"#) == .time(endsAt: 1234, durationMs: 60_000))
+    #expect(try decode(SleepTimerRequest.self, #"{"kind":"queue"}"#) == .queue)
+    #expect(try decode(SleepTimerRequest.self, #"{"kind":"track"}"#) == .track)
+    #expect(try decode(SleepTimerRequest.self, #"{"kind":"time","durationMs":60000}"#) == .time(durationMs: 60_000))
+
+    // In SessionState, an unknown future sleep timer kind degrades to nil rather than .queue.
+    let stateJSON = #"{"playing":false,"sleepTimer":{"kind":"chapter"}}"#
+    let state = try decode(SessionState.self, stateJSON)
+    #expect(state.sleepTimer == nil)
+  }
+
+  @Test func truncatesPlaybackContextTitlesTo512UTF16UnitsAndTrimsSearchQueries() throws {
+    let exact = String(repeating: "a", count: 512)
+    #expect(PlaybackContext(type: .album, id: "a", title: exact).title == exact)
+
+    let over = String(repeating: "a", count: 600)
+    let truncated = PlaybackContext(type: .album, id: "a", title: over).title
+    #expect(truncated?.utf16.count == 512)
+
+    // 511 ASCII + 1 astral emoji (2 UTF-16 units) = 513; must not split the surrogate pair.
+    let boundaryEmoji = String(repeating: "a", count: 511) + "🎵"
+    let safeEmoji = try #require(PlaybackContext(type: .album, id: "a", title: boundaryEmoji).title)
+    #expect(safeEmoji.utf16.count == 511)
+    #expect(safeEmoji == String(repeating: "a", count: 511))
+
+    // 257 astral emojis = 514 UTF-16 units -> 256 emojis (512 UTF-16 units).
+    let manyEmoji = String(repeating: "🎵", count: 257)
+    let truncatedEmoji = try #require(PlaybackContext(type: .playlist, id: "p", title: manyEmoji).title)
+    #expect(truncatedEmoji.utf16.count == 512)
+    #expect(truncatedEmoji.count == 256)
+
+    // ZWJ cluster at the boundary stays intact instead of being sliced mid-cluster.
+    let familyBoundary = String(repeating: "a", count: 508) + "👨‍👩‍👧‍👦"
+    let safeFamily = try #require(PlaybackContext(type: .artist, id: "ar", title: familyBoundary).title)
+    #expect(safeFamily.utf16.count == 508)
+
+    // Single oversized grapheme cluster still caps at <= 512 UTF-16 units via scalar fallback.
+    let combining = "a" + String(repeating: "\u{0301}", count: 600)
+    let safeCombining = try #require(PlaybackContext(type: .mix, id: "m", title: combining).title)
+    #expect(safeCombining.utf16.count == 512)
+
+    // Direct mutation before encode is also capped on the wire.
+    var mutated = PlaybackContext(type: .album, id: "a", title: "short")
+    mutated.title = over
+    let encoded = try JSONEncoder().encode(mutated)
+    let roundTripped = try JSONDecoder().decode(PlaybackContext.self, from: encoded)
+    #expect(roundTripped.title?.utf16.count == 512)
+
+    // Search trims whitespace, uses nil title when empty, and truncates long queries.
+    #expect(PlaybackContext.search("") == PlaybackContext(type: .search, id: nil, title: nil))
+    #expect(PlaybackContext.search("   \n\t ") == PlaybackContext(type: .search, id: nil, title: nil))
+    #expect(PlaybackContext.search("  arca ") == PlaybackContext(type: .search, id: nil, title: "arca"))
+    #expect(PlaybackContext.search("  " + over + "  ").title?.utf16.count == 512)
+  }
 }
 
 @Suite("lightweight model reads")
@@ -260,6 +362,14 @@ struct ModelPerformanceTests {
     #expect(formatDuration(6_309_999) == "105:09")
     #expect(formatDuration(6_310_000) == "105:10")
     #expect(formatDuration(Double.nan) == "0:00")
+    #expect(formatDuration(Double.infinity) == "0:00")
+    #expect(formatDuration(-Double.infinity) == "0:00")
+    #expect(formatDuration(-1e30) == "0:00")
+    #expect(formatDuration(Double.greatestFiniteMagnitude) == "\(Int.max / 60):\(String(format: "%02d", Int.max % 60))")
+    #expect(formatDuration(Double(Int.max) * 1000) == "\(Int.max / 60):\(String(format: "%02d", Int.max % 60))")
+    #expect(formatRemaining(positionMs: .nan, durationMs: 10_000) == "−0:00")
+    #expect(formatRemaining(positionMs: 0, durationMs: .infinity) == "−0:00")
+    #expect(formatRemaining(positionMs: -1e30, durationMs: 1e30).hasPrefix("−"))
     #expect(plural(12001, "copy", "copies") == 12001.formatted(.number) + nbsp + "copies")
   }
 }

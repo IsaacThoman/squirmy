@@ -2,13 +2,14 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { PassThrough } from 'node:stream'
 import { brotliDecompressSync } from 'node:zlib'
 import { FakeEngine, SessionClient } from '@squirmy/client-core'
 import { createSocketTransport, publishVisualizer, type SquirmySocket } from '@squirmy/client-core/socket'
 import {
-  AlbumDetail, AlbumPage, ArtistDetail, ArtistPage, GenrePage, GenreRecommendations, JamAlbumDetail, JamCommandResponse, JamJoined,
+  AlbumDetail, AlbumPage, ArtistDetail, ArtistPage, CustomMixConfig, GenrePage, GenreRecommendations, JamAlbumDetail, JamCommandResponse, JamJoined,
   JamHomeShelves, JamLibraryItemPage, JamLikes, JamLink, JamMixDetail, JamMixPage, JamPlaylist, JamPlaylistAddResult, JamPlaylistDetail, JamPlaylistPage, JamSnapshot,
-  JamTrackDetails, LIKED_SONGS_ID, Ok,
+  JamTrackDetails, LIKED_SONGS_ID, MixSchedule, Ok,
   SearchResponse, SearchResults, TrackPage, TrackSummariesResponse, TrackSummary,
   type CommandAck, type PlaybackDescriptor, type QueueEntry, type SessionCommand,
 } from '@squirmy/contracts'
@@ -19,25 +20,55 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { buildApp } from '../../app.js'
 import { resetConfig } from '../../config.js'
 import { db } from '../../database/client.js'
-import { albumArtists, albums, blockedArtists, blockedTracks, libraryRoots, likes, mediaFiles, mixes, playbackSessions, ratings, users } from '../../database/schema.js'
+import { albumArtists, albums, artists, blockedArtists, blockedTracks, customMixes, libraryRoots, likes, mediaFiles, mixes, playbackSessions, ratings, recordings, users } from '../../database/schema.js'
 import { hashToken } from '../../lib/crypto.js'
 import { newId } from '../../lib/ids.js'
-import { startRealtime } from '../../realtime/index.js'
+import { invalidate, publishChanges, startRealtime } from '../../realtime/index.js'
 import { body, completedSearch, errorCode, signIn } from '../../test/api.js'
 import { makeTone } from '../../test/audio.js'
 import { createAsset, createPlay } from '../../test/catalog.js'
 import { useHttpFixtures } from '../../test/http.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist, createUser } from '../../test/factories.js'
+import { announceAvailability } from '../acquisition/resolve.js'
 import { createSession } from '../auth/service.js'
-import { createPlaylist, getPlaylist, setPlaylistCollaborator } from '../userdata/playlists.js'
+import { albumVersions } from '../catalog/versions.js'
+import { createPlaylist, deletePlaylist, getPlaylist, setPlaylistCollaborator, updatePlaylist } from '../userdata/playlists.js'
 import { sessionsModule } from './index.js'
 import { configureSessions, getSnapshot, remotes } from './service.js'
 import { serial } from './store.js'
 
+const hooks = vi.hoisted(() => ({
+  onEnvelope: null as ((file: unknown) => Promise<{ kind: 'stream'; body: PassThrough } | null>) | null,
+  onSearch: null as ((signal: AbortSignal | undefined) => Promise<void>) | null,
+}))
+
 // Playback should not start an unrelated artist radio lookup against the catalog fixtures.
 vi.mock('../radio/suggest.js', () => ({ suggestAutoplay: async () => [] }))
 vi.mock('../radio/similar.js', () => ({ similarArtists: async () => [] }))
+vi.mock('../sonic/index.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../sonic/index.js')>()
+  return {
+    ...actual,
+    openVisualizerEnvelope: async (file: Parameters<typeof actual.openVisualizerEnvelope>[0]) => {
+      if (hooks.onEnvelope) {
+        const overridden = await hooks.onEnvelope(file)
+        if (overridden) return overridden
+      }
+      return actual.openVisualizerEnvelope(file)
+    },
+  }
+})
+vi.mock('../search/routes.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../search/routes.js')>()
+  return {
+    ...actual,
+    searchMusic: async (...args: Parameters<typeof actual.searchMusic>) => {
+      if (hooks.onSearch) await hooks.onSearch(args[4])
+      return actual.searchMusic(...args)
+    },
+  }
+})
 
 /**
  * Only the signed-in host connects a SessionClient and an engine. Guests use HTTP.
@@ -72,10 +103,28 @@ describe('listen together', () => {
   let album: Awaited<ReturnType<typeof createAlbum>>
   let host: Listener
   let guest: Listener
+  const fenceWaiters = new Map<string, () => void>()
+
+  async function flushRealtime(): Promise<void> {
+    const id = newId()
+    const arrived = new Promise<void>((resolve) => { fenceWaiters.set(id, resolve) })
+    await invalidate({ user: host.userId }, [['test-fence', id]])
+    await arrived
+  }
 
   beforeAll(async () => {
     app = await buildApp()
-    await sessionsModule.realtime!(await startRealtime(app))
+    const realtime = await startRealtime(app)
+    await sessionsModule.realtime!(realtime)
+    realtime.onInvalidate((_targets, keys) => {
+      for (const [root, id] of keys) {
+        if (root !== 'test-fence' || typeof id !== 'string') continue
+        const resolve = fenceWaiters.get(id)
+        if (!resolve) continue
+        fenceWaiters.delete(id)
+        resolve()
+      }
+    })
     await app.listen({ host: '127.0.0.1', port: 0 })
     url = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
     album = await createAlbum({ owned: true, tracks: [{ title: 'One', durationMs: 200_000 }, { title: 'Two', durationMs: 200_000 }, { title: 'Three', durationMs: 200_000 }] })
@@ -87,6 +136,8 @@ describe('listen together', () => {
     guest = await listener()
   })
   afterEach(async () => {
+    hooks.onEnvelope = null
+    hooks.onSearch = null
     for (const device of devices.splice(0)) {
       device.client.dispose()
       device.socket.disconnect()
@@ -1284,5 +1335,395 @@ describe('listen together', () => {
     expect((await post(g1.guestToken, '/name', { name: 'Avery' })).statusCode).toBe(200)
     const afterRename = await read(g2.guestToken)
     expect(afterRename.members.map(m => m.name)).toContain('Avery')
+  })
+
+  it('preserves shared playlist, saved mix and liked contexts while stripping private and unsaved ones', async () => {
+    const ownedList = await createPlaylist(host.userId, { name: 'Party Hits' })
+    const secretList = await createPlaylist(guest.userId, { name: 'Other User Secret' })
+    const collabList = await createPlaylist(guest.userId, { name: 'Shared Deck' })
+    await setPlaylistCollaborator(guest.userId, collabList.id, host.userId, 'add')
+
+    const savedMixId = newId()
+    const unsavedMixId = newId()
+    const customMixId = newId()
+    const track = { id: album.tracks[0]!.recordingId, albumId: album.albumId, durationMs: 200_000 }
+    await db.insert(mixes).values([
+      { id: savedMixId, userId: host.userId, position: 1, label: 'Night Drive', artistIds: [album.artist.id], tracks: [track] },
+      { id: unsavedMixId, userId: host.userId, position: 2, label: 'Private Unsaved', artistIds: [album.artist.id], tracks: [track] },
+    ])
+    await db.insert(likes).values({ userId: host.userId, entityType: 'mix', entityId: savedMixId })
+    await db.insert(customMixes).values({
+      id: customMixId, userId: host.userId, name: 'Studio Cuts',
+      config: CustomMixConfig.parse({ sources: [{ kind: 'library', weight: 100 }] }),
+      schedule: MixSchedule.parse({ cadence: 'manual' }),
+      artistIds: [album.artist.id], tracks: [track],
+    })
+
+    // Starting a jam while already playing a shared playlist preserves its canonical context.
+    const speaker = await device(host, 'living-room')
+    await rawCommand(speaker, { ...playAlbum(), context: { type: 'playlist', id: ownedList.id, title: 'Forged Title' } })
+    expect(await speaker.client.jam({ action: 'start' })).toMatchObject({ ok: true })
+    const { guestToken: key, snapshot } = body(await join(await invite()), JamJoined)
+    expect(snapshot.state.context).toEqual({ type: 'playlist', id: ownedList.id, title: 'Party Hits' })
+
+    // Collaborated playlist, saved mix, custom mix and Liked Songs are preserved even when editing is off.
+    await speaker.client.jam({ action: 'setLibraryEdits', allowed: false })
+    await send(key, { ...playAlbum(), context: { type: 'playlist', id: collabList.id, title: 'Shared Deck' } })
+    expect((await read(key)).state.context).toEqual({ type: 'playlist', id: collabList.id, title: 'Shared Deck' })
+
+    await send(key, { ...playAlbum(), context: { type: 'mix', id: savedMixId, title: 'Mix 1 · Night Drive' } })
+    expect((await read(key)).state.context).toEqual({ type: 'mix', id: savedMixId, title: 'Mix 1 · Night Drive' })
+
+    await send(key, { ...playAlbum(), context: { type: 'mix', id: customMixId, title: 'Studio Cuts' } })
+    expect((await read(key)).state.context).toEqual({ type: 'mix', id: customMixId, title: 'Studio Cuts' })
+
+    await send(key, { ...playAlbum(), context: { type: 'liked', id: null, title: 'Arbitrary Secret' } })
+    expect((await read(key)).state.context).toEqual({ type: 'liked', id: null, title: 'Liked Songs' })
+
+    // Continue from here preserves playlist context too.
+    const continueCtx = { type: 'playlist' as const, id: ownedList.id, title: 'Party Hits' }
+    await send(key, { type: 'continueFrom', index: 0, seed: 1, tracks: playAlbum().tracks, context: continueCtx })
+    expect((await read(key)).state.context).toEqual(continueCtx)
+
+    // Renaming and deleting the active playlist updates/clears the visible context via libraryChanged.
+    await updatePlaylist(host.userId, ownedList.id, { name: 'Late Night' })
+    await eventually(async () => expect((await read(key)).state.context).toEqual({ type: 'playlist', id: ownedList.id, title: 'Late Night' }))
+    await deletePlaylist(host.userId, ownedList.id)
+    await eventually(async () => expect((await read(key)).state.context).toBeNull())
+
+    // Unliking a playing saved mix clears its visible context.
+    await send(key, { ...playAlbum(), context: { type: 'mix', id: savedMixId, title: 'Mix 1 · Night Drive' } })
+    expect((await read(key)).state.context).toEqual({ type: 'mix', id: savedMixId, title: 'Mix 1 · Night Drive' })
+    expect((await app.inject({ method: 'DELETE', url: `/api/v1/me/likes/mix/${savedMixId}`, headers: account(host) })).statusCode).toBe(200)
+    await eventually(async () => expect((await read(key)).state.context).toBeNull())
+
+    // Unsaved mixes, another user's private playlist, search and history stay hidden.
+    for (const privateCtx of [
+      { type: 'mix' as const, id: unsavedMixId, title: 'Private Unsaved' },
+      { type: 'playlist' as const, id: secretList.id, title: 'Other User Secret' },
+      { type: 'search' as const, id: null, title: 'secret query' },
+      { type: 'history' as const, id: null, title: 'Recently Played' },
+    ]) {
+      await rawCommand(speaker, { ...playAlbum(), context: privateCtx })
+      const snap = await read(key)
+      expect(snap.state.context, privateCtx.type).toBeNull()
+    }
+  })
+
+  it('excludes unowned host likes and host like ranking from On this server collection search', async () => {
+    const { token } = await start()
+    const { guestToken: key } = body(await join(token), JamJoined)
+    const unownedArtist = await createArtist({ name: 'Ghostlike Quartet' })
+    const unowned = await createAlbum({
+      artist: unownedArtist, title: 'Ghostlike Unowned LP', owned: false,
+      tracks: [{ title: 'Ghostlike Unowned Song' }],
+    })
+    await db.insert(likes).values([
+      { userId: host.userId, entityType: 'artist', entityId: unownedArtist.id },
+      { userId: host.userId, entityType: 'album', entityId: unowned.albumId },
+      { userId: host.userId, entityType: 'recording', entityId: unowned.tracks[0]!.recordingId },
+    ])
+
+    // Unowned saves belong in the host's Library search, never in On this server search.
+    const inLibrary = body(await get(key, '/library/search?q=Ghostlike'), SearchResults)
+    expect(inLibrary.artists.map(a => a.id)).toContain(unownedArtist.id)
+    expect(inLibrary.albums.map(a => a.id)).toContain(unowned.albumId)
+    expect(inLibrary.tracks.map(t => t.id)).toContain(unowned.tracks[0]!.recordingId)
+
+    const onServer = body(await get(key, '/library/collection/search?q=Ghostlike'), SearchResults)
+    expect(onServer.artists).toEqual([])
+    expect(onServer.albums).toEqual([])
+    expect(onServer.tracks).toEqual([])
+
+    // Tied owned server tracks keep deterministic order independent of host likes.
+    const a1 = await createAlbum({ artist: await createArtist({ name: 'Tie Act A' }), title: 'Tie LP A', owned: true, tracks: [{ title: 'ZebraTie' }] })
+    const a2 = await createAlbum({ artist: await createArtist({ name: 'Tie Act B' }), title: 'Tie LP B', owned: true, tracks: [{ title: 'ZebraTie' }] })
+    const beforeOrder = body(await get(key, '/library/collection/search?q=ZebraTie'), SearchResults).tracks.map(t => t.id)
+    expect(beforeOrder).toHaveLength(2)
+    const secondId = beforeOrder[1]!
+    await db.insert(likes).values({ userId: host.userId, entityType: 'recording', entityId: secondId })
+    const after = body(await get(key, '/library/collection/search?q=ZebraTie'), SearchResults)
+    expect(after.tracks.map(t => t.id)).toEqual(beforeOrder)
+    expect(after.tracks.find(t => t.id === secondId)?.liked).toBe(true)
+    expect([a1.tracks[0]!.recordingId, a2.tracks[0]!.recordingId].sort()).toEqual([...beforeOrder].sort())
+  })
+
+  it('advances jam snapshot version on signal changes and paused active-device presence without a 15s blind window', async () => {
+    const { token, speaker } = await start()
+    const { guestToken: key } = body(await join(token), JamJoined)
+    await send(key, playAlbum())
+    await send(key, { type: 'pause' })
+    await eventually(() => expect(remotes.guestFor(key).record.signal?.trackId).toBe(album.tracks[0]!.recordingId))
+
+    // 1. Signal change fires in the gap between guest polls -> next poll with old version returns immediately.
+    const beforeSignal = await read(key)
+    const hostVersionBefore = (await getSnapshot(host.userId)).version
+    const originalSignal = remotes.guestFor(key).record.signal!
+    speaker.socket.emit('session:signal', {
+      ...originalSignal,
+      delivery: { ...originalSignal.delivery, codec: 'aac', lossless: false, bitrate: 256000, transcoded: true },
+    })
+    await eventually(() => expect(remotes.guestFor(key).record.signal?.delivery.codec).toBe('aac'))
+    const signalStartedAt = performance.now()
+    const afterSignal = body(await get(key, `/session?version=${beforeSignal.version}&queueVersion=${beforeSignal.queueVersion}`), JamSnapshot)
+    expect(performance.now() - signalStartedAt).toBeLessThan(2000)
+    expect(afterSignal.version).toBeGreaterThan(beforeSignal.version)
+    expect(afterSignal.streamFormat).toEqual({ label: 'AAC 256kbps', accessibilityLabel: 'AAC, 256 kilobits per second' })
+    expect((await getSnapshot(host.userId)).version).toBe(hostVersionBefore)
+
+    // Subsequent guest command version stays monotonic in the same version space as JamSnapshot.version.
+    const cmdReply = await send(key, { type: 'seek', positionMs: 5000 })
+    const afterCmd = await read(key)
+    expect(cmdReply.version).toBe(afterCmd.version)
+    expect(cmdReply.version).toBeGreaterThan(afterSignal.version)
+
+    // 2. Paused active speaker disconnects in the gap between polls -> next poll returns immediately.
+    const beforeDrop = await read(key)
+    speaker.client.dispose()
+    speaker.socket.disconnect()
+    await eventually(async () => expect((await read(key)).deviceName).toBeNull())
+    const dropStartedAt = performance.now()
+    const afterDrop = body(await get(key, `/session?version=${beforeDrop.version}&queueVersion=${beforeDrop.queueVersion}`), JamSnapshot)
+    expect(performance.now() - dropStartedAt).toBeLessThan(2000)
+    expect(afterDrop.version).toBeGreaterThan(beforeDrop.version)
+    expect(afterDrop.deviceName).toBeNull()
+
+    // 3. Paused active speaker reconnects in the gap between polls -> next poll returns immediately.
+    await device(host, speaker.id)
+    const backStartedAt = performance.now()
+    const afterBack = body(await get(key, `/session?version=${afterDrop.version}&queueVersion=${afterDrop.queueVersion}`), JamSnapshot)
+    expect(performance.now() - backStartedAt).toBeLessThan(2000)
+    expect(afterBack.version).toBeGreaterThan(afterDrop.version)
+    expect(afterBack.deviceName).toBe(speaker.id)
+  })
+
+  it('advances libraryVersion on track blocks, availability, version picks, settings and mix updates (but not ratings)', async () => {
+    const { token } = await start()
+    const { guestToken: key } = body(await join(token), JamJoined)
+    const trackId = album.tracks[0]!.recordingId
+
+    const expectLibraryBump = async (trigger: () => Promise<void>) => {
+      const before = await read(key)
+      const waiting = get(key, `/session?version=${before.version}&queueVersion=${before.queueVersion}&libraryVersion=${before.libraryVersion}`)
+      await eventually(() => expect(remotes.guestFor(key).waiting).toBe(1))
+      await trigger()
+      const after = body(await waiting, JamSnapshot)
+      expect(after.libraryVersion).toBeGreaterThan(before.libraryVersion!)
+      // Drain any trailing async NOTIFY deliveries from the same trigger (e.g. publishChanges + invalidate)
+      // so the next poll observes a settled libraryVersion instead of racing an in-flight bump.
+      await flushRealtime()
+    }
+
+    // Track block & unblock.
+    await expectLibraryBump(async () => {
+      expect((await app.inject({ method: 'PUT', url: `/api/v1/me/blocked-tracks/${trackId}`, headers: account(host) })).statusCode).toBe(200)
+    })
+    await expectLibraryBump(async () => {
+      expect((await app.inject({ method: 'DELETE', url: `/api/v1/me/blocked-tracks/${trackId}`, headers: account(host) })).statusCode).toBe(200)
+    })
+
+    // Availability change (e.g. from worker resolve).
+    await expectLibraryBump(async () => {
+      await announceAvailability([trackId])
+    })
+
+    // Album version pick change.
+    const { versions } = await albumVersions(album.albumId)
+    expect(versions.length).toBeGreaterThan(0)
+    await expectLibraryBump(async () => {
+      expect((await app.inject({
+        method: 'PUT', url: `/api/v1/me/versions/album/${album.albumId}`, headers: account(host),
+        payload: { versionId: versions[0]!.id },
+      })).statusCode).toBe(200)
+    })
+
+    // Host settings change (audioFormats / allowExplicit).
+    await expectLibraryBump(async () => {
+      expect((await app.inject({
+        method: 'PATCH', url: '/api/v1/me/settings', headers: account(host),
+        payload: { dolbyAtmos: 'off' },
+      })).statusCode).toBe(200)
+    })
+
+    // Mix updated via publishChanges.
+    await expectLibraryBump(async () => {
+      await publishChanges({ user: host.userId }, [{ kind: 'updated', entity: 'mix', ids: [newId()] }])
+    })
+
+    // Private track ratings must NOT wake guests or advance libraryVersion.
+    const beforeRating = await read(key)
+    expect((await app.inject({
+      method: 'PUT', url: `/api/v1/me/ratings/track/${trackId}`, headers: account(host),
+      payload: { rating: 5 },
+    })).statusCode).toBe(200)
+    await flushRealtime()
+    expect((await read(key)).libraryVersion).toBe(beforeRating.libraryVersion)
+  })
+
+  it('falls back to the next playable album or artist track for Similar Songs when #1 is explicit or blocked', async () => {
+    const { token } = await start()
+    const { guestToken: key } = body(await join(token), JamJoined)
+
+    // Album with #1 explicit and #2 clean: succeeds for an explicit-restricted host and opens on #2.
+    const mixedExplicit = await createAlbum({
+      owned: true, title: 'Mixed Explicit LP',
+      tracks: [{ title: 'Explicit Lead', explicit: true }, { title: 'Clean Followup', explicit: false }],
+    })
+    await db.update(recordings).set({ popularity: 99 }).where(eq(recordings.id, mixedExplicit.tracks[0]!.recordingId))
+    await db.update(recordings).set({ popularity: 10 }).where(eq(recordings.id, mixedExplicit.tracks[1]!.recordingId))
+    const allExplicit = await createAlbum({
+      owned: true, title: 'All Explicit LP',
+      tracks: [{ title: 'Only Explicit', explicit: true }],
+    })
+    await db.update(users).set({ explicitRestricted: true }).where(eq(users.id, host.userId))
+
+    const explicitAlbumMix = body(await get(key, `/library/similar/album/${mixedExplicit.albumId}`), JamMixDetail)
+    expect(explicitAlbumMix.tracks[0]!.id).toBe(mixedExplicit.tracks[1]!.recordingId)
+    expect(explicitAlbumMix.tracks.every(t => t.explicit !== true)).toBe(true)
+
+    const explicitArtistMix = body(await get(key, `/library/similar/artist/${mixedExplicit.artist.id}`), JamMixDetail)
+    expect(explicitArtistMix.tracks[0]!.id).toBe(mixedExplicit.tracks[1]!.recordingId)
+    expect(explicitArtistMix.tracks.every(t => t.explicit !== true)).toBe(true)
+
+    // Still 409 when every track on the album/artist is explicit.
+    expect((await get(key, `/library/similar/album/${allExplicit.albumId}`)).statusCode).toBe(409)
+    expect((await get(key, `/library/similar/artist/${allExplicit.artist.id}`)).statusCode).toBe(409)
+
+    await db.update(users).set({ explicitRestricted: false }).where(eq(users.id, host.userId))
+
+    // Album and artist with #1 blocked by host and #2 unblocked: falls back to #2 instead of 409.
+    const mixedBlocked = await createAlbum({
+      owned: true, title: 'Mixed Blocked LP',
+      tracks: [{ title: 'Blocked Lead' }, { title: 'Playable Second' }],
+    })
+    await db.update(recordings).set({ popularity: 99 }).where(eq(recordings.id, mixedBlocked.tracks[0]!.recordingId))
+    await db.update(recordings).set({ popularity: 10 }).where(eq(recordings.id, mixedBlocked.tracks[1]!.recordingId))
+    await db.insert(blockedTracks).values({ userId: host.userId, recordingId: mixedBlocked.tracks[0]!.recordingId })
+
+    const blockedAlbumMix = body(await get(key, `/library/similar/album/${mixedBlocked.albumId}`), JamMixDetail)
+    expect(blockedAlbumMix.tracks[0]!.id).toBe(mixedBlocked.tracks[1]!.recordingId)
+    expect(blockedAlbumMix.tracks.some(t => t.id === mixedBlocked.tracks[0]!.recordingId)).toBe(false)
+
+    const blockedArtistMix = body(await get(key, `/library/similar/artist/${mixedBlocked.artist.id}`), JamMixDetail)
+    expect(blockedArtistMix.tracks[0]!.id).toBe(mixedBlocked.tracks[1]!.recordingId)
+    expect(blockedArtistMix.tracks.some(t => t.id === mixedBlocked.tracks[0]!.recordingId)).toBe(false)
+
+    // Still 409 when all tracks are blocked.
+    await db.insert(blockedTracks).values({ userId: host.userId, recordingId: mixedBlocked.tracks[1]!.recordingId })
+    expect((await get(key, `/library/similar/album/${mixedBlocked.albumId}`)).statusCode).toBe(409)
+    expect((await get(key, `/library/similar/artist/${mixedBlocked.artist.id}`)).statusCode).toBe(409)
+  })
+
+  it('resolves merged artists and handles unliked cursor boundaries on /library/artists/:id/liked', async () => {
+    const { token } = await start()
+    const { guestToken: key } = body(await join(token), JamJoined)
+    const winner = await createArtist({ name: 'Merged Winner' })
+    const loser = await createArtist({ name: 'Merged Loser' })
+    await db.update(artists).set({ mergedIntoId: winner.id }).where(eq(artists.id, loser.id))
+    const mergedAlbum = await createAlbum({
+      artist: winner, owned: true,
+      tracks: [{ title: 'Liked One' }, { title: 'Liked Two' }, { title: 'Liked Three' }],
+    })
+    const ids = mergedAlbum.tracks.map(t => t.recordingId)
+    await db.insert(likes).values(ids.map((entityId, index) => ({
+      userId: host.userId, entityType: 'recording' as const, entityId, createdAt: new Date(time + index * 1000),
+    })))
+
+    // Merge redirect resolves loser artist id to winner's liked songs.
+    const first = body(await get(key, `/library/artists/${loser.id}/liked?limit=1`), TrackPage)
+    expect(first.items.map(t => t.id)).toEqual([ids[2]])
+    expect(first.nextCursor).toBeTruthy()
+
+    // Unliking the boundary track from page 1 must NOT cause 400 invalid_cursor on page 2.
+    expect((await edit(key, 'DELETE', `/likes/track/${ids[2]}`)).statusCode).toBe(200)
+    const second = body(await get(key, `/library/artists/${loser.id}/liked?limit=1&cursor=${first.nextCursor}`), TrackPage)
+    expect(second.items.map(t => t.id)).toEqual([ids[1]])
+    expect(second.nextCursor).toBeTruthy()
+    const third = body(await get(key, `/library/artists/${winner.id}/liked?limit=1&cursor=${second.nextCursor}`), TrackPage)
+    expect(third.items.map(t => t.id)).toEqual([ids[0]])
+    expect(third.nextCursor).toBeNull()
+
+    // Unknown artist returns 404.
+    expect((await get(key, `/library/artists/${newId()}/liked`)).statusCode).toBe(404)
+  })
+
+  it('filters unplayable explicit albums from /library/genres/recommended when host disables explicit content', async () => {
+    const { token } = await start()
+    const { guestToken: key } = body(await join(token), JamJoined)
+    const explicitOnly = await createAlbum({
+      owned: true, title: 'Explicit Shoegaze',
+      tracks: [{ title: 'Explicit 1', explicit: true }, { title: 'Explicit 2', explicit: true }],
+    })
+    const cleanAlbum = await createAlbum({
+      owned: true, title: 'Clean Shoegaze',
+      tracks: [{ title: 'Clean 1', explicit: false }],
+    })
+    const asset = await createAsset()
+    await db.update(albums).set({ genres: ['ShoegazeFilterTest'], artworkAssetId: asset.id }).where(eq(albums.id, explicitOnly.albumId))
+    await db.update(albums).set({ genres: ['ShoegazeFilterTest'], artworkAssetId: asset.id }).where(eq(albums.id, cleanAlbum.albumId))
+
+    const allowed = body(await get(key, '/library/genres/recommended?genre=ShoegazeFilterTest'), GenreRecommendations)
+    expect(allowed.albums.map(a => a.id)).toEqual(expect.arrayContaining([explicitOnly.albumId, cleanAlbum.albumId]))
+
+    await db.update(users).set({ explicitRestricted: true }).where(eq(users.id, host.userId))
+    const restricted = body(await get(key, '/library/genres/recommended?genre=ShoegazeFilterTest'), GenreRecommendations)
+    expect(restricted.albums.map(a => a.id)).toContain(cleanAlbum.albumId)
+    expect(restricted.albums.map(a => a.id)).not.toContain(explicitOnly.albumId)
+  })
+
+  it('rechecks guest membership after awaiting openVisualizerEnvelope and destroys stream if removed', async () => {
+    const { token, speaker } = await start()
+    const { guestToken: key, participantId } = body(await join(token), JamJoined)
+    await send(key, playAlbum())
+    await send(key, { type: 'pause' })
+
+    let release!: () => void
+    let entered!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const started = new Promise<void>(resolve => { entered = resolve })
+    const stream = new PassThrough()
+    hooks.onEnvelope = async () => {
+      entered()
+      await gate
+      return { kind: 'stream', body: stream }
+    }
+
+    const request = get(key, '/visualizer/envelope')
+    await started
+    expect(await speaker.client.jam({ action: 'remove', userId: participantId })).toMatchObject({ ok: true })
+    release()
+    expect(errorCode(await request, 403)).toBe('jam_removed')
+    expect(stream.destroyed).toBe(true)
+  })
+
+  it('propagates request AbortSignal to searchMusic on /jam/search', async () => {
+    const { token } = await start()
+    const { guestToken: key } = body(await join(token), JamJoined)
+
+    let receivedSignal: AbortSignal | undefined
+    let entered!: () => void
+    const started = new Promise<void>(resolve => { entered = resolve })
+    const aborted = new Promise<void>(resolve => {
+      hooks.onSearch = async (signal) => {
+        receivedSignal = signal
+        entered()
+        await new Promise<void>(done => {
+          if (signal?.aborted) { resolve(); done(); return }
+          signal?.addEventListener('abort', () => { resolve(); done() }, { once: true })
+        })
+      }
+    })
+
+    const controller = new AbortController()
+    const request = liveFetch(`${url}/api/v1/jam/search?q=One&catalog=false`, {
+      headers: headers(key), signal: controller.signal,
+    })
+    await started
+    expect(receivedSignal).toBeDefined()
+    expect(receivedSignal?.aborted).toBe(false)
+    controller.abort()
+    await expect(request).rejects.toMatchObject({ name: 'AbortError' })
+    await aborted
+    expect(receivedSignal?.aborted).toBe(true)
   })
 })
