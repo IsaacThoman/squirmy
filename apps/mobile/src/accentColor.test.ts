@@ -39,7 +39,7 @@ describe('the accent colour', () => {
   });
 
   it('is a setting on iPhone and iPad only', async () => {
-    stored.set('accentColor', 'pink');
+    stored.set('accentColor', 'rose');
     expect((await import('./accentColor')).accentColorAvailable()).toBe(true);
     for (const other of [{ OS: 'ios', isTV: true }, { OS: 'android', isTV: false }]) {
       vi.resetModules();

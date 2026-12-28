@@ -209,7 +209,7 @@ vi.mock('../tabBarMinimize', () => ({
   setTabBarMinimizes: vi.fn(), tabBarMinimizeAvailable: () => harness.tabBarMinimizeAvailable, tabBarMinimizeLabel: 'Minimize Tab Bar', tabBarMinimizeNote: '', useTabBarMinimizes: () => false,
 }));
 vi.mock('../accentColor', () => ({
-  accentColorAvailable: () => true, accentColorLabels: { purple: 'Purple', pink: 'Pink', rose: 'Rose', orange: 'Orange', green: 'Green', blue: 'Blue' },
+  accentColorAvailable: () => true, accentColorLabels: { purple: 'Purple', rose: 'Rose', orange: 'Orange', green: 'Green', blue: 'Blue' },
   accentColorTitle: 'Accent Color', setAccentColor: harness.setAccentColor, useAccentColor: () => 'purple',
 }));
 vi.mock('../theme', () => ({
@@ -722,10 +722,10 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
 
     const iface = wrap(<InterfaceSettingsPage />);
     const accents = within(screen.getByLabelText('Accent Color')).getAllByRole('button');
-    expect(accents.map(button => button.dataset.label)).toEqual(['Purple', 'Pink', 'Rose', 'Orange', 'Green', 'Blue']);
+    expect(accents.map(button => button.dataset.label)).toEqual(['Purple', 'Rose', 'Orange', 'Green', 'Blue']);
     expect(accents.filter(button => button.dataset.selected).map(button => button.dataset.label)).toEqual(['Purple']);
     fireEvent.click(accents[1]!);
-    expect(harness.setAccentColor).toHaveBeenCalledWith('pink');
+    expect(harness.setAccentColor).toHaveBeenCalledWith('rose');
     expect(screen.getByText('Blur')).toBeTruthy();
     expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
     expect(screen.getByLabelText('Output Button')).toBeTruthy();

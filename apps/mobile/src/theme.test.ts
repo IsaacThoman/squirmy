@@ -106,7 +106,7 @@ describe('the iPhone palette', () => {
     expect(alpha(palettesFor(false, true).dark.floating)).toBe(255);
     expect(alpha(palettesFor(false, false).dark.floating)).toBeLessThan(255);
     expect(palettesFor(true, true)).toBe(palettesFor(true, true));
-    expect(palettesFor(false, false, 'pink')).toBe(palettesFor(false, false, 'pink'));
+    expect(palettesFor(false, false, 'rose')).toBe(palettesFor(false, false, 'rose'));
     expect(palettesFor(false, false, 'purple')).toBe(palettesFor(false, false));
   });
 

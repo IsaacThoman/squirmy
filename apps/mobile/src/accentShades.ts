@@ -4,13 +4,13 @@ import type { Palette, PaletteKey } from './theme';
  * The accent colours to choose from (Settings → Interface → Accent Color, `accentColor.ts`), in
  * the order Settings shows them. Purple, the default, is the palettes' own (`theme.ts`).
  */
-export const accentColors = ['purple', 'pink', 'rose', 'orange', 'green', 'blue'] as const;
+export const accentColors = ['purple', 'rose', 'orange', 'green', 'blue'] as const;
 export type AccentColor = (typeof accentColors)[number];
 
 /**
  * One accent's shades. Most have the luminance of Purple's in the same place, so they keep the
  * contrast it was picked for, whatever the hue. The accent in Light is lighter than Purple's
- * (about 5:1 on white), as Orange's prominent button is: as deep as Purple, pink turns maroon
+ * (about 5:1 on white), as Orange's prominent button is: as deep as Purple, rose turns maroon
  * and orange brown. `theme.test.ts` holds every accent to the same contrasts.
  */
 type Shades = {
@@ -28,10 +28,6 @@ type Shades = {
 };
 
 const shades: Record<Exclude<AccentColor, 'purple'>, Shades> = {
-  pink: {
-    dark: '#E34FA0', pale: '#FEB3D6', prominent: '#B8217C', light: '#CA1D87', lightCover: '#9B0065',
-    highDark: '#F375B6', highPale: '#FFC7E0', highPaleCover: '#FECEE3', highLight: '#810053', highLightCover: '#6D0045',
-  },
   rose: {
     dark: '#EC4B7F', pale: '#FFB5C4', prominent: '#C1195C', light: '#D31064', lightCover: '#A00048',
     highDark: '#FC7399', highPale: '#FEC9D4', highPaleCover: '#FFCFD8', highLight: '#86003B', highLightCover: '#700030',
@@ -70,7 +66,6 @@ export function accentOverrides(accent: AccentColor, high: boolean): Partial<Rec
 /** Tonal shades of the accent for a custom mix's blend bar (up to 6 sources). */
 export const blendShades: Record<AccentColor, readonly string[]> = {
   purple: ['#6A50C4', '#8B74F2', '#523C9E', '#7862C9', '#3F2D7A', '#9B87F5'],
-  pink: ['#AF3379', '#DC579E', '#8B225F', '#B84B85', '#6C1948', '#E470AB'],
   rose: ['#B62F5D', '#E45480', '#921F48', '#BF496C', '#711636', '#EC6E90'],
   orange: ['#A14C00', '#D66902', '#7F3A00', '#B75700', '#632A00', '#E57A2C'],
   green: ['#027439', '#009C4E', '#005A2A', '#008442', '#00451E', '#2AAC5F'],

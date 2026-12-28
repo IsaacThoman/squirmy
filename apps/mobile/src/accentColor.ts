@@ -47,5 +47,5 @@ export function setAccentColor(next: AccentColor): void {
 /** Settings' section and its choices. */
 export const accentColorTitle = 'Accent Color';
 export const accentColorLabels: Record<AccentColor, string> = {
-  purple: 'Purple', pink: 'Pink', rose: 'Rose', orange: 'Orange', green: 'Green', blue: 'Blue',
+  purple: 'Purple', rose: 'Rose', orange: 'Orange', green: 'Green', blue: 'Blue',
 };
