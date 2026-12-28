@@ -14,6 +14,16 @@ extension EnvironmentValues {
   private let item: String
   private let tile: String
   weak var target: UIView?
+  private weak var lockOwner: AnyObject?
+  var backLocked: Bool { lockOwner != nil }
+
+  func setBackLocked(_ locked: Bool, owner: AnyObject) {
+    if locked {
+      lockOwner = owner
+    } else if lockOwner === owner {
+      lockOwner = nil
+    }
+  }
 
   init?(list: ListView, item: String, tile: String) {
     self.list = list
@@ -30,6 +40,7 @@ extension EnvironmentValues {
 
   func transition() -> UIViewController.Transition {
     let options = UIViewController.Transition.ZoomOptions()
+    options.interactiveDismissShouldBegin = { [self] _ in !backLocked }
     options.alignmentRectProvider = { [self] context in
       guard let target, let page = context.zoomedViewController.viewIfLoaded,
             target.isDescendant(of: page) else { return nil }
@@ -45,10 +56,13 @@ extension EnvironmentValues {
 struct JamPageNavigation: UIViewControllerRepresentable {
   let enabled: Bool
 
-  func makeUIViewController(context: Context) -> Controller { Controller() }
+  func makeUIViewController(context: Context) -> Controller {
+    let controller = Controller()
+    controller.configure(zoom: context.environment.jamPageZoom, enabled: enabled)
+    return controller
+  }
   func updateUIViewController(_ controller: Controller, context: Context) {
-    controller.zoom = context.environment.jamPageZoom
-    controller.pan.isEnabled = enabled
+    controller.configure(zoom: context.environment.jamPageZoom, enabled: enabled)
   }
   static func dismantleUIViewController(_ controller: Controller, coordinator: Void) {
     controller.uninstall()
@@ -67,6 +81,19 @@ struct JamPageNavigation: UIViewControllerRepresentable {
     private var direction: JamBackGesture?
     private var sign: CGFloat = 1
     fileprivate var zoom: JamPageZoom?
+
+    func configure(zoom nextZoom: JamPageZoom?, enabled: Bool) {
+      if zoom !== nextZoom {
+        zoom?.setBackLocked(false, owner: self)
+        zoom = nextZoom
+      }
+      zoom?.setBackLocked(!enabled, owner: self)
+      pan.isEnabled = enabled
+      if !enabled { cancel() }
+      if let zoom, let parent, parent.preferredTransition == nil {
+        parent.preferredTransition = zoom.transition()
+      }
+    }
 
     // NavigationStack has already picked an animator by didMove or
     // viewWillAppear. Configure the destination as the child is attached.
@@ -95,6 +122,7 @@ struct JamPageNavigation: UIViewControllerRepresentable {
 
     func uninstall() {
       cancel()
+      zoom?.setBackLocked(false, owner: self)
       pan.view?.removeGestureRecognizer(pan)
       page = nil
     }
@@ -234,6 +262,7 @@ private final class JamPagePop: UIPercentDrivenInteractiveTransition, UIViewCont
   private func settle(reversed: Bool) {
     guard let animator else { return }
     self.animator = nil
+    let progress = animator.fractionComplete
     animator.pauseAnimation()
     animator.isReversed = reversed
     // RNSScreenStackAnimator uses this damping ratio to approximate UIKit's
@@ -241,7 +270,8 @@ private final class JamPagePop: UIPercentDrivenInteractiveTransition, UIViewCont
     let timing: UITimingCurveProvider = UIAccessibility.isReduceMotionEnabled
       ? UICubicTimingParameters(animationCurve: .easeOut)
       : UISpringTimingParameters(dampingRatio: 4.56)
-    animator.continueAnimation(withTimingParameters: timing, durationFactor: 1 - animator.fractionComplete)
+    let durationFactor = reversed ? max(0.05, progress) : 1 - progress
+    animator.continueAnimation(withTimingParameters: timing, durationFactor: durationFactor)
   }
 
   func animateTransition(using context: UIViewControllerContextTransitioning) {

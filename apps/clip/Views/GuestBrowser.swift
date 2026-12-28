@@ -17,7 +17,7 @@ struct JamMiniPlayer: View {
       .frame(maxWidth: 600, maxHeight: .infinity)
       // The finger can start over any control. A pan cancels the underlying button's tap.
       .contentShape(Rectangle())
-      .gesture(JamPan.skip(.skipTitle, strip, client, enabled: !motion.active))
+      .gesture(JamPan.skip(.skipTitle, strip, client, enabled: !motion.active && client.connected))
       .gesture(JamPan.pullUp(motion))
       .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
         guard !frame.isEmpty else { return }
@@ -77,8 +77,8 @@ struct MiniContent: View {
         .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
       .accessibilityAction { motion.open() }
       .accessibilityActions {
-        if target.canAdvance { Button("Next track") { client.skip(target) } }
-        if target.previous != nil { Button("Previous track") { client.skip(target, previous: true) } }
+        if client.connected && target.canAdvance { Button("Next track") { client.skip(target) } }
+        if client.connected && target.previous != nil { Button("Previous track") { client.skip(target, previous: true) } }
       }
       if !compact {
         Image(systemName: live.outputSymbol).font(.system(size: 19))
@@ -255,9 +255,7 @@ struct JamHome: View {
     }
     if !entries.isEmpty {
       list.addTitle("Up Next", section: "nextTitle", top: 26, seeAll: { expand(.queue) })
-      let selection = JamSelection(tracks: entries.map(trackStore.preview), context: .init(type: .other, title: "Up Next"))
-      list.addShortSongs(selection, source: source, width: width, slots: &slots, section: "next",
-                         entryIDs: entries.map(\.id), separatorTrailing: 16)
+      addUpNext(entries, width: width, into: &list, slots: &slots)
     } else if shelf.isEmpty && (!shared || (loadedRevision != nil && mixes.isEmpty && playlists.isEmpty && recent.isEmpty)) {
       list.addSection("empty", slot: "empty")
       slots["empty"] = AnyView(RemoteEmpty(title: "Listening with \(live.hostName)", symbol: "music.note",
@@ -280,6 +278,166 @@ struct JamHome: View {
       list.addCollections(recent, source: source, section: "collection", layout: rail)
     }
     return JamNativeList(content: list, slots: slots, tabRow: row, tabRoot: true, homeRequest: homeRequest)
+  }
+
+  private func addUpNext(_ entries: [QueueEntry], width: CGFloat, into list: inout JamListContent,
+                         slots: inout [String: AnyView]) {
+    let ranges = JamBrowseLayout.songColumns(width: width, count: entries.count, accessibility: type.isAccessibilitySize)
+    if ranges.count <= 1 {
+      configureUpNext(entries, offset: 0, inset: 8, insetTrailing: 8, separatorTrailing: 16, into: &list)
+      return
+    }
+    let gap: CGFloat = 24
+    let inset: CGFloat = 8
+    let cellWidth = (width - inset * 2 - CGFloat(ranges.count - 1) * gap) / CGFloat(ranges.count)
+    let category = UIContentSizeCategory(type)
+    let scale = source.displayScale
+    let columns = ranges.map { range -> AnyView in
+      var column = JamListContent()
+      column.bottomPadding = 0
+      configureUpNext(Array(entries[range]), offset: range.lowerBound, inset: 0, insetTrailing: 0,
+                      separatorTrailing: 16, into: &column)
+      let height = column.visibleItems([:]).values.reduce(CGFloat.zero) {
+        $0 + SongRowLayout($1.song, width: cellWidth, category: category, scale: scale).height
+      }
+      return AnyView(JamNativeList(content: column, fitsContent: true)
+        .frame(width: cellWidth, height: ceil(height * scale) / scale))
+    }
+    let name = "next:columns"
+    list.addSection("next", slot: name)
+    slots[name] = AnyView(HStack(alignment: .top, spacing: gap) {
+      ForEach(columns.indices, id: \.self) { columns[$0] }
+    }.padding(.horizontal, inset))
+  }
+
+  private func configureUpNext(_ entries: [QueueEntry], offset: Int, inset: Double, insetTrailing: Double,
+                               separatorTrailing: Double, into list: inout JamListContent) {
+    let ids = entries.map(\.id)
+    for (position, entry) in entries.enumerated() {
+      list.items[entry.id] = upNextRow(entry, at: offset + position)
+    }
+    list.addSection("next", items: ids, kind: "song", inset: inset, insetTrailing: insetTrailing,
+                    separatorTrailing: separatorTrailing)
+    list.swipes["last"] = SwipeSpec(id: "last", title: "Add to queue", icon: "text.line.last.and.arrowtriangle.forward",
+                                    tint: "#3D826D", destructive: nil)
+    list.swipes["end"] = SwipeSpec(id: "end", title: "Move to end", icon: "text.line.last.and.arrowtriangle.forward",
+                                   tint: "#3D826D", destructive: nil)
+    list.swipes["next"] = SwipeSpec(id: "next", title: "Play next", icon: "text.line.first.and.arrowtriangle.forward",
+                                    tint: "#8071D4", destructive: nil)
+    list.fullSwipe = ["leading"]
+    list.menu = { item, _ in upNextMenu(item) }
+    list.action = { type, item, id in performUpNext(type, item, id) }
+  }
+
+  private func upNextRow(_ entry: QueueEntry, at index: Int) -> ItemContent {
+    let song = trackStore.summary(entry)
+    let upcoming = live.upcoming(entry.id)
+    let hydrated = song != nil
+    let playable = hydrated && entry.isPlayable && song?.playableInJam == true
+    let title = song?.title ?? (client.connected ? "Loading…" : "Song not loaded")
+    let detail: String? = if let song {
+      song.artistCredit.isEmpty ? nil : song.artistCredit
+    } else {
+      client.connected ? nil : "Needs a connection"
+    }
+    let editLabel = song.map { "\($0.title) by \($0.artistCredit)" } ?? "queued song \(index + 1)"
+    var label: String
+    if let song {
+      label = (playable ? "Play " : "") + editLabel
+      if song.explicit == true { label += ", Explicit" }
+      if !playable { label += ", Unavailable" }
+    } else {
+      label = client.connected ? "Loading queued song \(index + 1)" : "Song not loaded, Needs a connection"
+    }
+    let leading: [String]? = hydrated && playable && upcoming?.canAppend != false
+      ? [upcoming?.list == .manual ? "end" : "last"] : nil
+    let trailing: [String] = hydrated && playable && upcoming?.canPromote != false ? ["next"] : []
+    return ItemContent(kind: "song", menu: hydrated, song: SongContent(
+      title: title, explicit: song?.explicit, detail: detail, mark: nil, number: nil,
+      cover: song.flatMap { client.artworkAPI.cover($0.album?.artwork, size: JamBrowseLayout.artworkSize(42, scale: source.displayScale)) },
+      state: nil, unavailable: !playable, heart: song.flatMap { source.heart(.track($0)) },
+      continueLabel: nil, label: label, editLabel: editLabel,
+      menuLabel: "More options for \(song?.title ?? editLabel)",
+      leading: leading, trailing: trailing, separator: nil))
+  }
+
+  private func upNextMenu(_ entryID: String) -> [MenuEntry] {
+    let snapshot = client.live ?? live
+    guard let upcoming = snapshot.upcoming(entryID), let song = trackStore.summary(upcoming.entry) else { return [] }
+    let isCurrent = snapshot.state.current?.trackId == song.id
+    var play = upcoming.canPlay(song) ? MenuEntry.queued(upcoming) : []
+    if isCurrent {
+      play.removeAll { $0.id == "play" || $0.id == "next" }
+      if !snapshot.state.playing && upcoming.canPlay(song) {
+        play.insert(.action("resume", "Play", "play.fill"), at: 0)
+      }
+    }
+    var library = [MenuEntry]()
+    if client.canEditLibrary {
+      library.append(source.saveEntry(.track(song)))
+      if song.playableInJam { library.append(.playlist) }
+    }
+    var links = [MenuEntry]()
+    if client.canSuggest && song.canSeedSimilar { links.append(.similar) }
+    if song.album != nil { links.append(.action("album", "Go to Album", "square.stack")) }
+    links += MenuEntry.artists(song.artists)
+    if !song.credits.isEmpty { links.append(.action("credits", "Credits", "person.2")) }
+    if isCurrent { links.append(.action("info", "Track Info", "info.circle")) }
+    let edit: [MenuEntry] = [.action("remove", "Remove from Queue", "trash", destructive: true)]
+    return MenuEntry.sections(play: play, library: library, links: links, edit: edit)
+  }
+
+  private func performUpNext(_ type: String, _ entryID: String, _ id: String?) {
+    guard let current = client.live, let row = current.upcoming(entryID),
+          let song = trackStore.summary(row.entry) else { return }
+    let action = id ?? type
+    switch action {
+    case "play":
+      guard client.connected, row.canPlay(song) else { return }
+      UISelectionFeedbackGenerator().selectionChanged()
+      client.playQueued(entryID)
+    case "resume":
+      if let currentEntry = current.currentEntry(for: song.id) {
+        client.playCurrent(currentEntry, restart: false)
+      }
+    case "next":
+      guard client.connected, row.canPlay(song), row.canPromote else { return }
+      UISelectionFeedbackGenerator().selectionChanged()
+      client.queue(entryID, placement: .next)
+    case "end":
+      guard client.connected, row.list == .manual, row.canPlay(song), row.canAppend else { return }
+      UISelectionFeedbackGenerator().selectionChanged()
+      client.move(row.entry, to: .manual, index: row.count - 1)
+    case "last":
+      guard row.canPlay(song), row.canAppend else { return }
+      if row.list == .manual {
+        guard client.connected else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        client.move(row.entry, to: .manual, index: row.count - 1)
+      } else {
+        let entry = row.entry
+        let seed = QueueSeed(trackId: entry.trackId, albumId: entry.albumId, durationMs: entry.durationMs, state: entry.state)
+        client.enqueueWithFeedback([seed], placement: .last, songs: [song])
+      }
+    case "remove":
+      guard client.connected else { return }
+      UISelectionFeedbackGenerator().selectionChanged()
+      client.send(.removeFromQueue(entryId: entryID))
+    case "heart", "like", "unlike":
+      source.save(.track(song), action: action)
+    case "playlist":
+      if client.canEditLibrary, song.playableInJam { client.playlistPicker = JamPlaylistPicker(tracks: [song]) }
+    case "similar":
+      if client.canSuggest && song.canSeedSimilar { open(.similar(.track(song.id))) }
+    case "album":
+      if let album = song.album { open(.album(album.id)) }
+    case "credits":
+      if !song.credits.isEmpty { client.trackSheet = .credits(song) }
+    case "info":
+      if current.state.current?.trackId == song.id { client.trackSheet = .info }
+    default:
+      if let artist = song.artists.first(where: { action == "artist:\($0.id)" }) { open(.artist(artist.id)) }
+    }
   }
 
   @ViewBuilder private func header(_ row: JamTabRow?) -> some View {
@@ -390,6 +548,13 @@ struct JamSessionSheet: View {
             }
           }
           Section {
+            if let close {
+              Button {
+                close()
+              } label: {
+                Label("Close", systemImage: "xmark.circle")
+              }
+            }
             Button(role: .destructive) { leaving = true } label: {
               Label("Leave Session", systemImage: "rectangle.portrait.and.arrow.right")
             }
@@ -399,6 +564,10 @@ struct JamSessionSheet: View {
                 close?()
               }
               Button("Cancel", role: .cancel) {}
+            }
+          } footer: {
+            if close != nil {
+              Text("Close returns to Squirmy without leaving this session.")
             }
           }
         }
@@ -414,16 +583,34 @@ struct JamSessionSheet: View {
       TextField("Name (optional)", text: $text)
         .textContentType(.nickname).textInputAutocapitalization(.words)
       Button("Save") {
+        let cleaned = Self.sanitizeName(text)
+        guard cleaned.utf16.count <= 32 else {
+          nameError = "Use 32 characters or fewer."
+          return
+        }
+        text = cleaned
+        nameError = nil
         savingName = true
         Task {
-          nameError = await client.rename(text)
+          nameError = await client.rename(cleaned)
           savingName = false
         }
       }
-      .disabled(!client.connected || text.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > 32)
+      .disabled(!client.connected || Self.sanitizeName(text).utf16.count > 32)
       Button("Cancel", role: .cancel) { nameError = nil }
     } message: {
       Text("Everyone in this session sees your name. Leave it blank to appear as a guest.")
     }
+  }
+
+  /// Strip Unicode control characters (Cc) and bidirectional overrides/isolates
+  /// before sending so the server's name check never rejects pasted text.
+  private static func sanitizeName(_ raw: String) -> String {
+    let scalars = raw.unicodeScalars.filter { scalar in
+      scalar.properties.generalCategory != .control
+        && !(0x202A...0x202E).contains(scalar.value)
+        && !(0x2066...0x2069).contains(scalar.value)
+    }
+    return String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines)
   }
 }
