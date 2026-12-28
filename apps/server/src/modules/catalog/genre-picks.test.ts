@@ -147,4 +147,46 @@ describe('genre recommendations', () => {
     const broad = await db.execute<{ id: string; artistId: string }>(genreCandidatesQuery(user.id, 'post-punk', [{ id: artist.id, weight: 1 }], [], '2026-12-27', false))
     expect([...selective]).toEqual([...broad])
   })
+
+  it('filters out all-explicit albums when allowsExplicit is false while keeping clean and mixed albums', async () => {
+    similar.artists = []
+    const allowedUser = await signIn({ role: 'member', canAcquire: false })
+    const restrictedListener = await signIn({ role: 'member', canAcquire: false, explicitRestricted: true })
+    const restrictedRequester = await signIn({ role: 'member', canAcquire: true, explicitRestricted: true })
+    const asset = await createAsset()
+
+    const allExplicit = await createAlbum({
+      title: 'Explicit Only LP', owned: true,
+      tracks: [{ title: 'E1', explicit: true }, { title: 'E2', explicit: true }],
+    })
+    const mixedOwned = await createAlbum({
+      title: 'Mixed Clean Explicit LP', owned: true,
+      tracks: [{ title: 'E3', explicit: true }, { title: 'C1', explicit: false }],
+    })
+    const onDemandExplicit = await createAlbum({
+      title: 'OnDemand Explicit LP', owned: false,
+      tracks: [{ title: 'OE1', explicit: true }],
+    })
+    const onDemandClean = await createAlbum({
+      title: 'OnDemand Clean LP', owned: false,
+      tracks: [{ title: 'OC1', explicit: false }],
+    })
+    covered.add(onDemandExplicit.tracks[0]!.recordingId)
+    covered.add(onDemandClean.tracks[0]!.recordingId)
+    for (const albumId of [allExplicit.albumId, mixedOwned.albumId, onDemandExplicit.albumId, onDemandClean.albumId]) {
+      await db.update(albums).set({ genres: ['ExplicitGenreTest'], artworkAssetId: asset.id }).where(eq(albums.id, albumId))
+    }
+
+    const allowedTitles = (await picks(allowedUser, 'ExplicitGenreTest')).map(a => a.title)
+    expect(allowedTitles).toEqual(expect.arrayContaining(['Explicit Only LP', 'Mixed Clean Explicit LP']))
+
+    const listenerTitles = (await picks(restrictedListener, 'ExplicitGenreTest')).map(a => a.title)
+    expect(listenerTitles).toEqual(['Mixed Clean Explicit LP'])
+
+    const requesterTitles = (await picks(restrictedRequester, 'ExplicitGenreTest')).map(a => a.title)
+    expect(requesterTitles).toContain('Mixed Clean Explicit LP')
+    expect(requesterTitles).toContain('OnDemand Clean LP')
+    expect(requesterTitles).not.toContain('Explicit Only LP')
+    expect(requesterTitles).not.toContain('OnDemand Explicit LP')
+  })
 })

@@ -49,9 +49,19 @@ struct JamInvitation: Equatable, Sendable {
             label.utf8.allSatisfy({ isASCIIAlphaNum($0) || $0 == 45 }) else { return false }
     }
     let tld = String(labels.last!)
-    guard tld.utf8.count >= 2, tld.utf8.contains(where: { (97...122).contains($0) }),
-          !localSuffixes.contains(tld) else { return false }
+    guard isValidTLD(tld), !localSuffixes.contains(tld) else { return false }
     return true
+  }
+
+  private static func isValidTLD(_ tld: String) -> Bool {
+    if (2...63).contains(tld.utf8.count), tld.utf8.allSatisfy({ (97...122).contains($0) }) {
+      return true
+    }
+    if tld.hasPrefix("xn--") {
+      let suffix = tld.utf8.dropFirst(4)
+      return (1...59).contains(suffix.count) && suffix.allSatisfy(isASCIIAlphaNum)
+    }
+    return false
   }
 
   private static func isASCIIAlphaNum(_ byte: UInt8) -> Bool {
@@ -81,7 +91,7 @@ struct JamInvitation: Equatable, Sendable {
     target.scheme = "https"
     target.host = host
     target.port = port
-    guard let origin = target.url else { return nil }
+    guard let origin = target.url, origin.host()?.lowercased() == host else { return nil }
     return (origin, port.map { "\(host):\($0)" } ?? host)
   }
 
@@ -295,9 +305,25 @@ struct GuestName: Encodable, Sendable {
   let name: String
 }
 
-struct JamFailure: Error, Decodable, Sendable, LocalizedError {
+struct JamFailure: Error, Decodable, Equatable, Sendable, LocalizedError {
   let code: String
   let message: String
+  let retryAfter: TimeInterval?
+
+  private enum CodingKeys: String, CodingKey { case code, message }
+
+  init(code: String, message: String, retryAfter: TimeInterval? = nil) {
+    self.code = code
+    self.message = message
+    self.retryAfter = retryAfter
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    code = try container.decode(String.self, forKey: .code)
+    message = try container.decode(String.self, forKey: .message)
+    retryAfter = nil
+  }
 
   var playlistChanged: Bool { code == "playlist_changed" || code == "playlist_item_not_found" }
 
@@ -322,7 +348,7 @@ struct JamFailure: Error, Decodable, Sendable, LocalizedError {
     case "jam_not_found": "Ask the host for a new link or scan the current code."
     case "jam_ended": "The host ended Listen Together."
     case "jam_expired": "Scan the code again to rejoin."
-    case "rate_limited": "Too many requests. Try again in a moment."
+    case "rate_limited": Self.rateLimitedDescription(retryAfter)
     case "nothing_playable", "not_playable": "These songs aren’t available to play."
     case "queue_full": "The queue is full. Remove a song first."
     case "device_unavailable": "Ask the host to select a playback device."
@@ -332,11 +358,24 @@ struct JamFailure: Error, Decodable, Sendable, LocalizedError {
     default: message
     }
   }
+
+  private static func rateLimitedDescription(_ retryAfter: TimeInterval?) -> String {
+    guard let retryAfter, retryAfter >= 1 else {
+      return "Too many requests. Try again in a moment."
+    }
+    let seconds = Int(retryAfter.rounded(.up))
+    return "Too many requests. Try again in \(seconds) \(seconds == 1 ? "second" : "seconds")."
+  }
 }
 
 /// An isolated session for the App Clip and the installed app. Even when there's an
 /// account on this device, this client can't read its cookies or follow redirects.
 struct JamAPI: Sendable {
+  /// Timeout for control, library, non-waiting catalog and artwork requests.
+  static let requestTimeout: TimeInterval = 10
+  /// Timeout for held `/session` long-polls and waiting catalog/lyrics fetches (server waits up to 15 s).
+  static let longPollTimeout: TimeInterval = 25
+
   let invitation: JamInvitation
   var token: String?
   var supportsLibraryFilters = false
@@ -349,13 +388,13 @@ struct JamAPI: Sendable {
     }
   }
 
-  static func configuration() -> URLSessionConfiguration {
+  static func configuration(timeout: TimeInterval = longPollTimeout) -> URLSessionConfiguration {
     let config = URLSessionConfiguration.ephemeral
     config.httpCookieStorage = nil
     config.httpShouldSetCookies = false
     config.urlCredentialStorage = nil
     config.urlCache = nil
-    config.timeoutIntervalForRequest = 25
+    config.timeoutIntervalForRequest = timeout
     return config
   }
 
@@ -363,9 +402,26 @@ struct JamAPI: Sendable {
   /// avoids a second download on the way back up a long grid, after the
   /// much larger decoded images have fallen out of memory.
   static func artworkConfiguration() -> URLSessionConfiguration {
-    let config = configuration()
+    let config = configuration(timeout: requestTimeout)
     config.urlCache = URLCache(memoryCapacity: 4 * 1024 * 1024, diskCapacity: 0, directory: nil)
     return config
+  }
+
+  private static func waitTimeout(_ milliseconds: Int) -> TimeInterval {
+    min(longPollTimeout, max(requestTimeout, Double(max(0, milliseconds)) / 1_000 + requestTimeout))
+  }
+
+  /// Parse an HTTP `Retry-After` header as non-negative integer delta-seconds.
+  static func parseRetryAfter(_ response: HTTPURLResponse) -> TimeInterval? {
+    guard let raw = response.value(forHTTPHeaderField: "Retry-After") else { return nil }
+    return parseRetryAfter(raw)
+  }
+
+  static func parseRetryAfter(_ raw: String) -> TimeInterval? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed.utf8.allSatisfy({ (48...57).contains($0) }),
+          let seconds = Int(trimmed) else { return nil }
+    return TimeInterval(seconds)
   }
 
   // Separate pools keep Play responsive on HTTP/1.1 servers even while a
@@ -388,7 +444,7 @@ struct JamAPI: Sendable {
     try await request("/session", query: [
       "version": version.map(String.init), "queueVersion": queueVersion.map(String.init),
       "libraryVersion": libraryVersion.map(String.init),
-    ])
+    ], timeout: version != nil ? Self.longPollTimeout : Self.requestTimeout)
   }
 
   /// The version of the session that includes the command.
@@ -416,15 +472,17 @@ struct JamAPI: Sendable {
       "type": scope == .all ? nil : scope.rawValue,
       "genre": filter.genreValue, "decade": filter.decade.map(String.init), "quality": filter.quality,
       "catalog": filter.collectionOnly ? "false" : nil,
-    ])
+    ], timeout: wait ? Self.longPollTimeout : Self.requestTimeout)
   }
 
   func album(_ id: String, wait: Bool, maximum: Int = JamDetailWait.maximum) async throws -> AlbumDetail {
-    try await request("/albums/\(identifier(id))", query: ["wait": wait ? String(maximum) : nil])
+    try await request("/albums/\(identifier(id))", query: ["wait": wait ? String(maximum) : nil],
+                      timeout: wait ? Self.waitTimeout(maximum) : Self.requestTimeout)
   }
 
   func artist(_ id: String, wait: Bool, maximum: Int = JamDetailWait.maximum) async throws -> ArtistDetail {
-    try await request("/artists/\(identifier(id))", query: ["wait": wait ? String(maximum) : nil])
+    try await request("/artists/\(identifier(id))", query: ["wait": wait ? String(maximum) : nil],
+                      timeout: wait ? Self.waitTimeout(maximum) : Self.requestTimeout)
   }
 
   func releases(_ id: String, section: ArtistSectionKey, cursor: String?) async throws -> Page<AlbumSummary> {
@@ -439,7 +497,8 @@ struct JamAPI: Sendable {
 
   func lyrics(_ id: String, wait: Bool) async throws -> Lyrics {
     do {
-      return try await request("/tracks/\(identifier(id))/lyrics", query: ["wait": wait ? "15000" : nil])
+      return try await request("/tracks/\(identifier(id))/lyrics", query: ["wait": wait ? "15000" : nil],
+                               timeout: wait ? Self.longPollTimeout : Self.requestTimeout)
     } catch let failure as JamFailure where failure.code == "lyrics_not_found" {
       return Lyrics(trackId: id)
     }
@@ -605,7 +664,8 @@ struct JamAPI: Sendable {
   }
 
   private func request<T: Decodable & Sendable>(_ path: String, query: [String: String?] = [:],
-                                               method: String = "GET", body: Data? = nil) async throws -> T {
+                                               method: String = "GET", body: Data? = nil,
+                                               timeout: TimeInterval = JamAPI.requestTimeout) async throws -> T {
     var parts = URLComponents(url: invitation.origin, resolvingAgainstBaseURL: false)
     parts?.path = "/api/v1/jam" + path
     let items = query.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } }
@@ -615,7 +675,7 @@ struct JamAPI: Sendable {
       parts?.percentEncodedQuery = encoded
     }
     guard let url = parts?.url else { throw URLError(.badURL) }
-    var request = URLRequest(url: url)
+    var request = URLRequest(url: url, timeoutInterval: timeout)
     request.httpMethod = method
     if let body {
       request.httpBody = body
@@ -634,7 +694,17 @@ struct JamAPI: Sendable {
     try Task.checkCancellation()
     guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
     guard (200..<300).contains(response.statusCode) else {
-      if let failure = try? JSONDecoder().decode(ErrorEnvelope.self, from: data) { throw failure.error }
+      let retryAfter = response.statusCode == 429 ? Self.parseRetryAfter(response) : nil
+      if let envelope = try? JSONDecoder().decode(ErrorEnvelope.self, from: data) {
+        let failure = envelope.error
+        if let retryAfter {
+          throw JamFailure(code: failure.code, message: failure.message, retryAfter: retryAfter)
+        }
+        throw failure
+      }
+      if response.statusCode == 429 {
+        throw JamFailure(code: "rate_limited", message: "Too many requests. Try again in a moment.", retryAfter: retryAfter)
+      }
       throw URLError(.badServerResponse)
     }
     return try JSONDecoder().decode(T.self, from: data)
@@ -644,7 +714,8 @@ struct JamAPI: Sendable {
   func artwork(_ id: String, size: Int) async throws -> Data {
     guard UUID(uuidString: id) != nil else { throw URLError(.badURL) }
     let url = invitation.origin.appending(path: "/api/v1/art/\(id)/\(size)")
-    let (bytes, response) = try await (session ?? Self.covers).data(from: url)
+    let request = URLRequest(url: url, timeoutInterval: Self.requestTimeout)
+    let (bytes, response) = try await (session ?? Self.covers).data(for: request)
     guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
     return bytes
   }

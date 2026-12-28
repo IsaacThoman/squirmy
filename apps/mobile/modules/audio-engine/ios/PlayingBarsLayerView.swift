@@ -4,8 +4,9 @@ import UIKit
  * The bars, drawn as one shape layer whose path a display link moves on each frame. The link
  * runs only while there is something to show: the music moving them, or the bars settling at
  * rest (about 0.8 s). It stops while the view is out of the window (another tab, a page pushed
- * over it) or covered by Now Playing, and out of sight in the window (a row scrolled away) it
- * only looks a few times a second for the bars to come back into view.
+ * over it), covered by Now Playing, or while the app is inactive or in the background, and out
+ * of sight in the window (a row scrolled away) it only looks a few times a second for the bars
+ * to come back into view.
  */
 public final class PlayingBarsLayerView: UIView {
   private static let barWidth: CGFloat = 2.5
@@ -22,6 +23,7 @@ public final class PlayingBarsLayerView: UIView {
   private var settling = false
   private var scale: CGFloat = 1
   private var visible = true
+  private var appActive = UIApplication.shared.applicationState == .active
   #if !SQUIRMY_GUEST_UI
   private var observing = false
   #endif
@@ -33,6 +35,10 @@ public final class PlayingBarsLayerView: UIView {
     // Each frame's path replaces the last one outright: no implicit animation between them.
     shape.actions = ["path": NSNull(), "fillColor": NSNull(), "bounds": NSNull(), "position": NSNull()]
     layer.addSublayer(shape)
+    let center = NotificationCenter.default
+    center.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+    center.addObserver(self, selector: #selector(appDidResignActive), name: UIApplication.willResignActiveNotification, object: nil)
+    center.addObserver(self, selector: #selector(appDidResignActive), name: UIApplication.didEnterBackgroundNotification, object: nil)
   }
 
   public required init?(coder: NSCoder) {
@@ -40,6 +46,7 @@ public final class PlayingBarsLayerView: UIView {
   }
 
   deinit {
+    NotificationCenter.default.removeObserver(self)
     link?.invalidate()
     #if !SQUIRMY_GUEST_UI
     if observing { SharedEngine.shared.spectrum.endObserving() }
@@ -55,12 +62,17 @@ public final class PlayingBarsLayerView: UIView {
   public func update(moving: Bool, covered: Bool, color: UIColor, scale: CGFloat) {
     let fill = color.cgColor
     if shape.fillColor != fill { shape.fillColor = fill }
-    if moving != self.moving {
-      // Runs the frames that settle the bars at rest.
-      if !moving { settling = true }
-      self.moving = moving
-    }
+    let stopped = self.moving && !moving
+    self.moving = moving
     self.covered = covered
+    if moving {
+      settling = false
+    } else if covered || window == nil || !appActive {
+      resetToRest()
+    } else if stopped {
+      // Runs the frames that settle the bars at rest.
+      settling = true
+    }
     if scale != self.scale {
       self.scale = scale
       setNeedsLayout()
@@ -77,12 +89,37 @@ public final class PlayingBarsLayerView: UIView {
 
   public override func didMoveToWindow() {
     super.didMoveToWindow()
+    if window == nil && !moving && settling {
+      resetToRest()
+      draw()
+    }
     run()
+  }
+
+  @objc private func appDidBecomeActive() {
+    guard !appActive else { return }
+    appActive = true
+    run()
+  }
+
+  @objc private func appDidResignActive() {
+    guard appActive else { return }
+    appActive = false
+    if !moving && settling {
+      resetToRest()
+      draw()
+    }
+    run()
+  }
+
+  private func resetToRest() {
+    motion = PlayingBarsMotion()
+    settling = false
   }
 
   /** Starts or stops the display link for what the bars have to do now. */
   private func run() {
-    let wanted = window != nil && !covered && (moving || settling)
+    let wanted = window != nil && appActive && !covered && (moving || settling)
     if wanted, link == nil {
       let link = CADisplayLink(target: DisplayLinkTarget(self), selector: #selector(DisplayLinkTarget.tick(_:)))
       visible = true
@@ -123,8 +160,7 @@ public final class PlayingBarsLayerView: UIView {
       last = nil
       // Out of sight, the bars need not be seen settling: they are at rest when they come back.
       if !moving {
-        motion = PlayingBarsMotion()
-        settling = false
+        resetToRest()
         draw()
         run()
       }
@@ -134,11 +170,11 @@ public final class PlayingBarsLayerView: UIView {
     last = link.timestamp
     let input: PlayingBarsMotion.Input
     if moving {
-      let uptime = ProcessInfo.processInfo.systemUptime
       #if SQUIRMY_GUEST_UI
       // A Listen Together remote never opens an audio engine, even when hosted by the installed app.
-      input = .synthetic(uptime)
+      input = .synthetic(link.timestamp)
       #else
+      let uptime = ProcessInfo.processInfo.systemUptime
       input = SharedEngine.shared.spectrum.levels(at: uptime).map { .audio($0) } ?? .synthetic(uptime)
       #endif
     } else {

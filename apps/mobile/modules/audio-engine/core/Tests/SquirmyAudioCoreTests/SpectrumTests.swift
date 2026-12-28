@@ -140,6 +140,38 @@ final class SpectrumTests: XCTestCase {
     XCTAssertTrue(levels.allSatisfy { (0...1).contains($0) })
   }
 
+  func testShortAudioInputPadsMissingBandsAsSilence() {
+    var empty = PlayingBarsMotion()
+    XCTAssertEqual(run(&empty, [], seconds: 1), Array(repeating: 0, count: PlayingBarsMotion.bars))
+
+    var partial = PlayingBarsMotion()
+    XCTAssertEqual(run(&partial, [-10, -18], seconds: 1), [1, 0.63, 0, 0, 0, 0])
+
+    for count in 0..<PlayingBarsMotion.bars {
+      var motion = PlayingBarsMotion()
+      motion.step(.audio(Array(repeating: -12, count: count)), seconds: 1.0 / 60)
+      XCTAssertEqual(motion.levels.count, PlayingBarsMotion.bars)
+      XCTAssertTrue(motion.levels.allSatisfy { $0.isFinite && (0...1).contains($0) })
+    }
+  }
+
+  func testLongAndNonFiniteAudioInputsStayClamped() {
+    var extra = PlayingBarsMotion()
+    XCTAssertEqual(run(&extra, [-10, -18, -140, -140, -140, -140, 0, 0], seconds: 1), [1, 0.63, 0, 0, 0, 0])
+
+    var nonFinite = PlayingBarsMotion()
+    let mixed: [Float] = [.nan, .infinity, -.infinity, -10, -18, .nan]
+    let levels = run(&nonFinite, mixed, seconds: 1)
+    XCTAssertEqual(levels.count, PlayingBarsMotion.bars)
+    XCTAssertTrue(levels.allSatisfy { $0.isFinite && (0...1).contains($0) })
+    XCTAssertEqual(Array(levels.prefix(3)), [0, 0, 0])
+    XCTAssertEqual(levels[5], 0)
+    XCTAssertGreaterThan(levels[3], levels[4])
+    // A non-finite input must not latch the ceiling to infinity for subsequent audio frames.
+    let recovered = run(&nonFinite, [-10, -18, -140, -140, -140, -140], seconds: 1)
+    XCTAssertGreaterThan(recovered[0], 0.5)
+  }
+
   func testRingBufferWrapsCleanlyPastCapacityAndTruncatesOnFlush() {
     let meter = SpectrumMeter()
     // Feed 1,200 hops (> 1,024 capacity): first 1,100 hops of bass, then 100 hops of treble.

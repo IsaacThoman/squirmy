@@ -589,6 +589,11 @@ final class JamClient: ObservableObject {
     }
   }
 
+  nonisolated static func retryDelay(for error: Error, fallback: TimeInterval, maximum: TimeInterval = 60) -> TimeInterval {
+    guard let retryAfter = (error as? JamFailure)?.retryAfter else { return fallback }
+    return min(max(retryAfter, fallback), maximum)
+  }
+
   /// The SwiftUI scene owns this task. Waking starts with an immediate snapshot,
   /// then waits on the known version. A failed connection never replays edits.
   func follow() async {
@@ -651,7 +656,7 @@ final class JamClient: ObservableObject {
           publish()
         }
         wait = false
-        try? await Task.sleep(for: .seconds(retry), clock: .continuous)
+        try? await Task.sleep(for: .seconds(Self.retryDelay(for: error, fallback: Double(retry))), clock: .continuous)
         retry = min(retry * 2, 10)
       }
     }
@@ -852,7 +857,13 @@ final class JamClient: ObservableObject {
           self.pending.formUnion(next.batch)
           self.failingTracks.formUnion(next.batch)
           self.hydrationFailures += 1
-          let deadline = ContinuousClock.now + self.nextHydrationBackoff()
+          let backoff = self.nextHydrationBackoff()
+          let delay: Duration = if let retryAfter = (error as? JamFailure)?.retryAfter {
+            max(backoff, .seconds(min(retryAfter, 60)))
+          } else {
+            backoff
+          }
+          let deadline = ContinuousClock.now + delay
           self.hydrationBackoffUntil = deadline
           self.scheduleHydrationRetry(until: deadline)
           return
@@ -968,6 +979,7 @@ final class JamClient: ObservableObject {
     syncCurrentSummary()
     return true
   }
+
 
   /// Start the guest read on touch-down, before the cell decides between
   /// a tap and a scroll. Only the next matching open can consume it.

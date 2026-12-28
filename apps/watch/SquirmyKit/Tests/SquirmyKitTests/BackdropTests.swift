@@ -83,9 +83,53 @@ struct ThumbHashTests {
     #expect(checksum == sum)
   }
 
-  @Test func refusesShortHashes() {
+  @Test func acceptsUnpaddedAndURLSafeBase64() throws {
+    let hashes = [
+      "GncGpBp4CId3iHd4eHhwhge3hw==",
+      "XFeCVQ44h4dwiH14mIC3CKhrh4eAiIh4eA==",
+      "7pgCDwpveHhPd4d2iIiHd4eI9/Zkb08G",
+      "ISYKDwB/eHh/iIiHeIh4d4iIBwu+Tw8E",
+    ]
+    for standard in hashes {
+      let expected = try #require(ThumbHash.decode(base64: standard))
+      let expectedAvg = try #require(ThumbHash.averageColor(base64: standard))
+      let unpadded = standard.replacingOccurrences(of: "=", with: "")
+      let urlSafe = standard.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+      let urlSafeUnpadded = unpadded.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+      #expect(ThumbHash.decode(base64: unpadded) == expected)
+      #expect(ThumbHash.decode(base64: urlSafe) == expected)
+      #expect(ThumbHash.decode(base64: urlSafeUnpadded) == expected)
+      #expect(ThumbHash.averageColor(base64: urlSafeUnpadded) == expectedAvg)
+    }
+  }
+
+  @Test func refusesShortInvalidBase64AndOutOfBoundsHeaders() throws {
+    #expect(ThumbHash.decode(base64: "") == nil)
     #expect(ThumbHash.decode(base64: "AAAA") == nil)
     #expect(ThumbHash.decode(base64: "not base64!") == nil)
+    #expect(ThumbHash.decode(base64: "GncGpBp4CId3iHd4eHhwhge3hw=") == nil)
+    #expect(ThumbHash.decode(base64: "GncGpBp4==CId3iHd4eHhwhge3hw") == nil)
+    #expect(ThumbHash.decode(base64: "GncGpBp4CId3iHd4eHhwhge3h") == nil)
+    #expect(ThumbHash.decode(base64: "====") == nil)
+
+    // shortSide == 0 (both portrait and landscape) is invalid.
+    #expect(ThumbHash.decode([0, 0, 0, 0x00, 0x00]) == nil)
+    #expect(ThumbHash.decode([0, 0, 0, 0x00, 0x80]) == nil)
+    // hasAlpha caps longSide at 5, so shortSide 6 or 7 is out of bounds.
+    #expect(ThumbHash.decode([0, 0, 0x80, 0x06, 0x00, 0x0F]) == nil)
+    #expect(ThumbHash.decode([0, 0, 0x80, 0x07, 0x80, 0x0F]) == nil)
+    // hasAlpha requires at least 6 bytes.
+    #expect(ThumbHash.decode([0, 0, 0x80, 0x05, 0x00]) == nil)
+
+    // Extreme valid aspect ratios (7:1 landscape, 1:7 portrait, and 5:5 with alpha) decode within 1...32.
+    let wide = try #require(ThumbHash.decode([0, 0, 0, 0x01, 0x80]))
+    #expect((1...32).contains(wide.width) && (1...32).contains(wide.height))
+    #expect(wide.pixels.count == wide.width * wide.height * 4)
+    let tall = try #require(ThumbHash.decode([0, 0, 0, 0x01, 0x00]))
+    #expect((1...32).contains(tall.width) && (1...32).contains(tall.height))
+    #expect(tall.pixels.count == tall.width * tall.height * 4)
+    let alphaSquare = try #require(ThumbHash.decode([0, 0, 0x80, 0x05, 0x00, 0x0F]))
+    #expect(alphaSquare.width == 32 && alphaSquare.height == 32)
   }
 
   @Test func makesABackdropMesh() throws {

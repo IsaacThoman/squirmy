@@ -25,6 +25,31 @@ public class ScrollEdgesAppDelegate: ExpoAppDelegateSubscriber {
   }
 }
 
+extension UIWindow {
+  private static var excludesScrollEdgesKey: UInt8 = 0
+
+  /// Opts an overlay window (such as the installed Listen Together remote) out of the main app's
+  /// global scroll-edge, tab-bar and page-gutter swizzles so it matches the standalone App Clip.
+  public var squirmy_excludesScrollEdges: Bool {
+    get { (objc_getAssociatedObject(self, &Self.excludesScrollEdgesKey) as? Bool) ?? false }
+    set { objc_setAssociatedObject(self, &Self.excludesScrollEdgesKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+  }
+}
+
+extension UIViewController {
+  var squirmy_inExcludedScrollEdgesWindow: Bool {
+    if let window = viewIfLoaded?.window { return window.squirmy_excludesScrollEdges }
+    var ancestor = parent
+    while let current = ancestor {
+      if let window = current.viewIfLoaded?.window { return window.squirmy_excludesScrollEdges }
+      ancestor = current.parent
+    }
+    if let window = navigationController?.viewIfLoaded?.window { return window.squirmy_excludesScrollEdges }
+    if let window = tabBarController?.viewIfLoaded?.window { return window.squirmy_excludesScrollEdges }
+    return false
+  }
+}
+
 extension UIScrollView {
   private static var swizzled = false
 
@@ -47,7 +72,7 @@ extension UIScrollView {
 
   @objc private func squirmy_didMoveToWindow() {
     squirmy_didMoveToWindow()
-    guard window != nil else {
+    guard let window, !window.squirmy_excludesScrollEdges else {
       squirmy_clearFollowState()
       return
     }
@@ -56,7 +81,7 @@ extension UIScrollView {
 
   /// The four edge effects hidden: the system's dimming blur under the bars, iOS 27's uniform top bar included.
   func squirmy_hideEdgeEffects() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, *), window?.squirmy_excludesScrollEdges != true else { return }
     for effect in [topEdgeEffect, bottomEdgeEffect, leftEdgeEffect, rightEdgeEffect] where !effect.isHidden {
       effect.isHidden = true
     }

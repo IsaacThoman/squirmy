@@ -115,6 +115,7 @@ type LibrarySearch = {
   scope?: 'library' | 'server'
   facets?: SearchFacets
   includeHistory?: boolean
+  includeLikes?: boolean
 }
 
 /**
@@ -123,7 +124,7 @@ type LibrarySearch = {
  * (the Library's search inside a genre chip).
  */
 export function libraryQuery(kind: LibraryKind, userId: string, key: string, limit: number, page: LibrarySearch = {}, unicodeIndexed = true): SQL {
-  const { offset = 0, genre, scope = 'library', facets = {}, includeHistory = true } = page
+  const { offset = 0, genre, scope = 'library', facets = {}, includeHistory = true, includeLikes = includeHistory } = page
   const end = prefixEnd(key)
   // Apply facets inside each bounded lookup so unrelated hits cannot crowd out a page.
   const facet = hasSearchFacets(facets) ? sql`and ${searchFacetConditions(kind, kind === 'artist' ? 'a' : 't', userId, facets)}` : sql``
@@ -143,11 +144,13 @@ export function libraryQuery(kind: LibraryKind, userId: string, key: string, lim
     return sql`
       with candidates as (
         (select a.id from artists a where a.name_key collate "C" >= ${key} and a.name_key collate "C" < ${end} and ${eligible} limit ${prefixCandidates})
-        union
+        ${scope === 'library'
+          ? sql`union
         (select a.id from likes own join artists a on a.id = own.entity_id
           where own.user_id = ${userId} and own.entity_type = 'artist' and a.merged_into_id is null ${facet}
             and (starts_with(a.name_key, ${key}) or ${similar('a.name_key')})
-          limit ${prefixCandidates})
+          limit ${prefixCandidates})`
+          : sql``}
         union
         (select a.id from artists a where ${fuzzy(sql`a.name_key`)} and ${eligible} limit ${fuzzyCandidates})
       ),
@@ -158,7 +161,7 @@ export function libraryQuery(kind: LibraryKind, userId: string, key: string, lim
       where ${inGenre('artist', 'a', genre)}
       order by (a.name_key in (${key}, ${`the ${key}`}))::int * 2 + starts_with(a.name_key, ${key})::int desc,
         ${nameSimilarity(key, sql`a.name_key`)} desc, coalesce(played.plays, 0) desc,
-        exists (select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'artist' and l.entity_id = a.id) desc,
+        ${includeLikes ? sql`exists (select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'artist' and l.entity_id = a.id) desc,` : sql``}
         a.name_key, a.id
       limit ${limit} offset ${offset}`
   }
@@ -209,12 +212,14 @@ export function libraryQuery(kind: LibraryKind, userId: string, key: string, lim
         where ar.name_key collate "C" >= ${key} and ar.name_key collate "C" < ${end} and ${eligible} limit ${fuzzyCandidates})
       union
       (select t.id from ${table} t where ${fuzzy(sql`t.match_key`)} and ${eligible} limit ${fuzzyCandidates})
-      union
+      ${scope === 'library'
+        ? sql`union
       (select t.id from likes own join ${table} t on t.id = own.entity_id
         where own.user_id = ${userId} and own.entity_type = ${likeType} and t.merged_into_id is null ${facet}
           and (starts_with(t.title_key, ${key}) or ${similar('t.match_key')}
             or exists (select 1 from artists ar where ar.id = t.primary_artist_id and starts_with(ar.name_key, ${key})))
-        limit ${prefixCandidates})
+        limit ${prefixCandidates})`
+        : sql``}
     ),
     played as (select ${playedBy} as id, count(*)::int as plays from (${recent}) p group by 1)
     select t.id from candidates c join ${table} t on t.id = c.id left join played on played.id = t.id
@@ -228,7 +233,7 @@ export function libraryQuery(kind: LibraryKind, userId: string, key: string, lim
           else 0 end) from k),
         (select starts_with(ar.name_key, ${key})::int from artists ar where ar.id = t.primary_artist_id)) desc,
       ${nameSimilarity(key, sql`t.match_key`)} desc, coalesce(played.plays, 0) desc,
-      exists (select 1 from likes l where l.user_id = ${userId} and l.entity_type = ${likeType} and l.entity_id = t.id) desc,
+      ${includeLikes ? sql`exists (select 1 from likes l where l.user_id = ${userId} and l.entity_type = ${likeType} and l.entity_id = t.id) desc,` : sql``}
       t.title_key, t.id
     limit ${limit} offset ${offset}`
 }
