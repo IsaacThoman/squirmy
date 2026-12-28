@@ -192,7 +192,7 @@ async function mostPlayedTracks(
   window: MostPlayedWindow,
   playable: (track: TrackSummary) => boolean,
 ): Promise<{ tracks: TrackSummary[]; generatedAt: Date }> {
-  const rows = await db.execute<{ id: string; albumId: string | null; lastPlayed: Date | string }>(mostPlayedQuery(userId, window))
+  const rows = await db.execute<{ id: string; albumId: string | null; lastPlayed: Date | string }>(mostPlayedQuery(userId, window, allowed))
   const latest = rows.reduce((max, row) => {
     const time = new Date(row.lastPlayed).getTime()
     return time > max ? time : max
