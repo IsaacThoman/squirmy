@@ -365,11 +365,11 @@ export async function libraryItemOrders(userId: string) {
         select 'album'::text as kind, a.id, m.at as recent_at,
           ${sortKeys.title('a')} as k_title, ${sortKeys.credit('a')} as k_artist,
           ${sortKeys.title('a')} as k_artist_sub, coalesce(a.year, 0) as k_year
-        from member_albums m join albums a on a.id = m.id
+        from member_albums m join albums a on a.id = m.id and a.merged_into_id is null
         union all
         select 'artist'::text, ar.id, m.at,
           ${sortKeys.name('ar')}, ${sortKeys.name('ar')}, ''::text, 0
-        from member_artists m join artists ar on ar.id = m.id
+        from member_artists m join artists ar on ar.id = m.id and ar.merged_into_id is null
         union all
         select v.kind, v.id, v.at, v.title, v.creator, v.title, 0
         from (values ${collectionRows}) v(kind, id, title, creator, at)
@@ -420,14 +420,43 @@ export async function libraryItemOrders(userId: string) {
 
 /** One page of the Library's All; the first starts with the pinned items. */
 export async function listLibraryItems(userId: string, query: ItemsQuery): Promise<LibraryItemPage> {
-  const needsShape = query.sort !== 'played' && query.sort !== 'recent' && query.kind !== 'playlist' && query.kind !== 'mix'
-  const [pinned, list, shape] = await Promise.all([
-    pins(userId, query.genre),
-    query.genre ? [] : collections(userId, query.sort === 'artist', query.kind),
-    needsShape ? libraryShape(userId, 'albums') : 'large' as LibraryShape,
-  ])
-  if (query.kind === 'mix' && list.length === 0) return { items: [], nextCursor: null }
-  const rows = await db.execute<{ kind: Kind; id: string; cursorKeys: string[] }>(itemsQuery(userId, query, pinned.length, list, shape))
+  let pinned: Pin[]
+  let rows: { kind: Kind; id: string; cursorKeys: string[] }[]
+  const playedCursor = query.sort === 'played' && query.cursor ? decode(ordering('played', []), query.cursor) : undefined
+  const canShortCircuitPlayed = query.sort === 'played' && playedCursor?.[0] !== '-infinity'
+  if (canShortCircuitPlayed) {
+    // Fast path for Recently played: when the indexed `collection_plays` branch alone fills the page,
+    // skip `collections()`, unplayed album scans, and `artistsByRecency`.
+    const playedLimit = query.limit + 1
+    const [fetchedPins, playedRows] = await Promise.all([
+      pins(userId, query.genre),
+      db.execute<{ kind: Kind; id: string; cursorKeys: string[] }>(sql`
+        select u.kind, u.id, ${cursorKeys(mergedOrdering('played'))}
+        from (${playedBranch(userId, query, playedLimit + 50)}) u
+        where not exists (
+          select 1 from library_pins pin where pin.user_id = ${userId} and pin.entity_type = u.kind and pin.entity_id = u.id
+        )
+        order by ${orderBy(mergedOrdering('played'))} limit ${playedLimit}`),
+    ])
+    pinned = fetchedPins
+    if (playedRows.length >= playedLimit) {
+      rows = playedRows
+    } else {
+      const list = query.genre ? [] : await collections(userId, false, query.kind)
+      if (query.kind === 'mix' && list.length === 0) return { items: [], nextCursor: null }
+      rows = await db.execute<{ kind: Kind; id: string; cursorKeys: string[] }>(itemsQuery(userId, query, pinned.length, list, 'large'))
+    }
+  } else {
+    const needsShape = query.sort !== 'played' && query.sort !== 'recent' && query.kind !== 'playlist' && query.kind !== 'mix'
+    const [fetchedPins, list, shape] = await Promise.all([
+      pins(userId, query.genre),
+      query.genre ? [] : collections(userId, query.sort === 'artist', query.kind),
+      needsShape ? libraryShape(userId, 'albums') : 'large' as LibraryShape,
+    ])
+    pinned = fetchedPins
+    if (query.kind === 'mix' && list.length === 0) return { items: [], nextCursor: null }
+    rows = await db.execute<{ kind: Kind; id: string; cursorKeys: string[] }>(itemsQuery(userId, query, pinned.length, list, shape))
+  }
   const pinnedKeys = new Set(pinned.map((pin) => `${pin.kind}:${pin.id}`))
   const shown = [...(query.cursor ? [] : pinned.filter(pin => pin.shows && inCategory(query.kind, pin.kind))), ...rows.slice(0, query.limit)]
   const ids = (kind: Kind) => shown.filter((row) => row.kind === kind).map((row) => row.id)

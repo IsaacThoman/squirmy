@@ -6,6 +6,7 @@ import {
 import { relatedAlbums } from '@squirmy/client-core'
 import { sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
+import { getConfig } from '../../config.js'
 import { db } from '../../database/client.js'
 import { badRequest, notFound } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
@@ -373,7 +374,8 @@ async function albumPage(userId: string, id: string, { online, settled }: { onli
   ])
   // Clean versions stand in for explicit songs for a user who has explicit content off.
   const trackRows = await cleanTrackList(userId, rawTrackRows, albumId)
-  if (online) await queueAlbumResolve(trackRows.flatMap((track) => track?.availability === 'on_demand' ? [track.id] : []), albumId)
+  // Resolve on-demand availability in the background so opening an album doesn't block on offer/miss queries.
+  if (online) void queueAlbumResolve(trackRows.flatMap((track) => track?.availability === 'on_demand' ? [track.id] : []), albumId).catch(() => {})
   const discs: AlbumDisc[] = []
   for (const [index, track] of tracks.entries()) {
     const summary = trackRows[index]
@@ -588,6 +590,25 @@ export async function discography(artistId: string, knownMbid?: string | null): 
  * server, then popularity. MusicBrainz's placeholders (Various Artists) have none, no
  * radio, no similar artists and no profile beyond the name: they stand for no one in particular.
  */
+const SIMILAR_INTERACTIVE_MS = 800
+
+function boundedSimilarArtists(artistId: string, userId: string): Promise<ArtistDetail['similar']> {
+  const work = similarArtists(artistId, { limit: SIMILAR })
+    .then((found) => artistSummaries(found.map((row) => row.artistId), userId))
+    .catch((): ArtistDetail['similar'] => [])
+  // Keep tests deterministic; in production bound external Deezer/ListenBrainz calls so
+  // opening an artist page never stalls 15–60s while letting `work` finish warming caches.
+  if (getConfig().NODE_ENV === 'test') return work
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve([]), SIMILAR_INTERACTIVE_MS)
+    timer.unref()
+    void work.then((result) => {
+      clearTimeout(timer)
+      resolve(result)
+    })
+  })
+}
+
 export async function artistDetail(userId: string, id: string, options: DetailOptions = {}): Promise<ArtistDetail> {
   const settled = await ensureArtistDetail(await resolveOrThrow('artists', id, 'artist'), options)
   const artistId = await resolveOrThrow('artists', id, 'artist')
@@ -601,7 +622,7 @@ export async function artistDetail(userId: string, id: string, options: DetailOp
       from artists a where a.id = ${artistId}`),
     discography(artistId, artist?.mbid ?? null),
     placeholder ? [] : topTrackIds(artistId),
-    placeholder ? [] : similarArtists(artistId, { limit: SIMILAR }).then((found) => artistSummaries(found.map((row) => row.artistId), userId)),
+    placeholder ? [] : boundedSimilarArtists(artistId, userId),
     placeholder ? [] : composedOrProducedIds(artistId),
   ])
   if (!summary || !profile) throw notFound('No such artist', 'artist_not_found')
