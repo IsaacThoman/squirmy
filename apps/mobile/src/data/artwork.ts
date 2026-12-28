@@ -3,7 +3,7 @@ import type { Artwork } from '@squirmy/contracts';
 import type { ImageSource } from 'expo-image';
 import { createContext, createElement, use, useCallback, useEffect, useMemo, useState, useSyncExternalStore, type PropsWithChildren } from 'react';
 import { PixelRatio } from 'react-native';
-import { useServerUrl, useSignedInApi } from '../account/AccountProvider';
+import { useServerUrl } from '../account/AccountProvider';
 import { ArtworkPreviewContext, ArtworkPreviews } from './artworkPreview';
 import { useDownloadManager } from '../downloads/DownloadsProvider';
 import { useStreamingCache } from '../streamingCache/context';
@@ -23,8 +23,7 @@ export function KeptArtworkProvider({ children }: PropsWithChildren) {
   const { offline } = useRealtime();
   const [store] = useState(() => new KeptArtwork());
   const server = useServerUrl();
-  const external = useSignedInApi()?.external;
-  const previews = useMemo(() => external ? new ArtworkPreviews(server, store) : null, [external, server, store]);
+  const previews = useMemo(() => server ? new ArtworkPreviews(server, store) : null, [server, store]);
   const value = useMemo(() => previews ? { previews, offline } : null, [previews, offline]);
   useEffect(() => {
     store.setKeepers([downloads, cache].filter((keeper): keeper is NonNullable<typeof keeper> & ArtworkKeeper => Boolean(keeper)));

@@ -209,7 +209,6 @@ struct JamBackdrop: View {
     let hash: String?
     let dark: Bool
     let color: String?
-    let showImage: Bool
   }
 
   /// Match the image view in ArtworkBackdrop. Cross-dissolve a single image
@@ -228,7 +227,7 @@ struct JamBackdrop: View {
     func updateUIView(_ view: UIImageView, context: Context) {
       guard view.image?.cgImage !== image else { return }
       let next = image.map { UIImage(cgImage: $0) }
-      if animated, next != nil, view.window != nil {
+      if animated, view.window != nil {
         UIView.transition(with: view, duration: 0.6,
                           options: [.transitionCrossDissolve, .curveEaseInOut, .beginFromCurrentState]) {
           view.image = next
@@ -244,11 +243,11 @@ struct JamBackdrop: View {
     let appearance: BackdropAppearance = scheme == .dark ? .dark : .light
     let color = artwork?.color.flatMap(RGB.init(hex:)) ?? RGB(0x3f, 0x48, 0x54)
     let flat = Color(backdropPixel(color, appearance, vibrant: false))
-    let key = Key(hash: reduceTransparency ? nil : artwork?.thumbhash, dark: scheme == .dark, color: artwork?.color,
-                  showImage: artwork != nil && !reduceTransparency)
+    let hash = reduceTransparency ? nil : artwork?.thumbhash
+    let key = Key(hash: hash, dark: scheme == .dark, color: artwork?.color)
     flat
       .overlay {
-        Surface(image: key.showImage ? picture?.image : nil, animated: !reduceMotion)
+        Surface(image: hash != nil ? picture?.image : nil, animated: !reduceMotion && !reduceTransparency)
       }
       .clipped()
       .overlay {
@@ -261,10 +260,8 @@ struct JamBackdrop: View {
       .accessibilityHidden(true)
       .task(id: key) {
         guard let hash = key.hash else {
-          // Some tracks get their preview after their first update.
-          // Hold the last cover until then, unless the backdrop is gone.
-          if !key.showImage { picture = nil }
-          onEdge?(picture.map { Color($0.top) } ?? flat)
+          picture = nil
+          onEdge?(flat)
           return
         }
         let id = (key.dark ? "d" + hash : "l" + hash) as NSString
@@ -550,13 +547,15 @@ private struct JamArtworkViewer: View {
 
   private func viewer(_ frame: CGRect, in size: CGSize, insets: EdgeInsets) -> some View {
     let pose = motion.pose
-    let start = reduceMotion || resized ? nil : origin
+    let start = reduceMotion || resized ? nil : origin.flatMap { $0.size.width > 0 && $0.size.height > 0 ? $0 : nil }
     let art = pose.picture(in: frame, from: start, radius: radius)
-    let scale = art.size / frame.width
+    let scale = frame.size.width > 0 && art.size > 0 ? art.size / frame.width : 1
     let chrome = pose.chrome * motion.aside
+    let chromeHidden = chrome <= 0
     return ZStack(alignment: .top) {
       JamBackdrop(artwork: covers.first)
         .opacity(pose.backdrop)
+        .accessibilityHidden(true)
       JamViewedArtwork(covers: covers, side: frame.width)
         .frame(width: frame.width, height: frame.height)
         .clipShape(RoundedRectangle(cornerRadius: art.radius / scale))
@@ -573,6 +572,8 @@ private struct JamArtworkViewer: View {
         .accessibilityAction(named: "Close", close)
       caption.padding(.horizontal, 22).offset(y: frame.maxY + 18)
         .opacity(chrome)
+        .accessibilityElement(children: .combine)
+        .accessibilityHidden(chromeHidden)
       JamArtworkInput(frame: frame, motion: motion, close: close)
         .frame(width: size.width, height: size.height)
         .accessibilityHidden(true)
@@ -586,7 +587,8 @@ private struct JamArtworkViewer: View {
       .frame(width: 44, height: 44)
       .position(x: size.width - max(22, insets.trailing + 12) - 22, y: insets.top + 28)
       .opacity(chrome)
-      .allowsHitTesting(chrome > 0)
+      .allowsHitTesting(!chromeHidden)
+      .accessibilityHidden(chromeHidden)
     }
     .frame(width: size.width, height: size.height)
     .foregroundStyle(ink.text)

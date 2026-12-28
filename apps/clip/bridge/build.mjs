@@ -37,14 +37,15 @@ export async function buildBridgeSite({
   await mkdir(path.join(outDir, '.well-known'), { recursive: true });
 
   const template = await readFile(path.join(SOURCE_DIR, 'index.html'), 'utf8');
-  const html = trimmedStoreId
+  const inviteHtml = trimmedStoreId
     ? template.replace(
         '</head>',
         `  <meta name="apple-itunes-app" content="app-id=${trimmedStoreId}, app-clip-bundle-id=${bundleId}.Clip, app-clip-display=card">\n</head>`,
       )
     : template;
 
-  await writeFile(path.join(outDir, 'index.html'), html, 'utf8');
+  await writeFile(path.join(outDir, 'index.html'), template, 'utf8');
+  await writeFile(path.join(outDir, 'invite.html'), inviteHtml, 'utf8');
   await writeFile(
     path.join(outDir, '.well-known', 'apple-app-site-association'),
     `${JSON.stringify(aasa, null, 2)}\n`,

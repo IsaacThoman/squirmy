@@ -47,7 +47,7 @@ struct JamPlayerLayout {
   func artworkSize(in area: CGSize) -> CGFloat {
     let limit = min(area.width - 48, tablet ? 900 : 440)
     let height = area.height - metadata - artworkGap
-    return max(1, min(limit, tablet ? height : max(96, height)))
+    return max(1, min(limit, height))
   }
 
   /// The resting cover recedes without moving the metadata or controls.
@@ -271,14 +271,18 @@ struct JamArtworkPose: Equatable {
   var pull: CGFloat = 0
 
   func picture(in frame: CGRect, from origin: CGRect?, radius: CGFloat) -> JamArtworkPlace {
-    let start = origin ?? frame
+    guard frame.size.width > 0, frame.size.height > 0 else {
+      return JamArtworkPlace(x: frame.minX, y: frame.minY, size: 0, radius: 0)
+    }
+    let validOrigin = origin.flatMap { $0.size.width > 0 && $0.size.height > 0 ? $0 : nil }
+    let start = validOrigin ?? frame
     let remaining = 1 - progress
     let startScale = min(start.width, start.height) / frame.width
     let scale = 1 + (startScale - 1) * remaining
     let size = frame.width * scale * transform.scale
     let centerX = frame.midX + (start.midX - frame.midX) * remaining + transform.x
     let centerY = frame.midY + (start.midY - frame.midY) * remaining + transform.y + pull
-    let startRadius = origin == nil ? 12 : radius / startScale
+    let startRadius = validOrigin == nil ? 12 : radius / startScale
     return JamArtworkPlace(x: centerX - size / 2, y: centerY - size / 2, size: size,
                            radius: (12 + (startRadius - 12) * remaining) * scale)
   }
@@ -336,6 +340,7 @@ struct JamPanLimits: Equatable {
   var failUp: CGFloat?
   var failDown: CGFloat?
   var failLeft: CGFloat?
+  var failRight: CGFloat?
 
   static let dismiss = JamPanLimits(down: 8, failX: 14, failUp: 10)
   static let pullUp = JamPanLimits(up: 8, failX: 16, failDown: 10)
@@ -344,10 +349,17 @@ struct JamPanLimits: Equatable {
   static let slider = JamPanLimits(left: 8, right: 8, failUp: 12, failDown: 12)
   static let closePane = JamPanLimits(right: 14, failUp: 12, failDown: 12, failLeft: 14)
 
+  func mirrored(_ rtl: Bool) -> Self {
+    guard rtl else { return self }
+    return Self(left: right, right: left, up: up, down: down,
+                failX: failX, failUp: failUp, failDown: failDown,
+                failLeft: failRight, failRight: failLeft)
+  }
+
   /// True to take the touch, false to leave it alone, nil to keep watching.
   func takes(_ travel: CGSize) -> Bool? {
     func past(_ distance: CGFloat, _ edge: CGFloat?) -> Bool { edge.map { distance > $0 } ?? false }
-    if past(abs(travel.width), failX) || past(-travel.width, failLeft)
+    if past(abs(travel.width), failX) || past(-travel.width, failLeft) || past(travel.width, failRight)
       || past(-travel.height, failUp) || past(travel.height, failDown) { return false }
     return past(-travel.width, left) || past(travel.width, right) || past(-travel.height, up) || past(travel.height, down) ? true : nil
   }
@@ -362,8 +374,18 @@ struct JamSkipDrag {
   var start: CGFloat = 0
 
   func release(_ travel: CGFloat, velocity: CGFloat) -> Action? {
-    guard target.current != nil, JamPlayerLayout.skips(distance: travel, velocity: velocity) else { return nil }
-    if travel > 0 { return target.previous == nil ? nil : .previous }
+    guard target.current != nil else { return nil }
+    let distance = start + travel
+    let direction: CGFloat
+    if JamPlayerLayout.skips(distance: distance, velocity: velocity) {
+      direction = distance
+    } else if start != 0, travel * start < 0, JamPlayerLayout.skips(distance: travel, velocity: velocity),
+              case let predicted = distance + velocity * 0.15, predicted * travel > 0, abs(predicted) > 60 {
+      direction = travel
+    } else {
+      return nil
+    }
+    if direction > 0 { return target.previous == nil ? nil : .previous }
     // A new repeat-all cycle has no cover to show, but Next still plays it.
     return target.canAdvance ? .next : nil
   }

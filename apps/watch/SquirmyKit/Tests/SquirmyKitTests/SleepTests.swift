@@ -211,4 +211,55 @@ struct SleepTimerArithmeticTests {
     #expect(sleepTimerChoiceId(.queue) == "queue")
     #expect(sleepTimerChoiceId(nil) == nil)
   }
+
+  @Test("guards non-positive or non-finite rate, non-finite timestamps, and huge durations without trapping")
+  func guardsInvalidRatesAndTimestamps() {
+    for badRate in [0.0, -1.0, .nan, .infinity, -.infinity, Double.leastNonzeroMagnitude] {
+      var trackSession = run(playing(), .setSleepTimer(.track), 0)
+      trackSession.rate = badRate
+      #expect(sleepRemainingMs(trackSession, now: 0) == nil)
+      #expect(sleepFade(trackSession, now: 0) == 1)
+      #expect(sleepTimerLabel(trackSession, now: 0) == "End of song")
+
+      var queueSession = run(playing(2), .setSleepTimer(.queue), 0)
+      queueSession.rate = badRate
+      #expect(sleepRemainingMs(queueSession, now: 0) == nil)
+      #expect(sleepFade(queueSession, now: 0) == 1)
+      #expect(sleepTimerLabel(queueSession, now: 0) == "End of queue")
+    }
+
+    // Non-finite positionMs or now does not divide into NaN/Inf or trap.
+    let endOfSong = run(playing(), .setSleepTimer(.track), 0)
+    #expect(sleepRemainingMs(endOfSong, now: 0, positionMs: .nan) == nil)
+    #expect(sleepRemainingMs(endOfSong, now: 0, positionMs: .infinity) == nil)
+    #expect(sleepRemainingMs(endOfSong, now: 0, positionMs: -.infinity) == nil)
+    #expect(sleepTimerLabel(endOfSong, now: 0, positionMs: .nan) == "End of song")
+
+    // Non-finite time timer timestamps return nil cleanly rather than trapping or saying "End of queue".
+    var infTimer = playing()
+    infTimer.sleepTimer = .time(endsAt: .infinity, durationMs: minute)
+    #expect(sleepRemainingMs(infTimer, now: 0) == nil)
+    #expect(sleepFade(infTimer, now: 0) == 1)
+    #expect(sleepTimerLabel(infTimer, now: 0) == nil)
+
+    var nanTimer = playing()
+    nanTimer.sleepTimer = .time(endsAt: .nan, durationMs: minute)
+    #expect(sleepRemainingMs(nanTimer, now: 0) == nil)
+    #expect(sleepTimerLabel(nanTimer, now: 0) == nil)
+
+    let normalTimer = run(playing(), .setSleepTimer(.time(durationMs: minute)), 0)
+    #expect(sleepRemainingMs(normalTimer, now: .nan) == nil)
+    #expect(sleepRemainingMs(normalTimer, now: -.infinity) == nil)
+    #expect(sleepTimerLabel(normalTimer, now: .nan) == nil)
+
+    // Huge finite timestamps clamp safely instead of trapping on Int conversion.
+    var hugeTimer = playing()
+    hugeTimer.sleepTimer = .time(endsAt: Double.greatestFiniteMagnitude, durationMs: minute)
+    #expect(sleepRemainingMs(hugeTimer, now: 0) == Double.greatestFiniteMagnitude)
+    #expect(sleepFade(hugeTimer, now: 0) == 1)
+    #expect(sleepTimerLabel(hugeTimer, now: 0) != nil)
+
+    hugeTimer.sleepTimer = .time(endsAt: Double(Int.max) * 1000, durationMs: minute)
+    #expect(sleepTimerLabel(hugeTimer, now: 0) != nil)
+  }
 }

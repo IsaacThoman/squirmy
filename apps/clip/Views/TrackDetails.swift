@@ -72,6 +72,7 @@ struct JamTrackSheetView: View {
         ForEach(Array((groups[role] ?? []).enumerated()), id: \.offset) { _, credit in
           let name = [credit.artist.name, credit.instrument].compactMap { $0 }
             .filter { !$0.isEmpty }.joined(separator: " · ")
+          let roleTitle = TrackDetailText.titleCase(role)
           Button {
             UISelectionFeedbackGenerator().selectionChanged()
             browse(.artist(credit.artist.id))
@@ -82,14 +83,14 @@ struct JamTrackSheetView: View {
                 .foregroundStyle(.secondary).frame(width: 26)
               VStack(alignment: .leading, spacing: 2) {
                 Text(name).lineLimit(type.isAccessibilitySize ? nil : 1)
-                Text(role.capitalized).font(.subheadline).foregroundStyle(.secondary)
+                Text(roleTitle).font(.subheadline).foregroundStyle(.secondary)
               }
               Spacer(minLength: 8)
             }
             .frame(minHeight: 30).contentShape(Rectangle())
           }
           .buttonStyle(.plain)
-          .accessibilityLabel("\(name), \(role.capitalized)")
+          .accessibilityLabel("\(name), \(roleTitle)")
         }
       }
     }
@@ -102,10 +103,13 @@ private struct JamAudioFacts: View {
   @State private var sections: [JamAudioSection]?
   @State private var attempt = 0
   @State private var failed = false
+  @State private var activeRequest: UUID?
 
   // Refresh in place when a song becomes ready or moves to another speaker.
   // Changing the queue entry above resets the sheet's facts immediately.
   private struct Request: Equatable {
+    let songID: String
+    let albumID: String?
     let entry: QueueEntry?
     let output: String?
     let format: JamStreamFormat?
@@ -113,14 +117,32 @@ private struct JamAudioFacts: View {
   }
 
   private var request: Request {
-    Request(entry: client.live?.state.current, output: client.live?.outputId,
-            format: client.live?.streamFormat, attempt: attempt)
+    Request(songID: song.id, albumID: song.album?.id, entry: client.live?.state.current,
+            output: client.live?.outputId, format: client.live?.streamFormat, attempt: attempt)
   }
 
   private var note: String? {
     if client.live?.streamFormat != nil { return nil }
-    guard let live = client.live, let device = live.deviceName, live.state.playing, live.state.current?.state != .failed else {
+    guard let live = client.live else {
+      return "No active playback device. Playback details appear once the song plays."
+    }
+    if live.state.current?.state == .failed {
+      return "Playback details aren’t available because this song couldn’t be played."
+    }
+    if live.state.current?.blocked == true || !song.playableInJam {
+      return "Playback details aren’t available for this song."
+    }
+    guard let device = live.deviceName else {
+      return "No active playback device. Playback details appear once the song plays."
+    }
+    if live.state.current?.state == .preparing {
+      return "Preparing the song… Playback details appear once it plays."
+    }
+    if !live.state.playing {
       return "Playback details appear once the song plays."
+    }
+    if live.state.stalled {
+      return "Loading the song… Playback details appear once it plays."
     }
     return "\(device) hasn’t said how it plays this song. It may need an update."
   }
@@ -129,7 +151,7 @@ private struct JamAudioFacts: View {
     Group {
       if let sections {
         ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
-          Section(section.title.capitalized) {
+          Section(TrackDetailText.titleCase(section.title)) {
             ForEach(Array(section.rows.enumerated()), id: \.offset) { _, row in
               JamFact(label: row.label, value: row.value)
             }
@@ -152,17 +174,20 @@ private struct JamAudioFacts: View {
       }
     }
     .task(id: request) {
+      let token = UUID()
+      activeRequest = token
       failed = false
       guard request.entry?.isPlayable == true, song.playableInJam else {
         sections = []
         return
       }
       do {
-        let details = try await client.api.trackDetails(song.id, albumId: song.album?.id)
-        guard !Task.isCancelled else { return }
-        if details.id == song.id { sections = details.audioSections ?? [] } else { failed = true }
+        let details = try await client.api.trackDetails(request.songID, albumId: request.albumID)
+        guard !Task.isCancelled, activeRequest == token else { return }
+        // Merged recordings redirect to their canonical ID; accept valid server answers for this request.
+        sections = details.audioSections ?? []
       } catch {
-        if !Task.isCancelled { failed = true }
+        if !Task.isCancelled, activeRequest == token { failed = true }
       }
     }
   }
@@ -182,8 +207,59 @@ private struct JamFact: View {
   let value: String
 
   var body: some View {
-    LabeledContent(label.capitalized) { Text(value).foregroundStyle(.secondary).multilineTextAlignment(.trailing) }
+    let title = TrackDetailText.titleCase(label)
+    LabeledContent(title) { Text(value).foregroundStyle(.secondary).multilineTextAlignment(.trailing) }
       .accessibilityElement(children: .ignore)
-      .accessibilityLabel("\(label), \(value)")
+      .accessibilityLabel("\(title), \(value)")
+  }
+}
+
+private enum TrackDetailText {
+  private static let acronyms: Set<String> = [
+    "BPM", "LUFS", "FLAC", "ALAC", "AAC", "MP3", "DSD", "PCM", "ISRC",
+    "WAV", "AIFF", "OGG", "OPUS", "DSP", "DJ", "MC", "EQ", "CD", "LP",
+    "EP", "ID", "M4A", "MP4", "DTS", "MQA", "RMS", "SNR", "LFE",
+  ]
+
+  static func titleCase(_ text: String) -> String {
+    var result = ""
+    result.reserveCapacity(text.count)
+    var index = text.startIndex
+    while index < text.endIndex {
+      let character = text[index]
+      if character.isLetter || character.isNumber {
+        let start = index
+        while index < text.endIndex {
+          let current = text[index]
+          if current.isLetter || current.isNumber {
+            index = text.index(after: index)
+          } else if current == "'" || current == "’" {
+            let next = text.index(after: index)
+            if next < text.endIndex, text[next].isLetter {
+              index = next
+            } else {
+              break
+            }
+          } else {
+            break
+          }
+        }
+        result += formatWord(text[start..<index])
+      } else {
+        result.append(character)
+        index = text.index(after: index)
+      }
+    }
+    return result
+  }
+
+  private static func formatWord(_ word: Substring) -> String {
+    let upper = word.uppercased()
+    if acronyms.contains(upper) { return upper }
+    let letters = word.filter(\.isLetter)
+    if letters.count >= 2, letters.allSatisfy(\.isUppercase) { return String(word) }
+    if word.dropFirst().contains(where: \.isUppercase) { return String(word) }
+    guard let first = word.first else { return "" }
+    return first.uppercased() + word.dropFirst().lowercased()
   }
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { getConfig, resetConfig } from './config.js'
+import { getConfig, isPublicHostname, resetConfig } from './config.js'
 
 describe('config', () => {
   const saved = {
@@ -73,6 +73,10 @@ describe('config', () => {
     resetConfig()
     expect(getConfig().SQUIRMY_IOS_APP_CLIP_BRIDGE_URL).toBe('https://jam.squirmy.fm')
 
+    process.env.SQUIRMY_IOS_APP_CLIP_BRIDGE_URL = 'https://music.xn--p1ai'
+    resetConfig()
+    expect(getConfig().SQUIRMY_IOS_APP_CLIP_BRIDGE_URL).toBe('https://music.xn--p1ai')
+
     for (const invalid of [
       'http://jam.squirmy.fm',
       'https://jam.squirmy.fm:8443',
@@ -81,12 +85,49 @@ describe('config', () => {
       'https://user@jam.squirmy.fm',
       'https://localhost',
       'https://127.0.0.1',
+      'https://127.0.0.0x1',
+      'https://192.168.1.0x1',
+      'https://169.254.169.0xfe',
+      'https://0x7f.0.0.1',
       'https://music.local',
       'jam.squirmy.fm',
     ]) {
       process.env.SQUIRMY_IOS_APP_CLIP_BRIDGE_URL = invalid
       resetConfig()
       expect(() => getConfig(), invalid).toThrow('SQUIRMY_IOS_APP_CLIP_BRIDGE_URL')
+    }
+  })
+
+  it('rejects hex and octal IPv4 literals in isPublicHostname while allowing valid DNS and punycode TLDs', () => {
+    for (const valid of ['music.example.com', 'A.CO', 'example.xn--p1ai', 'MUSIC.XN--P1AI', 'music.xn--fiqs8s']) {
+      expect(isPublicHostname(valid), valid).toBe(true)
+    }
+
+    for (const invalid of [
+      '',
+      'localhost',
+      '127.0.0.1',
+      '127.0.0.0x1',
+      '192.168.1.0x1',
+      '169.254.169.0xfe',
+      '0x7f.0.0.1',
+      '0x7f.0.0.0x1',
+      '0177.0.0.1',
+      '0177.0.0.0x1',
+      '127.0.0.01',
+      '127.0x1',
+      '0x7f000001',
+      'example.a',
+      'example.1a',
+      'example.a1',
+      'example.xn--',
+      'example.xn--a-b',
+      'example.com.',
+      'music.local',
+      'music.internal',
+      'music.home.arpa',
+    ]) {
+      expect(isPublicHostname(invalid), invalid).toBe(false)
     }
   })
 })

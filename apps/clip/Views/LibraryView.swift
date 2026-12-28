@@ -89,6 +89,8 @@ struct JamPageFooter: View {
   let failed: Bool
   var cursor: String?
   let action: () -> Void
+  @Environment(\.jamArtworkPage) private var artwork
+  private var ink = CatalogInk()
   var more: Bool { cursor != nil }
   var complete: Bool { !loading && !failed && !more }
   var loadMore: (() -> Void)? { !loading && !failed && more ? action : nil }
@@ -99,13 +101,33 @@ struct JamPageFooter: View {
         if loading {
           ProgressView().accessibilityLabel("Loading Library")
         } else {
-          if failed { Text("Couldn’t load music.").font(.footnote).foregroundStyle(Color.jamMuted) }
+          if failed { Text("Couldn’t load music.").font(.footnote).foregroundStyle(ink.muted) }
           BrowseButton(label: failed ? "Try again" : "Load more", title: failed ? "Try Again" : "Load More",
-                       textColor: .jamText, accentColor: .jamAccent, action: action)
+                       textColor: ink.text, accentColor: artwork ? ink.text : .jamAccent) {
+            UISelectionFeedbackGenerator().selectionChanged()
+            action()
+          }
         }
       }
       .frame(maxWidth: .infinity, minHeight: 56)
       .catalogRow()
+    }
+  }
+}
+
+struct JamLoadFailure: View {
+  let action: () -> Void
+
+  var body: some View {
+    RemoteEmpty(title: "Couldn’t Load Music", symbol: "wifi.exclamationmark",
+                message: "Check your connection to the server.") {
+      Button {
+        UISelectionFeedbackGenerator().selectionChanged()
+        action()
+      } label: {
+        Text("Try Again")
+      }
+      .buttonStyle(.glassProminent).controlSize(.large).tint(.jamAccent)
     }
   }
 }
@@ -150,6 +172,8 @@ struct JamLibrary: View {
   @State private var input = ""
   @State private var blurRequest = 0
   @State private var resetRequest = 0
+  @State private var keyboardFrame: CGRect = .zero
+  @State private var listFrame: CGRect = .zero
   private var source = JamListSource()
 
   private struct Feed: Equatable {
@@ -198,7 +222,9 @@ struct JamLibrary: View {
   private var query: JamLibraryQuery { JamLibraryQuery(input) }
   private var sort: JamLibrarySort {
     if category == .tracks { return songOrder }
-    if category == .playlists || category == .mixes { return order == .played ? .played : .recent }
+    // Playlists have no sort UI and follow edit order via /library/playlists.
+    if category == .playlists { return .recent }
+    if category == .mixes { return order == .played ? .played : .recent }
     return sorts.contains(order) ? order : .recent
   }
   private var feed: Feed { Feed(category: category, sort: sort, filtered: client.api.supportsLibraryFilters) }
@@ -332,6 +358,17 @@ struct JamLibrary: View {
             let page = try await api.collectionAlbums(sort: feed.sort, cursor: cursor)
             return Page(items: page.items.map { .album($0, playedAt: nil, pinned: false) }, nextCursor: page.nextCursor)
           }
+          if feed.category == .playlists, feed.sort == .recent, api.supportsLibraryFilters, cursor == nil {
+            do {
+              return try await api.library(.playlists, sort: .recent, cursor: nil)
+            } catch {
+              // Pin metadata is optional; fall back to edit-ordered playlists if /library/items fails.
+              guard !Task.isCancelled, (error as? JamFailure)?.terminal != true else { throw error }
+              let page = try await api.playlists(cursor: nil)
+              return Page(items: LibraryItem.playlistRows(page.items.map(\.summary), first: true, pins: []),
+                          nextCursor: page.nextCursor)
+            }
+          }
           return try await api.library(feed.category, sort: feed.sort, cursor: cursor)
         }
         guard !Task.isCancelled, self.request == request else { return }
@@ -394,6 +431,7 @@ struct JamLibrary: View {
       let canPin = !collection && !ranked && (displayed.category == .items || displayed.filtered)
       list.addCollections(shown.items, source: source, section: "library",
                           layout: option == .list ? .rows(50) : .grid(grid), canPin: canPin,
+                          onSelect: dismiss,
                           subtitle: { ranked ? $0.jamByline : $0.jamSubtitle(sort: displayed.sort) })
     }
     if !shown.songs.isEmpty {
@@ -409,6 +447,8 @@ struct JamLibrary: View {
         slots["footer"] = displayed.category == .tracks || option == .list
           ? AnyView(JamSkeletonRows(count: 14).accessibilityLabel(label))
           : AnyView(JamSkeletonGrid(layout: grid).accessibilityLabel(label))
+      } else if shown.empty && footer.failed {
+        slots["footer"] = AnyView(JamLoadFailure(action: footer.action))
       } else if shown.empty && footer.complete {
         slots["footer"] = AnyView(empty)
       } else if shown.capped && footer.complete {
@@ -423,8 +463,36 @@ struct JamLibrary: View {
     return JamNativeList(content: list, slots: slots, tabRow: row, tabRoot: !collection, homeRequest: retap,
                          resetRequest: resetRequest, endRows: shown.songs.isEmpty ? 1 : 25,
                          onEnd: pageOnScroll ? footer.loadMore : nil)
+      .transformEnvironment(\.jamContentBottom) { bottom in
+        let clearance = keyboardOverlap
+        if clearance > 0 { bottom = max(bottom ?? 0, clearance + 16) }
+      }
+      .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { listFrame = $0 }
+      .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+        if searching { keyboardFrame = keyboardRect(from: note) }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+        keyboardFrame = .zero
+      }
+      .onChange(of: searching) { _, active in
+        if !active { keyboardFrame = .zero }
+      }
       .allowsHitTesting(!hold)
       .accessibilityHidden(hold)
+  }
+
+  private var keyboardOverlap: CGFloat {
+    guard searching, !keyboardFrame.isEmpty, !listFrame.isEmpty else { return 0 }
+    let hit = listFrame.intersection(keyboardFrame)
+    guard !hit.isNull, hit.width >= listFrame.width * 0.5, keyboardFrame.maxY >= listFrame.maxY - 2 else { return 0 }
+    return max(0, listFrame.maxY - keyboardFrame.minY)
+  }
+
+  private func keyboardRect(from notification: Notification) -> CGRect {
+    guard let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return .zero }
+    let scene = UIApplication.shared.connectedScenes.first { $0.activationState == .foregroundActive } as? UIWindowScene
+    let window = scene?.keyWindow ?? scene?.windows.first
+    return window?.convert(frame, from: nil) ?? frame
   }
 
   private var empty: some View {
@@ -434,7 +502,8 @@ struct JamLibrary: View {
     }
     let message: String
     switch category {
-    case .items, .albums, .artists: message = "Save music to see it here."
+    case .items, .albums, .artists:
+      message = client.canEditLibrary ? "Save music to see it here." : "Music the host saves appears here."
     case .playlists: message = "Playlists the host saves appear here."
     case .mixes: message = "Mixes the host makes or saves appear here."
     case .tracks: message = "Saved songs and the songs on saved albums appear here."
@@ -475,7 +544,10 @@ struct JamLibrary: View {
         }
         if client.live?.allowLibraryEdits != nil {
           Section {
-            Button { open(.liked) } label: { Label("Liked Songs", systemImage: "heart") }
+            Button {
+              if searching { blurRequest += 1 }
+              open(.liked)
+            } label: { Label("Liked Songs", systemImage: "heart") }
           }
         }
       }

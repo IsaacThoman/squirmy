@@ -28,8 +28,12 @@
 import type { AlbumSummary, GenreRecommendations } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
+import { onDemandRecordings } from '../acquisition/coverage.js'
 import { isRequester, similarArtists } from '../radio/index.js'
+import { canonicalRelease, heldFile, recordingHeld } from './availability.js'
 import { albumByBlockedArtist } from './blocked.js'
+import { trackExplicit } from './credits.js'
+import { explicitAllowed } from './explicit.js'
 import { today } from './home-picks.js'
 import { albumIsMember, hasGenre, libraryAlbumIds } from './library.js'
 import { placeholderArtist, playArtist, tastePlay, uuidArray } from './sql.js'
@@ -251,13 +255,71 @@ async function similarToSeeds(seeds: readonly Seed[]): Promise<Seed[]> {
   return [...best].map(([id, weight]) => ({ id, weight }))
 }
 
+/** Drops candidate albums whose playable tracks are all explicit when explicit content is off. */
+async function filterExplicitUnplayable(
+  albums: readonly { artistId: string; album: AlbumSummary }[],
+  requester: boolean,
+): Promise<{ artistId: string; album: AlbumSummary }[]> {
+  if (albums.length === 0) return []
+  const ids = albums.map((one) => one.album.id)
+  const rows = await db.execute<{ albumId: string; recordingId: string; held: boolean; explicit: boolean }>(sql`
+    with album_tracks as (
+      select a.id as "albumId", rt.recording_id as "recordingId"
+      from albums a
+      join release_tracks rt on rt.release_id = ${canonicalRelease('a')}
+      where a.id = any(${uuidArray(ids)})
+      union
+      select f.album_id as "albumId", f.recording_id as "recordingId"
+      from media_files f
+      where f.album_id = any(${uuidArray(ids)}) and f.recording_id is not null and ${heldFile('f')}
+    )
+    select t."albumId", r.id as "recordingId",
+      ${recordingHeld('r.id')} as held,
+      coalesce(${trackExplicit(sql`r.id`, sql`r.explicit`, sql`t."albumId"`)}, false) as explicit
+    from album_tracks t
+    join recordings r on r.id = t."recordingId"
+    where r.merged_into_id is null`)
+  const byAlbum = new Map<string, { recordingId: string; held: boolean; explicit: boolean }[]>()
+  for (const row of rows) {
+    const list = byAlbum.get(row.albumId)
+    if (list) list.push(row)
+    else byAlbum.set(row.albumId, [row])
+  }
+  const checkOnDemand: string[] = []
+  const allowed = new Set<string>()
+  for (const { album } of albums) {
+    const tracks = byAlbum.get(album.id)
+    if (!tracks || tracks.length === 0 || tracks.some((track) => !track.explicit && track.held)) {
+      allowed.add(album.id)
+      continue
+    }
+    if (requester) {
+      for (const track of tracks) {
+        if (!track.explicit && !track.held) checkOnDemand.push(track.recordingId)
+      }
+    }
+  }
+  if (checkOnDemand.length > 0) {
+    const covered = await onDemandRecordings([...new Set(checkOnDemand)])
+    for (const { album } of albums) {
+      if (allowed.has(album.id)) continue
+      const tracks = byAlbum.get(album.id)
+      if (tracks?.some((track) => !track.explicit && !track.held && covered.has(track.recordingId))) {
+        allowed.add(album.id)
+      }
+    }
+  }
+  return albums.filter((one) => allowed.has(one.album.id))
+}
+
 /** The genre's recommended albums for the user; see the file comment. */
 export async function genreRecommendations(userId: string, genre: string, { personal = true } = {}): Promise<GenreRecommendations> {
   // Guests can discover playable albums outside the shared library. Never seed
   // their picks from the host's private plays or infer which albums they heard.
-  const [rows, requester, selective] = await Promise.all([
+  const [rows, requester, allowsExplicit, selective] = await Promise.all([
     personal ? db.execute<{ id: string; weight: number }>(genreSeedsQuery(userId, genre)) : [],
     isRequester(userId),
+    explicitAllowed(userId),
     genreIsSelective(genre),
   ])
   const heaviest = rows[0]?.weight ?? 1
@@ -271,5 +333,6 @@ export async function genreRecommendations(userId: string, genre: string, { pers
     const album = summaries.get(one.id)
     return plays(album) ? [{ artistId: one.artistId, album }] : []
   })
-  return { albums: spreadArtists(playable).map((one) => one.album) }
+  const filtered = allowsExplicit ? playable : await filterExplicitUnplayable(playable, requester)
+  return { albums: spreadArtists(filtered).map((one) => one.album) }
 }

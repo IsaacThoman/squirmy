@@ -6,6 +6,8 @@ const LOCAL_HOST_SUFFIXES = new Set([
   'arpa', 'intranet', 'corp', 'home', 'invalid',
 ])
 
+const TLD_PATTERN = /^(?:[a-z]{2,63}|xn--[a-z0-9]{1,59})$/
+
 /** Public DNS names suitable for HTTPS App Clip bridges (excludes IPs and local suffixes). */
 export function isPublicHostname(raw: string): boolean {
   const host = raw.toLowerCase()
@@ -16,7 +18,7 @@ export function isPublicHostname(raw: string): boolean {
     if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) return false
   }
   const tld = labels.at(-1)!
-  if (tld.length < 2 || !/[a-z]/.test(tld) || LOCAL_HOST_SUFFIXES.has(tld)) return false
+  if (!TLD_PATTERN.test(tld) || LOCAL_HOST_SUFFIXES.has(tld)) return false
   return true
 }
 

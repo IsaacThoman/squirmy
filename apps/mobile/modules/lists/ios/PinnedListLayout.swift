@@ -196,9 +196,11 @@ final class PinnedListLayout: UICollectionViewLayout {
     let headers = headerFrames.indices.filter { headerFrames[$0] != nil }.map { IndexPath(item: 0, section: $0) }
     if !headers.isEmpty { context.invalidateSupplementaryElements(ofKind: Self.headerKind, at: headers) }
     var visiblePaths = collectionView.indexPathsForVisibleItems
+    let minY = min(rect.minY, rect.minY + result.offsetDelta)
+    let maxY = max(rect.maxY, rect.maxY + result.offsetDelta)
     for (section, frames) in itemFrames.enumerated() where section >= result.firstChangedSection {
-      var idx = firstIndex(in: frames, reaching: rect.minY)
-      while idx < frames.count, frames[idx].minY < rect.maxY {
+      var idx = firstIndex(in: frames, reaching: minY)
+      while idx < frames.count, frames[idx].minY < maxY {
         visiblePaths.append(IndexPath(item: idx, section: section))
         idx += 1
       }
@@ -235,10 +237,12 @@ final class PinnedListLayout: UICollectionViewLayout {
       }
       var flags = estimatedFlags[section]
       let items = sections[section].items
-      // Check whether this section overlaps `rect` (accounting for prior cumulative shift).
+      // Check whether this section overlaps `rect` (accounting for prior cumulative and anchor shifts).
+      let windowMinY = rect.minY + aboveDelta
+      let windowMaxY = rect.maxY + aboveDelta
       let shiftedMinY = frames[0].minY + cumulativeDelta
       let shiftedMaxY = frames[frames.count - 1].maxY + cumulativeDelta
-      let overlaps = shiftedMaxY > rect.minY && shiftedMinY < rect.maxY
+      let overlaps = shiftedMaxY > windowMinY && shiftedMinY < windowMaxY
       if !overlaps {
         if cumulativeDelta != 0 {
           for i in 0..<frames.count {
@@ -250,15 +254,17 @@ final class PinnedListLayout: UICollectionViewLayout {
         sectionEnds[section] += cumulativeDelta
         continue
       }
-      let startIdx = cumulativeDelta != 0 ? 0 : firstIndex(in: frames, reaching: rect.minY)
+      let startIdx = cumulativeDelta != 0 ? 0 : firstIndex(in: frames, reaching: windowMinY)
       var sectionChanged = false
       for i in startIdx..<frames.count {
-        let oldMaxY = frames[i].maxY
+        let oldMinY = frames[i].minY
         if cumulativeDelta != 0 {
           frames[i].origin.y += cumulativeDelta
         }
         if items[i] == homeId { homeY = frames[i].minY }
-        let inWindow = frames[i].maxY > rect.minY && frames[i].minY < rect.maxY
+        let currentMinY = rect.minY + aboveDelta
+        let currentMaxY = rect.maxY + aboveDelta
+        let inWindow = frames[i].maxY > currentMinY && frames[i].minY < currentMaxY
         if inWindow && flags[i] {
           flags[i] = false
           estimatedCount -= 1
@@ -267,11 +273,11 @@ final class PinnedListLayout: UICollectionViewLayout {
           if abs(delta) > 0.01 {
             frames[i].size.height = exact
             cumulativeDelta += delta
-            if oldMaxY <= anchorY { aboveDelta += delta }
+            if oldMinY < anchorY { aboveDelta += delta }
             if firstChangedSection == sections.count { firstChangedSection = section }
             sectionChanged = true
           }
-        } else if !inWindow && cumulativeDelta == 0 && frames[i].minY >= rect.maxY {
+        } else if !inWindow && cumulativeDelta == 0 && frames[i].minY >= currentMaxY {
           break
         }
       }

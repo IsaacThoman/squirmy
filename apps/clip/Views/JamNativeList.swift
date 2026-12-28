@@ -69,6 +69,9 @@ struct JamNativeList: View {
   /// A tap on the selected tab still scrolls there with an animation.
   /// In a pinned queue this reapplies the order in place after a drop.
   var resetRequest = 0
+  /// Reapplies the current snapshot in place without scrolling to top, so a
+  /// rejected or failed reorder drop snaps back immediately.
+  var resyncRequest = 0
   /// Off while the player's own cover is still on its way to the current song's row.
   var nowPlayingRowShown = true
   /// Takes a way to read how far the list has scrolled from its home, even while it coasts.
@@ -233,24 +236,24 @@ struct JamNativeList: View {
       let snapshot = next.content.snapshot
       let changed = snapshot != previous?.content.snapshot
       let reset = previous.map { $0.resetRequest != next.resetRequest } == true
+      let resync = previous.map { $0.resyncRequest != next.resyncRequest } == true
       if reset && !next.pinned {
-        // Prime the first screen before jumping back to it. The old sort's
-        // last visible rows must not trigger pagination of the new sort.
-        // A new snapshot reports its ranges even when the offset is unchanged.
+        // Reset scroll offset before applying the new snapshot so ListView
+        // lays out and reports visible ranges from row 0 instead of emitting
+        // the previous list's bottom range and triggering premature page-2 loads.
+        list.scrollToTop(animated: false)
         ranges = changed ? [:] : ranges.filter { $0.value.first == 0 }
       }
       if changed || reset || next.onEnd == nil { requestedPage = false }
       updateItems(next.content)
-      if changed || (next.pinned && reset) || (reconcile != nil && next.client.notice != nil) {
+      if changed || resync || (next.pinned && reset) || (reconcile != nil && next.client.notice != nil) {
         reconcile?.cancel()
         reconcile = nil
         ListRegistry.shared.setSnapshot(id, snapshot)
       }
       if next.pinned {
         list.homeRequest = next.homeRequest
-      } else if reset {
-        list.scrollToTop(animated: false)
-      } else if let previous, previous.homeRequest != next.homeRequest {
+      } else if !reset, let previous, previous.homeRequest != next.homeRequest {
         list.scrollToTop(animated: !UIAccessibility.isReduceMotionEnabled)
       }
       if !ranges.isEmpty, next.onEnd != nil || next.onRange != nil { report() }

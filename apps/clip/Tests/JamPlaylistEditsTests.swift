@@ -298,4 +298,128 @@ struct JamPlaylistEditsTests {
       #expect(rows.map(\.itemId) == expected.map(String.init))
     }
   }
+
+  @Test("A concurrent post-move refresh with a peer edit during write ack does not corrupt confirmed or wedge draft")
+  func concurrentPostMoveRefreshAndPeerEdit() async throws {
+    let room = try Room(items("abcd"))
+    let edits = JamPlaylistEdits()
+    edits.begin(room.rows, revision: 0)
+    // Simulate: move (a after c) commits on server -> bcad, then a peer moves d after c -> bcda,
+    // and /session delivers refresh(bcda, rev: 1) before our POST /move HTTP response returns.
+    let host = JamPlaylistEdits.Host(allowed: { room.allowed }, write: { move in
+      room.writes.append(move)
+      #expect(move.apply(to: &room.rows))
+      room.rows = try! self.items("bcda")
+      edits.refresh(room.rows, revision: 1)
+      return 1
+    }, read: {
+      room.reads += 1
+      return room.rows
+    }, stale: { room.stale += 1 })
+    #expect(edits.drop("a", after: "c", host: host))
+    edits.done()
+    await edits.worker?.value
+    #expect(room.reads == 1)
+    // Draft must settle and release instead of staying permanently wedged at bcad.
+    #expect(edits.draft == nil)
+    #expect(!edits.editing)
+  }
+
+  @Test("A concurrent post-move refresh that already satisfies the move settles without an extra read")
+  func concurrentPostMoveRefreshAlreadySatisfied() async throws {
+    let room = try Room(items("abcd"))
+    let edits = JamPlaylistEdits()
+    edits.begin(room.rows, revision: 0)
+    let host = JamPlaylistEdits.Host(allowed: { room.allowed }, write: { move in
+      room.writes.append(move)
+      #expect(move.apply(to: &room.rows))
+      edits.refresh(room.rows, revision: 1)
+      return 1
+    }, read: {
+      room.reads += 1
+      return room.rows
+    }, stale: { room.stale += 1 })
+    #expect(edits.drop("a", after: "c", host: host))
+    edits.done()
+    await edits.worker?.value
+    #expect(room.reads == 0)
+    #expect(edits.draft == nil)
+  }
+
+  @Test("A concurrent pre-move insert during write ack reconciles confirmed so chained moves stay accurate")
+  func concurrentPreMoveInsertChainedMoves() async throws {
+    let room = try Room(items("abcd"))
+    let edits = JamPlaylistEdits()
+    edits.begin(room.rows, revision: 0)
+    room.onWrite = { index in
+      if index == 1 {
+        // Peer inserts x at the front and refreshes before our move1 commits on server.
+        let inserted = try! self.items("xabcd")
+        room.rows = inserted
+        edits.refresh(inserted, revision: 1)
+      }
+    }
+    #expect(edits.drop("a", after: "c", host: room.host))
+    #expect(edits.drop("d", after: "b", host: room.host))
+    edits.done()
+    await edits.worker?.value
+    room.onWrite = nil
+    // Server order after x inserted, a after c (xbcad), then d after b (xbdca).
+    #expect(room.rows.map(\.itemId) == ["x", "b", "d", "c", "a"])
+    #expect(edits.draft?.rows == room.rows)
+    edits.refresh(room.rows, revision: 2)
+    #expect(edits.draft == nil)
+  }
+
+  @Test("A concurrent refresh followed by a refused write reverts to the refreshed server order")
+  func concurrentRefreshThenRefusal() async throws {
+    let room = try Room(items("abcd"))
+    let edits = JamPlaylistEdits()
+    edits.begin(room.rows, revision: 0)
+    room.refuse = 1
+    room.onWrite = { _ in
+      let reduced = try! self.items("abd")
+      room.rows = reduced
+      edits.refresh(reduced, revision: 1)
+    }
+    #expect(edits.drop("a", after: "c", host: room.host))
+    await edits.worker?.value
+    room.onWrite = nil
+    #expect(!edits.editing)
+    // Reverted to abd which matches displayedOrder -> released cleanly.
+    #expect(edits.draft == nil)
+  }
+
+  @Test("Auto-exits reorder mode when remote edits drop the playlist to one or zero songs")
+  func autoExitReorderOnSingleSong() async throws {
+    let room = try Room(items("abc"))
+    let edits = JamPlaylistEdits()
+    // Cannot enter reorder mode with 0 or 1 song.
+    edits.begin(try items("a"), revision: 0)
+    #expect(!edits.editing && edits.draft == nil)
+    edits.begin([], revision: 0)
+    #expect(!edits.editing && edits.draft == nil)
+
+    // Enter reorder mode with 3 songs, then remote edit drops it to 1 song.
+    edits.begin(room.rows, revision: 0)
+    #expect(edits.editing)
+    edits.refresh(try items("a"), revision: 1)
+    #expect(!edits.editing)
+    #expect(edits.draft == nil)
+
+    // Also auto-exits when dropping to 0 songs while a write is in flight.
+    edits.begin(room.rows, revision: 2)
+    #expect(edits.editing)
+    let host = JamPlaylistEdits.Host(allowed: { true }, write: { _ in
+      room.rows = []
+      edits.refresh([], revision: 3)
+      return 3
+    }, read: {
+      room.rows
+    })
+    #expect(edits.drop("a", after: "c", host: host))
+    await edits.worker?.value
+    #expect(!edits.editing)
+    #expect(edits.draft == nil)
+  }
 }

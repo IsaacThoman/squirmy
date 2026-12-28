@@ -267,6 +267,7 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
   private var pastFull = false
   /** The row was swiped all the way away and its action sent: it waits for the list to take it out. */
   private var committed = false
+  private var commitToken: UInt64 = 0
   /** The one row swiped open in any queue: opening another, or scrolling, closes it. */
   private static weak var open: QueueRowCell?
 
@@ -481,6 +482,7 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
   override func prepareForReuse() {
     super.prepareForReuse()
     close(animated: false)
+    cover.setCover(nil)
     clipTop = 0
     layer.mask = nil
     titleLabel.isHidden = false
@@ -490,6 +492,11 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
       reordering = false
       delegate?.cell(itemId, reordering: false)
     }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil { close(animated: false) }
   }
 
   // MARK: Swiping
@@ -633,8 +640,14 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
     let distance = offset - swipeOffset
     swipeOffset = offset
     let animate = { self.placeSwipe() }
-    guard !UIAccessibility.isReduceMotionEnabled else {
+    guard !UIAccessibility.isReduceMotionEnabled, window != nil else {
       animate()
+      if swipeOffset == 0 {
+        leadingPill.isHidden = true
+        trailingPill.isHidden = true
+        leadingPill.resetSymbol()
+        trailingPill.resetSymbol()
+      }
       completion?()
       return
     }
@@ -661,6 +674,7 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
     if Self.open === self { Self.open = nil }
     pastFull = false
     committed = false
+    commitToken &+= 1
     if !animated {
       // A spring can still be presenting its last frames even after the model offset reached zero.
       row.layer.removeAllAnimations()
@@ -669,7 +683,7 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
       leadingPill.resetSymbol()
       trailingPill.resetSymbol()
     }
-    guard swipeOffset != 0 || !leadingPill.isHidden || !trailingPill.isHidden else { return }
+    guard swipeOffset != 0 || !leadingPill.isHidden || !trailingPill.isHidden || row.transform != .identity else { return }
     if animated {
       settle(to: 0, velocity: velocity)
     } else {
@@ -690,13 +704,15 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
     if action.destructive == true {
       committed = true
       pastFull = true
+      commitToken &+= 1
+      let token = commitToken
       let away = bounds.width + PinnedListLayout.handleMargin
       settle(to: leading ? away : -away, velocity: velocity)
       delegate?.cell(id, didSwipe: action.id)
       // Should the row stay (the server refused), it comes back rather than sit swiped away.
       DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-        guard let self, self.committed, self.itemId == id, self.window != nil else { return }
-        self.close(animated: true)
+        guard let self, self.committed, self.commitToken == token, self.itemId == id else { return }
+        self.close(animated: self.window != nil)
       }
       return
     }
@@ -868,6 +884,11 @@ final class NowPlayingCell: UICollectionViewCell {
 
   override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
     layoutAttributes
+  }
+
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    artwork.setCover(nil)
   }
 
   override var accessibilityElements: [Any]? {

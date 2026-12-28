@@ -10,7 +10,13 @@ public let nbsp = "\u{00A0}"
 
 /// A track time as `m:ss`. Minutes are not wrapped into hours (`75:00`).
 public func formatDuration(_ ms: Double) -> String {
-  let seconds = ms.isFinite ? max(0, Int((ms / 1000).rounded(.down))) : 0
+  let seconds: Int
+  if ms.isFinite, ms > 0 {
+    let raw = (ms / 1000).rounded(.down)
+    seconds = raw >= Double(Int.max) ? Int.max : Int(raw)
+  } else {
+    seconds = 0
+  }
   let remainder = seconds % 60
   return "\(seconds / 60):\(remainder < 10 ? "0" : "")\(remainder)"
 }
@@ -19,7 +25,8 @@ public func formatDuration(_ ms: Int) -> String { formatDuration(Double(ms)) }
 
 /// Time left, `−1:23` with a Unicode minus, rounded up to the second.
 public func formatRemaining(positionMs: Double, durationMs: Double) -> String {
-  let left = max(0, durationMs - positionMs)
+  let raw = durationMs - positionMs
+  let left = raw.isFinite ? max(0, raw) : 0
   return "−\(formatDuration((left / 1000).rounded(.up) * 1000))"
 }
 

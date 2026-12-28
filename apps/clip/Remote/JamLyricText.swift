@@ -23,13 +23,28 @@ struct JamLyricOptions: Equatable {
   }
 
   func subtitle(for line: LyricLine) -> String {
-    available.filter { shown.contains($0) }.compactMap { $0.text(in: line) }.joined(separator: "\n")
+    active.compactMap { $0.text(in: line) }.joined(separator: "\n")
+  }
+
+  var active: [Alternate] {
+    available.filter { shown.contains($0) }
+  }
+
+  var accessibilityLabel: String {
+    guard !available.isEmpty else { return "Lyrics display" }
+    return "Lyrics " + available.map { $0.rawValue.lowercased() }.joined(separator: " and ")
+  }
+
+  var accessibilityValue: String {
+    let current = active
+    guard !current.isEmpty else { return "Original" }
+    return current.map(\.rawValue).joined(separator: ", ")
   }
 }
 
 extension Lyrics {
   /// Instrumental gaps by themselves are not a set of lyrics to follow.
-  var jamTimed: Bool { lines.contains { !$0.text.isEmpty } }
+  var jamTimed: Bool { lines.contains { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
 
   var jamPlainLines: [String] {
     (plain ?? "").split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -37,7 +52,9 @@ extension Lyrics {
 
   var jamCredits: String? {
     guard let synced else { return nil }
-    let rows = synced.split(whereSeparator: \.isNewline)
+    let rows = synced.split(whereSeparator: \.isNewline).map { row in
+      row.drop { $0 == "\u{FEFF}" || ($0.isWhitespace && !$0.isNewline) }
+    }
     for tag in ["[au:", "[lr:"] {
       for row in rows where row.prefix(tag.count).lowercased() == tag {
         guard let end = row.firstIndex(of: "]") else { continue }
@@ -56,15 +73,25 @@ struct JamLyricText: Equatable {
   let words: [LyricWord]?
 
   init(_ text: String, words: [LyricWord]? = nil, breakAt offset: Int? = nil) {
+    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      self.text = "♪"
+      self.words = nil
+      return
+    }
     guard let offset, offset > 0, offset < text.utf16.count,
           let index = String.Index(text.utf16.index(text.utf16.startIndex, offsetBy: offset), within: text),
           words?.isEmpty != false || words?.map(\.text).joined().utf16.elementsEqual(text.utf16) == true else {
-      self.text = text.isEmpty ? "♪" : text
+      self.text = text
       self.words = words
       return
     }
     let left = text[..<index].lastIndex { !$0.isWhitespace }.map { text.index(after: $0) } ?? text.startIndex
     let right = text[index...].firstIndex { !$0.isWhitespace } ?? text.endIndex
+    guard left > text.startIndex, right < text.endIndex else {
+      self.text = text
+      self.words = words
+      return
+    }
     self.text = String(text[..<left]) + "\n" + String(text[right...])
     let drop = left.utf16Offset(in: text)..<right.utf16Offset(in: text)
     var cursor = 0
@@ -88,17 +115,104 @@ struct JamLyricText: Equatable {
     let word: Int?
   }
 
+  private static func normalizeQuotes(_ scalar: Unicode.Scalar) -> Unicode.Scalar {
+    switch scalar.value {
+    case 0x2018, 0x2019: "'"
+    case 0x201C, 0x201D: "\""
+    default: scalar
+    }
+  }
+
+  private static func find(_ needle: [Unicode.Scalar], in haystack: [Unicode.Scalar], from offset: Int,
+                           indices: [String.Index], in text: String) -> Int? {
+    let count = needle.count
+    guard count > 0, offset + count <= haystack.count else { return nil }
+    let lastStart = haystack.count - count
+    let first = needle[0]
+    var pos = offset
+    while pos <= lastStart {
+      if haystack[pos] == first {
+        var matched = true
+        var i = 1
+        while i < count {
+          if haystack[pos + i] != needle[i] {
+            matched = false
+            break
+          }
+          i += 1
+        }
+        if matched,
+           String.Index(indices[pos], within: text) != nil,
+           indices[pos + count] == text.endIndex || String.Index(indices[pos + count], within: text) != nil {
+          return pos
+        }
+      }
+      pos += 1
+    }
+    return nil
+  }
+
   var runs: [Run] {
+    guard let words, !words.isEmpty else {
+      return text.isEmpty ? [] : [Run(text: text, word: nil)]
+    }
+    let textScalars = text.unicodeScalars.map(Self.normalizeQuotes)
+    var scalarIndices = Array(text.unicodeScalars.indices)
+    scalarIndices.append(text.endIndex)
     var runs = [Run]()
     var start = text.startIndex
-    for (index, word) in (words ?? []).enumerated() where !word.text.isEmpty {
-      guard let range = text.range(of: word.text, options: .literal, range: start..<text.endIndex) else { continue }
+    var searchStart = 0
+    for (index, word) in words.enumerated() where !word.text.isEmpty {
+      let needle = word.text.unicodeScalars.map(Self.normalizeQuotes)
+      guard let matchStart = Self.find(needle, in: textScalars, from: searchStart, indices: scalarIndices, in: text) else {
+        continue
+      }
+      let matchEnd = matchStart + needle.count
+      let range = scalarIndices[matchStart]..<scalarIndices[matchEnd]
       if start < range.lowerBound { runs.append(Run(text: String(text[start..<range.lowerBound]), word: nil)) }
       runs.append(Run(text: String(text[range]), word: index))
       start = range.upperBound
+      searchStart = matchEnd
     }
     if start < text.endIndex { runs.append(Run(text: String(text[start...]), word: nil)) }
     return runs
+  }
+}
+
+/// Groups timed words by monotonic start timestamp so simultaneous words
+/// (identical `startMs`) light and fade together as a single animation step.
+struct JamLyricTiming: Equatable {
+  let wordSteps: [Int]
+  let stepStartsMs: [Int]
+
+  init(_ words: [LyricWord]) {
+    var wordSteps = [Int]()
+    wordSteps.reserveCapacity(words.count)
+    var stepStartsMs = [Int]()
+    for word in words {
+      let start = max(stepStartsMs.last ?? Int.min, word.startMs)
+      if let last = stepStartsMs.last, last == start {
+        wordSteps.append(stepStartsMs.count - 1)
+      } else {
+        wordSteps.append(stepStartsMs.count)
+        stepStartsMs.append(start)
+      }
+    }
+    self.wordSteps = wordSteps
+    self.stepStartsMs = stepStartsMs
+  }
+
+  func stepsStarted(at time: Double) -> Int {
+    stepStartsMs.prefix { Double($0) <= time }.count
+  }
+
+  func nextStartMs(after started: Int) -> Int? {
+    stepStartsMs.indices.contains(started) ? stepStartsMs[started] : nil
+  }
+
+  static func shouldFade(from previous: Int?, to next: Int, sameClock: Bool, running: Bool, reduceMotion: Bool) -> Bool {
+    guard !reduceMotion, running, sameClock, let previous else { return false }
+    return next > previous
   }
 }
 
@@ -149,9 +263,10 @@ struct JamLyricScroll {
   }
 
   mutating func follow(index: Int, to target: CGFloat, height: CGFloat, shift: CGFloat, animate: Bool,
-                       visible: Bool = true, at current: CGFloat? = nil) -> Move {
+                       visible: Bool = true, at current: CGFloat? = nil, limit: CGFloat? = nil) -> Move {
+    let clamped = limit.map { min(max(0, target), max(0, $0)) } ?? max(0, target)
     // A seek can interrupt UIKit's animated scroll between two geometry reports.
-    let delta = target - (current ?? offset)
+    let delta = clamped - (current ?? offset)
     defer {
       // Position the prepared song while hidden. Its first visible line
       // may already have moved on and must land without a second wave.

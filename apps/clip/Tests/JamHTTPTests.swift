@@ -13,6 +13,7 @@ private struct Request: Sendable {
   let method: String
   let guest: String?
   let authorization: String?
+  let timeout: TimeInterval
   let body: Data
 
   init(_ request: URLRequest) {
@@ -21,6 +22,7 @@ private struct Request: Sendable {
     method = request.httpMethod ?? ""
     guest = request.value(forHTTPHeaderField: "X-Jam-Token")
     authorization = request.value(forHTTPHeaderField: "Authorization")
+    timeout = request.timeoutInterval
     if let stream = request.httpBodyStream {
       stream.open()
       defer { stream.close() }
@@ -44,6 +46,7 @@ private final class RoomProtocol: URLProtocol, @unchecked Sendable {
   static let readOnly = Mutex(false)
   /// The version a command's reply names, and the reason to refuse it.
   static let reply = Mutex<(version: Int, refusal: String?)>((13, nil))
+  static let override = Mutex<(status: Int, headers: [String: String]?, body: String)?>(nil)
   static let playlistID = "00000000-0000-4000-a000-000000000001"
   static let songID = "00000000-0000-4000-a000-000000000002"
   static let itemID = "00000000-0000-4000-a000-000000000003"
@@ -68,6 +71,7 @@ private final class RoomProtocol: URLProtocol, @unchecked Sendable {
     removed.withLock { $0 = remove }
     readOnly.withLock { $0 = false }
     reply.withLock { $0 = (13, nil) }
+    override.withLock { $0 = nil }
     let configuration = JamAPI.configuration()
     configuration.protocolClasses = [RoomProtocol.self]
     return URLSession(configuration: configuration)
@@ -79,6 +83,13 @@ private final class RoomProtocol: URLProtocol, @unchecked Sendable {
   override func startLoading() {
     let sent = Request(request)
     Self.requests.withLock { $0.append(sent) }
+    if let custom = Self.override.withLock({ $0 }) {
+      let response = HTTPURLResponse(url: request.url!, statusCode: custom.status, httpVersion: nil, headerFields: custom.headers)!
+      client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+      client?.urlProtocol(self, didLoad: Data(custom.body.utf8))
+      client?.urlProtocolDidFinishLoading(self)
+      return
+    }
     var status = 200
     let json: String
     switch sent.path {
@@ -650,7 +661,7 @@ struct JamHTTPTests {
       #expect(client.live?.state.current?.trackId == RoomProtocol.songID)
       #expect(client.undoID == nil && client.confirmation == nil)
       try await eventually { commands().count == 2 }
-      #expect(commands().compactMap { ($0["command"] as? [String: Any])?["type"] as? String } == ["enqueue", "next"])
+      #expect(commands().compactMap { ($0["command"] as? [String: Any])?["type"] as? String } == ["enqueue", "playQueueEntry"])
     }
     try await withGuest { client in
       RoomProtocol.reply.withLock { $0.refusal = "queue_full" }
@@ -777,7 +788,7 @@ struct JamHTTPTests {
     #expect(index.matches("party", scope: .playlists).map(\.id) == ["playlist:" + RoomProtocol.playlistID])
     #expect(index.matches("Liked", scope: .playlists).map(\.id) == ["liked"])
     let requests = RoomProtocol.requests.withLock { $0 }
-    #expect(requests.map(\.path) == ["/api/v1/jam/library/playlists", "/api/v1/jam/library/mixes", "/api/v1/jam/library/mixes"])
+    #expect(requests.map(\.path).sorted() == ["/api/v1/jam/library/mixes", "/api/v1/jam/library/mixes", "/api/v1/jam/library/playlists"])
     #expect(requests.allSatisfy { $0.method == "GET" && $0.guest == "guest" && $0.authorization == nil && !$0.query.contains("q=") })
   }
 
@@ -1097,5 +1108,151 @@ struct JamHTTPTests {
     #expect(client.currentSummary?.id == current.trackId)
 
     await client.leave()
+  }
+
+  @Test("fast requests use the tighter timeout while long-polls and waiting fetches keep the 25s window")
+  func requestTimeouts() async throws {
+    let session = RoomProtocol.session()
+    defer { session.invalidateAndCancel() }
+    let api = JamAPI(invite(), token: "guest", session: session)
+
+    _ = try await api.join(resume: nil)
+    _ = try await api.command(JamCommand(commandId: "cmd-1", command: .session(.play())))
+    try await api.name("Alex")
+    try await api.leave()
+    _ = try await api.search("sun", scope: .all, offset: 0, wait: false)
+    _ = try await api.search("sun", scope: .all, offset: 0, wait: true)
+    _ = try await api.album(RoomProtocol.itemID, wait: false)
+    _ = try await api.album(RoomProtocol.itemID, wait: true)
+    _ = try await api.album(RoomProtocol.itemID, wait: true, maximum: 5_000)
+    _ = try await api.artist(RoomProtocol.otherID, wait: false)
+    _ = try await api.artist(RoomProtocol.otherID, wait: true)
+    _ = try await api.lyrics(RoomProtocol.songID, wait: false)
+    _ = try? await api.lyrics(RoomProtocol.songID, wait: true)
+    _ = try await api.library(.items, sort: .recent, cursor: nil)
+    _ = try await api.artwork(RoomProtocol.itemID, size: 160)
+
+    RoomProtocol.override.withLock {
+      $0 = (
+        200,
+        nil,
+        #"{"version":12,"queueVersion":4,"serverTime":500,"hostName":"Host","members":[],"volume":0.5,"state":{"playing":false},"queue":{"manual":[],"queue":[],"autoplayQueue":[]}}"#,
+      )
+    }
+    _ = try await api.snapshot(after: nil, queueVersion: nil, libraryVersion: nil)
+    _ = try await api.snapshot(after: 12, queueVersion: 4, libraryVersion: 8)
+
+    let requests = RoomProtocol.requests.withLock { $0 }
+    try #require(requests.count == 17)
+    let timeouts = requests.map(\.timeout)
+    #expect(timeouts == [
+      JamAPI.requestTimeout, // /join
+      JamAPI.requestTimeout, // /command
+      JamAPI.requestTimeout, // /name
+      JamAPI.requestTimeout, // /leave
+      JamAPI.requestTimeout, // /search (wait: false)
+      JamAPI.longPollTimeout, // /search (wait: true)
+      JamAPI.requestTimeout, // /albums/:id (wait: false)
+      JamAPI.longPollTimeout, // /albums/:id (wait: true, 15s)
+      15, // /albums/:id (wait: true, 5s)
+      JamAPI.requestTimeout, // /artists/:id (wait: false)
+      JamAPI.longPollTimeout, // /artists/:id (wait: true)
+      JamAPI.requestTimeout, // /tracks/:id/lyrics (wait: false)
+      JamAPI.longPollTimeout, // /tracks/:id/lyrics (wait: true)
+      JamAPI.requestTimeout, // /library/items
+      JamAPI.requestTimeout, // /api/v1/art/:id/:size
+      JamAPI.requestTimeout, // /session (immediate)
+      JamAPI.longPollTimeout, // /session (long-poll)
+    ])
+  }
+
+  @Test("429 responses parse delta-seconds Retry-After onto JamFailure and JamClient honors it")
+  func retryAfterParsing() async throws {
+    let session = RoomProtocol.session()
+    defer { session.invalidateAndCancel() }
+    let api = JamAPI(invite(), token: "guest", session: session)
+
+    // Standard JSON 429 with Retry-After header.
+    RoomProtocol.override.withLock {
+      $0 = (429, ["Retry-After": "42"], #"{"error":{"code":"rate_limited","message":"Too many attempts."}}"#)
+    }
+    do {
+      _ = try await api.command(JamCommand(commandId: "c1", command: .session(.play())))
+      Issue.record("Expected rate_limited failure")
+    } catch let failure as JamFailure {
+      #expect(failure.code == "rate_limited")
+      #expect(failure.retryAfter == 42)
+      #expect(failure.errorDescription == "Too many requests. Try again in 42 seconds.")
+    }
+
+    // Case-insensitive header name and surrounding whitespace, singular second.
+    RoomProtocol.override.withLock {
+      $0 = (429, ["retry-after": " 1 "], #"{"error":{"code":"rate_limited","message":"Slow down."}}"#)
+    }
+    do {
+      _ = try await api.command(JamCommand(commandId: "c2", command: .session(.play())))
+      Issue.record("Expected rate_limited failure")
+    } catch let failure as JamFailure {
+      #expect(failure.retryAfter == 1)
+      #expect(failure.errorDescription == "Too many requests. Try again in 1 second.")
+    }
+
+    // Proxy-generated non-JSON 429 still surfaces rate_limited with parsed Retry-After.
+    RoomProtocol.override.withLock {
+      $0 = (429, ["Retry-After": "15"], "Too Many Requests")
+    }
+    do {
+      _ = try await api.command(JamCommand(commandId: "c3", command: .session(.play())))
+      Issue.record("Expected rate_limited failure")
+    } catch let failure as JamFailure {
+      #expect(failure.code == "rate_limited")
+      #expect(failure.retryAfter == 15)
+    }
+
+    // Missing or malformed Retry-After leaves retryAfter nil.
+    for header in [nil, "", "-5", "1.5", "abc", "Wed, 21 Oct 2015 07:28:00 GMT"] {
+      RoomProtocol.override.withLock {
+        $0 = (429, header.map { ["Retry-After": $0] }, #"{"error":{"code":"rate_limited","message":"Wait."}}"#)
+      }
+      do {
+        _ = try await api.command(JamCommand(commandId: "c4", command: .session(.play())))
+        Issue.record("Expected rate_limited failure")
+      } catch let failure as JamFailure {
+        #expect(failure.code == "rate_limited")
+        #expect(failure.retryAfter == nil, "Header: \(header ?? "<missing>")")
+        #expect(failure.errorDescription == "Too many requests. Try again in a moment.")
+      }
+    }
+
+    // Zero delta-seconds parses as 0 and falls back to generic phrasing.
+    RoomProtocol.override.withLock {
+      $0 = (429, ["Retry-After": "0"], #"{"error":{"code":"rate_limited","message":"Wait."}}"#)
+    }
+    do {
+      _ = try await api.command(JamCommand(commandId: "c5", command: .session(.play())))
+      Issue.record("Expected rate_limited failure")
+    } catch let failure as JamFailure {
+      #expect(failure.retryAfter == 0)
+      #expect(failure.errorDescription == "Too many requests. Try again in a moment.")
+    }
+
+    // Non-429 responses ignore Retry-After.
+    RoomProtocol.override.withLock {
+      $0 = (409, ["Retry-After": "30"], #"{"error":{"code":"queue_full","message":"Full"}}"#)
+    }
+    do {
+      _ = try await api.command(JamCommand(commandId: "c6", command: .session(.play())))
+      Issue.record("Expected queue_full failure")
+    } catch let failure as JamFailure {
+      #expect(failure.code == "queue_full")
+      #expect(failure.retryAfter == nil)
+    }
+
+    // JamClient.retryDelay honors retryAfter while respecting the fallback floor and ceiling.
+    #expect(JamClient.retryDelay(for: URLError(.timedOut), fallback: 2) == 2)
+    #expect(JamClient.retryDelay(for: JamFailure(code: "rate_limited", message: "", retryAfter: nil), fallback: 2) == 2)
+    #expect(JamClient.retryDelay(for: JamFailure(code: "rate_limited", message: "", retryAfter: 0), fallback: 2) == 2)
+    #expect(JamClient.retryDelay(for: JamFailure(code: "rate_limited", message: "", retryAfter: 18), fallback: 2) == 18)
+    #expect(JamClient.retryDelay(for: JamFailure(code: "rate_limited", message: "", retryAfter: 900), fallback: 2) == 60)
   }
 }

@@ -207,24 +207,90 @@ struct JamSearchLikes: Codable, Sendable {
   /// The Library index may finish while the separate likes request is in
   /// flight. Merge into the latest rows so a late reply cannot undo a
   /// collection rename, restore deleted rows or revive an empty playlist.
+  /// Preserve each track row's distinct lyric or credit note when the same
+  /// recording appears more than once.
   static func merging(_ response: [JamResult], into items: [JamResult]) -> [JamResult] {
-    let catalog = Dictionary(response.lazy.filter { !$0.isCollection }.map { ($0.id, $0) },
-                             uniquingKeysWith: { first, _ in first })
-    return items.map { catalog[$0.id] ?? $0 }
+    var tracks = [String: Bool]()
+    var albums = [String: AlbumSummary]()
+    var artists = [String: ArtistSummary]()
+    for item in response {
+      switch item {
+      case .track(let track, _):
+        if tracks[track.id] == nil { tracks[track.id] = track.liked }
+      case .album(let album):
+        if albums[album.id] == nil { albums[album.id] = album }
+      case .artist(let artist):
+        if artists[artist.id] == nil { artists[artist.id] = artist }
+      case .collection: break
+      }
+    }
+    return items.map { item in
+      switch item {
+      case .track(var track, let note):
+        guard let liked = tracks[track.id] else { return item }
+        track.liked = liked
+        return .track(track, note)
+      case .album(var album):
+        guard let refreshed = albums[album.id] else { return item }
+        album.liked = refreshed.liked
+        return .album(album)
+      case .artist(var artist):
+        guard let refreshed = artists[artist.id] else { return item }
+        artist.liked = refreshed.liked
+        return .artist(artist)
+      case .collection: return item
+      }
+    }
+  }
+}
+
+/// Tracks which non-collection Search rows have already had their hearts
+/// checked for a given query target and Library revision, so pagination
+/// refreshes only newly appended rows instead of re-fetching earlier pages.
+struct JamSearchHeartState<Target: Equatable>: Equatable {
+  private(set) var target: Target?
+  private(set) var revision: Int?
+  private(set) var checked: Set<String> = []
+
+  func pending(in items: [JamResult], target: Target, revision: Int, originalRevision: Int?) -> [JamResult] {
+    guard originalRevision != revision else { return [] }
+    let known = self.target == target && self.revision == revision ? checked : []
+    var seen = Set<String>()
+    return items.filter { item in
+      !item.isCollection && !known.contains(item.id) && seen.insert(item.id).inserted
+    }
+  }
+
+  mutating func markChecked(_ ids: [String], target: Target, revision: Int) {
+    if self.target != target || self.revision != revision {
+      self.target = target
+      self.revision = revision
+      checked.removeAll()
+    }
+    checked.formUnion(ids)
   }
 }
 
 /// One relevance order for the server's collection and its catalog. An item may
 /// appear in both rankings after the catalog returns popularity information.
 struct JamResults: Decodable, Sendable {
-  private struct Match: Decodable {
-    struct Credit: Decodable {
-      let artist: ArtistRef
-      let role: String
-    }
+  private struct Match: Codable, Sendable {
     let track: TrackSummary
     let snippet: String?
-    let matched: [Credit]?
+    let matched: [TrackCredit]?
+
+    enum CodingKeys: String, CodingKey { case track, snippet, matched }
+
+    init(from decoder: Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      track = try container.decode(TrackSummary.self, forKey: .track)
+      snippet = try container.decodeIfPresent(String.self, forKey: .snippet)
+      if container.contains(.matched) {
+        matched = try container.decode(Lossy<TrackCredit>.self, forKey: .matched).wrappedValue
+      } else {
+        matched = nil
+      }
+    }
   }
   private enum Keys: CodingKey { case library, lyrics, credits }
 
@@ -238,37 +304,80 @@ struct JamResults: Decodable, Sendable {
 
   init(from decoder: Decoder) throws {
     let response = try SearchResponse(from: decoder)
-    let rows = try decoder.container(keyedBy: Keys.self).nestedContainer(keyedBy: Keys.self, forKey: .library)
+    let root = try decoder.container(keyedBy: Keys.self)
+    let libraryRows = try? root.nestedContainer(keyedBy: Keys.self, forKey: .library)
     let parts = [response.library, response.catalog].compactMap { $0 }
     var scores: [String: Double] = [:]
     var order: [String: Int] = [:]
     var results: [JamResult] = []
-    var seen: Set<String> = []
-    var identities: Set<String> = []
+    var indexByID: [String: Int] = [:]
+    var indexByIdentity: [String: Int] = [:]
     var count = 0
+
+    func appendUnique(_ row: JamResult) {
+      guard indexByID[row.id] == nil else { return }
+      if let identity = row.searchIdentity, indexByIdentity[identity] != nil { return }
+      let position = results.count
+      indexByID[row.id] = position
+      if let identity = row.searchIdentity { indexByIdentity[identity] = position }
+      results.append(row)
+    }
+
     for part in parts {
       for hit in part.ranked {
         let key = "\(hit.type):\(hit.id)"
         if order[key] == nil { order[key] = order.count }
         scores[key] = max(scores[key] ?? 0, hit.score)
       }
-      let rows = part.tracks.map { JamResult.track($0) } + part.albums.map(JamResult.album) + part.artists.map(JamResult.artist)
-      for row in rows where !seen.contains(row.id) {
-        if let identity = row.searchIdentity, !identities.insert(identity).inserted { continue }
-        seen.insert(row.id)
-        results.append(row)
-      }
       count = max(count, part.tracks.count, part.albums.count, part.artists.count)
     }
-    for key in [Keys.lyrics, .credits] {
-      let matches = try rows.decodeIfPresent([Match].self, forKey: key) ?? []
-      count = max(count, matches.count)
-      for match in matches {
-        let detail = match.snippet ?? match.matched?.map { "\($0.role.capitalized) · \($0.artist.name)" }.joined(separator: " / ")
-        let item = JamResult.track(match.track, detail)
-        if seen.insert(item.id).inserted { results.append(item) }
+
+    let libraryItems = response.library.tracks.map { JamResult.track($0) }
+      + response.library.albums.map(JamResult.album)
+      + response.library.artists.map(JamResult.artist)
+    for row in libraryItems { appendUnique(row) }
+
+    if let libraryRows {
+      for key in [Keys.lyrics, .credits] {
+        let matches = (try? libraryRows.decode(Lossy<Match>.self, forKey: key).wrappedValue) ?? []
+        count = max(count, matches.count)
+        for match in matches {
+          let creditDetail = match.matched.flatMap { credits -> String? in
+            let parts = credits.map { credit in
+              [credit.role.capitalized, credit.artist.name, credit.instrument]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+                .joined(separator: " · ")
+            }.filter { !$0.isEmpty }
+            return parts.isEmpty ? nil : parts.joined(separator: " / ")
+          }
+          let detail = match.snippet.flatMap { $0.isEmpty ? nil : $0 } ?? creditDetail
+          let item = JamResult.track(match.track, detail)
+          let existing = indexByID[item.id] ?? item.searchIdentity.flatMap { indexByIdentity[$0] }
+          if let existing {
+            if let detail, case .track(let track, let current) = results[existing] {
+              let merged: String
+              if let current, !current.isEmpty {
+                merged = current == detail ? current : "\(current) · \(detail)"
+              } else {
+                merged = detail
+              }
+              results[existing] = .track(track, merged)
+            }
+            continue
+          }
+          appendUnique(item)
+        }
       }
     }
+
+    if let catalog = response.catalog {
+      let catalogItems = catalog.tracks.map { JamResult.track($0) }
+        + catalog.albums.map(JamResult.album)
+        + catalog.artists.map(JamResult.artist)
+      for row in catalogItems { appendUnique(row) }
+    }
+
     for item in results where item.relevanceWeight != 1 {
       scores[item.id]? *= item.relevanceWeight
     }
@@ -355,11 +464,16 @@ struct JamSearchPage {
     if query.scope == .all { scores = answer.scores }
     let prior = items.prefix(start)
     var seen = Set(prior.map(\.id))
-    let page = answer.items.filter { seen.insert($0.id).inserted }
+    var identities = Set(prior.compactMap(\.searchIdentity))
+    let page = answer.items.filter { item in
+      guard seen.insert(item.id).inserted else { return false }
+      if let identity = item.searchIdentity, !identities.insert(identity).inserted { return false }
+      return true
+    }
     items = Array(prior) + progressiveOrder(page, after: items.dropFirst(start), pending: answer.status == .pending)
-    failure = answer.status == .failed ? .catalog : nil
+    failure = answer.status == .failed ? (offset > 0 ? .more : .catalog) : nil
     let candidate = offset + query.limit
-    next = query.scope != .all && answer.status != .pending && answer.pageCount >= query.limit && candidate <= 450
+    next = query.scope != .all && answer.status == .ready && answer.pageCount >= query.limit && candidate <= 450
       ? candidate : nil
   }
 }
@@ -438,6 +552,8 @@ struct JamSelection {
   }
 
   /// A tap on the current recording in Search restarts its existing queue.
+  /// Shared Library lists (.playlist, .mix, .liked) rely on the server snapshot
+  /// and `JamPrediction` preserving their context so `isOther` recognizes them.
   func isOtherList(than current: PlaybackContext?) -> Bool {
     return context.type != .search && PlaybackContext.isOther(playbackContext, than: current)
   }
@@ -449,9 +565,17 @@ struct JamSelection {
     if context.type == .search {
       return JamSelection(tracks: [tracks[index]], context: context).play(0)
     }
-    if windowed, tracks.count - index > Self.songWindow {
-      let prefix = Array(tracks.prefix(index + Self.songWindow))
-      return JamSelection(tracks: prefix, context: context).play(index, continuing: continuing)
+    if windowed {
+      guard tracks[index].playableInJam else { return nil }
+      var playableAhead = 0
+      var end = index
+      while end < tracks.count && playableAhead < Self.songWindow {
+        if tracks[end].playableInJam { playableAhead += 1 }
+        end += 1
+      }
+      if end < tracks.count {
+        return JamSelection(tracks: Array(tracks.prefix(end)), context: context).play(index, continuing: continuing)
+      }
     }
     return play(index, continuing: continuing)
   }
@@ -461,7 +585,7 @@ struct JamSelection {
     tracks.lazy.filter(\.playableInJam).prefix(commandTrackLimit + 1).map(QueueSeed.init(track:))
   }
 
-  func play(_ index: Int? = nil, shuffle: Bool = false, continuing: Bool = false) -> SessionCommand? {
+  func play(_ index: Int? = nil, shuffle: Bool? = nil, continuing: Bool = false) -> SessionCommand? {
     let playable = tracks.filter(\.playableInJam)
     guard !playable.isEmpty else { return nil }
     var start: Int?

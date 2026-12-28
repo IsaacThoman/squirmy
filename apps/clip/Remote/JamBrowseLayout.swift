@@ -141,6 +141,17 @@ struct JamTabRow {
 
   private static let endPadding: CGFloat = 16
 
+  /// When the shell ignores the keyboard safe area, keep short search lists
+  /// scrollable above a docked software keyboard without shifting for a
+  /// floating iPad keyboard.
+  static func keyboardBottomInset(content: CGFloat?, window: CGRect, keyboard: CGRect) -> CGFloat? {
+    let intersection = window.intersection(keyboard)
+    guard !intersection.isNull, !intersection.isEmpty, abs(keyboard.maxY - window.maxY) < 4 else { return content }
+    let overlap = max(0, window.maxY - intersection.minY)
+    guard overlap > 0 else { return content }
+    return max(content ?? 0, overlap + endPadding)
+  }
+
   /// The full-screen artwork uses the expanded accessory inset even if the
   /// tab bar is minimized when the viewer opens. Omit the list's end gap.
   static func artworkInset(page: CGFloat, content: CGFloat?) -> CGFloat {
@@ -306,20 +317,36 @@ enum JamSearchScope: Hashable {
 /// A session-local index of just the shared playlists and mixes. The host
 /// controls the visible Library, so use its revision to invalidate the index.
 struct JamSearchLibrary {
+  private struct Entry {
+    let index: Int
+    let scope: JamSearchScope
+    let keys: [(key: JamSearchKey, weight: Double)]
+  }
+
   let revision: Int
   let items: [LibraryItem]
-  private let names: [(index: Int, scope: JamSearchScope, key: JamSearchKey)]
+  private let names: [Entry]
 
   init(revision: Int, items: [LibraryItem]) {
     self.revision = revision
     self.items = items
     // Fold each title once per revision, outside the typing and scrolling path.
-    names = items.enumerated().compactMap { index, item in
+    names = items.enumerated().compactMap { index, item -> Entry? in
       switch item {
-      case .playlist(let list, _, _): (index, .playlists, JamSearchKey(list.name))
-      case .liked: (index, .playlists, JamSearchKey("Liked Songs"))
-      case .mix(let mix, _, _): (index, .mixes, JamSearchKey(mix.coverName))
-      default: nil
+      case .playlist(let list, _, _):
+        return Entry(index: index, scope: .playlists, keys: [(JamSearchKey(list.name), 1.0)])
+      case .liked:
+        return Entry(index: index, scope: .playlists, keys: [(JamSearchKey("Liked Songs"), 1.0)])
+      case .mix(let mix, _, _):
+        var keys: [(key: JamSearchKey, weight: Double)] = []
+        var seen = Set<String>()
+        for (text, weight) in [(mix.coverName, 1.0), (mix.name, 1.0), (mix.description, 0.85)] {
+          let key = JamSearchKey(text)
+          if !key.key.isEmpty, seen.insert(key.key).inserted { keys.append((key, weight)) }
+        }
+        return keys.isEmpty ? nil : Entry(index: index, scope: .mixes, keys: keys)
+      default:
+        return nil
       }
     }
   }
@@ -345,7 +372,9 @@ struct JamSearchLibrary {
     let query = JamSearchKey(term)
     let hits = names.compactMap { entry -> (index: Int, score: Double)? in
       guard scope == .catalog(.all) || scope == entry.scope else { return nil }
-      let score = entry.key.score(for: query, pending: pending)
+      let score = entry.keys.reduce(0.0) { best, candidate in
+        max(best, candidate.key.score(for: query, pending: pending) * candidate.weight)
+      }
       return score > 0 ? (entry.index, score) : nil
     }.sorted { $0.score > $1.score }
     // Match searchMusic's mixed page. A dedicated scope can show every
@@ -368,13 +397,13 @@ struct JamSearchLibrary {
   }
 
   static func load(_ api: JamAPI, revision: Int) async throws -> Self {
-    let lists = try await JamLibraryPages<LibraryItem>().loaded(revision: revision, pageCount: .max) { cursor in
+    async let lists = JamLibraryPages<LibraryItem>().loaded(revision: revision, pageCount: .max) { cursor in
       try await api.library(.playlists, sort: .recent, cursor: cursor)
     }
-    let mixes = try await JamLibraryPages<LibraryItem>().loaded(revision: revision, pageCount: .max) { cursor in
+    async let mixes = JamLibraryPages<LibraryItem>().loaded(revision: revision, pageCount: .max) { cursor in
       try await api.library(.mixes, sort: .recent, cursor: cursor)
     }
-    return Self(revision: revision, items: lists.rows + mixes.rows)
+    return try await Self(revision: revision, items: lists.rows + mixes.rows)
   }
 }
 

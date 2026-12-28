@@ -53,8 +53,8 @@ struct SongRowLayout {
   let mark: CGRect?
   let detail: CGRect?
   let continueButton: CGRect?
-  let heart: CGRect
-  let menu: CGRect
+  let heart: CGRect?
+  let menu: CGRect?
   /** The part that plays the song when tapped: the number or cover and the text. */
   let song: CGRect
   /** Where the separator starts: under the title, as in Apple's lists. */
@@ -70,7 +70,7 @@ struct SongRowLayout {
    * to four lines, and the buttons go under it, at its trailing edge (wrap, then stack).
    */
   init(_ content: SongContent?, width: CGFloat, category: UIContentSizeCategory, scale: CGFloat, trailing trailingRoom: CGFloat = 0,
-       editing: Bool = false) {
+       editing: Bool = false, showMenu: Bool = true) {
     let large = category.isAccessibilityCategory
     let wraps = large || category >= .extraLarge
     let titleFont = Self.titleFont(category)
@@ -79,10 +79,14 @@ struct SongRowLayout {
     let leadingSize = Self.leadingSize(content, category: category, scale: scale)
     let end = width - trailingRoom
     let textX = lead + leadingSize.width + (large ? Self.largeGap : Self.gap)
+    let hasMenu = !editing && content != nil && showMenu
+    let hasHeart = !editing && content?.heart != nil
+    let hasContinue = !editing && content?.continueLabel != nil
+    let hasButtons = hasMenu || hasHeart || hasContinue
     // The buttons, laid out from the row's end: on the song's line, or (stacked) on a line of their own under it.
-    let buttonsWidth = editing ? 0 : Self.menuWidth + Self.heartWidth + (content?.continueLabel != nil ? Self.continueWidth : 0)
-    let stacked = large && !editing
-    let textEnd = stacked || editing ? end - Self.spacer : end - buttonsWidth - Self.spacer
+    let buttonsWidth = (hasMenu ? Self.menuWidth : 0) + (hasHeart ? Self.heartWidth : 0) + (hasContinue ? Self.continueWidth : 0)
+    let stacked = large && hasButtons
+    let textEnd = stacked || !hasButtons ? end - Self.spacer : end - buttonsWidth - Self.spacer
     let textWidth = max(0, textEnd - textX)
     // The title, then the explicit badge 5 pt after it and the download's mark 5 pt after that, centred on the title's first line's capitals.
     let badgeSize = content?.explicit == true ? Self.symbolSize(Self.badgeSymbol, points: Self.badgePoints) : nil
@@ -139,18 +143,27 @@ struct SongRowLayout {
     }
     // The buttons: beside the song, centred on it, or stacked under it at the row's end.
     let buttonsY = stacked ? songHeight - Self.largePadding : Self.pixel(mid - Self.buttonHeight / 2, scale)
-    var trailing = end - Self.menuWidth
-    menu = CGRect(x: trailing, y: buttonsY, width: Self.menuWidth, height: Self.buttonHeight)
-    trailing -= Self.heartWidth
-    heart = CGRect(x: trailing, y: buttonsY, width: Self.heartWidth, height: Self.buttonHeight)
-    if content?.continueLabel != nil {
+    var trailing = end
+    if hasMenu {
+      trailing -= Self.menuWidth
+      menu = CGRect(x: trailing, y: buttonsY, width: Self.menuWidth, height: Self.buttonHeight)
+    } else {
+      menu = nil
+    }
+    if hasHeart {
+      trailing -= Self.heartWidth
+      heart = CGRect(x: trailing, y: buttonsY, width: Self.heartWidth, height: Self.buttonHeight)
+    } else {
+      heart = nil
+    }
+    if hasContinue {
       trailing -= Self.continueWidth
       continueButton = CGRect(x: trailing, y: buttonsY, width: Self.continueWidth, height: Self.buttonHeight)
     } else {
       continueButton = nil
     }
     // A tap anywhere on the song plays it: beside the buttons, or (stacked) everything above them.
-    song = stacked || editing ? CGRect(x: 0, y: 0, width: end, height: stacked ? songHeight - Self.largePadding : height)
+    song = stacked ? CGRect(x: 0, y: 0, width: end, height: songHeight - Self.largePadding)
       : CGRect(x: 0, y: 0, width: trailing, height: height)
     separatorX = textX
   }
@@ -473,6 +486,7 @@ final class SongRowCell: UICollectionViewListCell {
 
   /** The number or cover and the text: plays the song on a tap. */
   private let songArea = UIView()
+  private let tapRecognizer = UITapGestureRecognizer()
   private let leading = SongLeadingView()
   private let titleLabel = UILabel()
   private var badge: UIImageView?
@@ -506,7 +520,8 @@ final class SongRowCell: UICollectionViewListCell {
     detailLabel.lineBreakMode = .byTruncatingTail
     // A tap plays the song, as SwiftUI's `onTapGesture` did: a press that moved (a scroll, a
     // swipe) does not, and the row does not dim while pressed.
-    songArea.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+    tapRecognizer.addTarget(self, action: #selector(tapped))
+    songArea.addGestureRecognizer(tapRecognizer)
     songArea.isAccessibilityElement = true
     songArea.accessibilityTraits = .button
     menuButton.menu = { [weak self] in
@@ -524,7 +539,8 @@ final class SongRowCell: UICollectionViewListCell {
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-  @objc private func tapped() {
+  @objc func tapped() {
+    guard !editing else { return }
     delegate?.cellDidPlay(itemId)
   }
 
@@ -626,7 +642,6 @@ final class SongRowCell: UICollectionViewListCell {
     separator.backgroundColor = colors.stroke
     separator.isHidden = song?.separator == false
     self.separatorTrailing = separatorTrailing
-    updateSongLabel()
     if actions.map(\.name) != swipes.map(\.title) {
       actions = swipes.map { action in
         UIAccessibilityCustomAction(name: action.title) { [weak self] _ in
@@ -636,7 +651,7 @@ final class SongRowCell: UICollectionViewListCell {
         }
       }
     }
-    songArea.accessibilityCustomActions = actions
+    updateSongLabel()
     if accessories.isEmpty == reorders {
       accessories = reorders ? [.reorder(displayed: .whenEditing)] : []
     }
@@ -658,6 +673,7 @@ final class SongRowCell: UICollectionViewListCell {
     leading.alpha = unavailable ? colors.fadedOpacity : 1
     if numbered {
       leading.coverView?.isHidden = true
+      leading.coverView?.setCover(nil)
       let number = leading.number
       number.isHidden = state != nil
       number.font = SongRowLayout.numberFont(category)
@@ -712,7 +728,7 @@ final class SongRowCell: UICollectionViewListCell {
 
   private func rowLayout(width: CGFloat) -> SongRowLayout {
     if let cachedLayout, cachedLayout.width == width { return cachedLayout.layout }
-    let layout = SongRowLayout(song, width: width, category: category, scale: displayScale, trailing: editing ? Self.editingRoom : 0, editing: editing)
+    let layout = SongRowLayout(song, width: width, category: category, scale: displayScale, trailing: editing ? Self.editingRoom : 0, editing: editing, showMenu: content?.menu != false)
     cachedLayout = (width, layout)
     return layout
   }
@@ -762,9 +778,9 @@ final class SongRowCell: UICollectionViewListCell {
     badge?.frame = layout.badge ?? .zero
     markView?.frame = layout.mark ?? .zero
     detailLabel.frame = (layout.detail ?? .zero).insetBy(dx: 0, dy: layout.detail == nil ? 0 : -2)
-    if let frame = layout.continueButton { continueButton?.frame = frame }
-    heartButton.frame = layout.heart
-    menuButton.frame = layout.menu
+    continueButton?.frame = layout.continueButton ?? .zero
+    heartButton.frame = layout.heart ?? .zero
+    menuButton.frame = layout.menu ?? .zero
     // Over the row's last point, as the system list's separator is (a point, not a pixel, since
     // iOS 26), from under the title.
     let start = contentView.frame.minX + layout.separatorX
@@ -805,6 +821,9 @@ final class SongRowCell: UICollectionViewListCell {
   private func updateSongLabel() {
     let song = content?.song
     songArea.accessibilityLabel = editing ? song?.editLabel ?? song?.label : song?.label
+    songArea.accessibilityTraits = !editing && song != nil && song?.unavailable != true ? .button : []
+    songArea.accessibilityCustomActions = editing ? [] : actions
+    tapRecognizer.isEnabled = !editing
   }
 
   private func updateAccessibilityElements() {
@@ -816,6 +835,7 @@ final class SongRowCell: UICollectionViewListCell {
     super.prepareForReuse()
     configured = false
     invalidatedHeight = nil
+    leading.coverView?.setCover(nil)
     hideBars()
     leading.spinnerView?.stopAnimating()
     if reordering {

@@ -38,6 +38,16 @@ struct JamPlaylistMove: Encodable, Sendable, Equatable {
     if from != to { rows.insert(rows.remove(at: from), at: to) }
     return true
   }
+
+  /// True when `itemId` already sits immediately on `anchor.side` of `anchor.itemId`.
+  /// In that case the server order after executing this move is identical whether
+  /// the snapshot was read just before or just after the move committed.
+  func isSatisfied(in rows: [PlaylistItem]) -> Bool {
+    guard let from = rows.firstIndex(where: { $0.itemId == itemId }),
+          let neighbor = rows.firstIndex(where: { $0.itemId == anchor.itemId }), from != neighbor else { return false }
+    let to = neighbor - (from < neighbor ? 1 : 0) + (anchor.side == "after" ? 1 : 0)
+    return from == to
+  }
 }
 
 /// An editing session's starting order and the order shown after all drops.
@@ -176,8 +186,12 @@ final class JamPlaylistEdits: ObservableObject {
   private var savedAt = -1
   private var displayedAt = -1
   private var displayedOrder = [String]()
+  private var writing = false
+  private var deferredRefresh: (rows: [PlaylistItem], revision: Int)?
 
   func begin(_ rows: [PlaylistItem], revision: Int) {
+    let current = draft?.rows ?? rows
+    guard current.count > 1 else { return }
     // Starting again stops any further restore moves. An already-sent
     // move stays in the chain and is part of the newly displayed order.
     restore = nil
@@ -186,20 +200,45 @@ final class JamPlaylistEdits: ObservableObject {
       displayedAt = revision
       displayedOrder = rows.map(\.itemId)
     }
-    draft = JamPlaylistDraft(draft?.rows ?? rows)
+    draft = JamPlaylistDraft(current)
     editing = true
   }
 
   func refresh(_ rows: [PlaylistItem], revision: Int) {
     guard draft != nil, revision >= max(displayedAt, savedAt) else { return }
+    let order = rows.map(\.itemId)
+    let unchanged = revision == displayedAt && order == displayedOrder
     displayedAt = revision
-    displayedOrder = rows.map(\.itemId)
+    displayedOrder = order
+    if writing {
+      // Do not overwrite `confirmed` while a move write is in flight; applying
+      // the pre-ack move onto a concurrently refreshed snapshot can corrupt
+      // `confirmed` and leave `draft` wedged against `displayedOrder`.
+      if !unchanged { deferredRefresh = (rows, revision) }
+      return
+    }
+    if unchanged {
+      releaseIfSettled()
+      return
+    }
+    applyRefresh(rows)
+  }
+
+  private func applyRefresh(_ rows: [PlaylistItem]) {
     confirmed = rows
+    if rows.count <= 1 {
+      if editing { editing = false }
+      if worker == nil {
+        pending.removeAll()
+        restore = nil
+      }
+    }
     var visible = rows
     // A reload can land in the middle of a burst of drags. Reapply the
     // unacknowledged moves before showing the host's additions and removals.
     for move in pending { move.apply(to: &visible) }
     draft?.refresh(visible)
+    if editing && visible.count <= 1 { editing = false }
     releaseIfSettled()
   }
 
@@ -237,6 +276,8 @@ final class JamPlaylistEdits: ObservableObject {
     savedAt = -1
     displayedAt = -1
     displayedOrder.removeAll()
+    writing = false
+    deferredRefresh = nil
   }
 
   private func releaseIfSettled() {
@@ -280,6 +321,7 @@ final class JamPlaylistEdits: ObservableObject {
           restores = (draft?.restores ?? []).reversed()
         }
         confirmed = latest
+        if editing && confirmed.count <= 1 { editing = false }
         guard let move = restores.popLast() else { restore = nil; return }
         if restores.isEmpty { restore = nil }
         draft?.apply(move)
@@ -293,25 +335,150 @@ final class JamPlaylistEdits: ObservableObject {
             confirmed.contains(where: { $0.itemId == move.anchor.itemId }) else {
         pending.removeAll()
         restore = nil
+        if confirmed.count <= 1 { editing = false }
         draft?.refresh(confirmed)
-        host.stale()
+        if confirmed.count > 1 { host.stale() }
         return
       }
+      writing = true
+      deferredRefresh = nil
       let revision = await host.write(move)
+      writing = false
       guard !Task.isCancelled else { return }
       guard host.allowed() else { return stop() }
+      let concurrent = deferredRefresh
+      deferredRefresh = nil
       guard let revision else {
         // Stop at the first refusal, including a refusal during ✕.
         // Keep any earlier successful drops, discard the unconfirmed tail.
+        if let concurrent { confirmed = concurrent.rows }
         pending.removeAll()
         restore = nil
         editing = false
         draft = JamPlaylistDraft(confirmed)
         return
       }
-      move.apply(to: &confirmed)
-      savedAt = revision
+      savedAt = max(savedAt, revision)
       pending.removeFirst()
+      if let concurrent {
+        guard await reconcile(after: move, with: concurrent, host: host) else { return }
+      } else {
+        move.apply(to: &confirmed)
+        if editing && confirmed.count <= 1 { editing = false }
+      }
     }
+  }
+
+  /// Reconcile `confirmed` when a server refresh landed while `move` was in
+  /// flight. If the snapshot already places `move.itemId` beside its anchor,
+  /// no extra read is needed; otherwise read the authoritative post-move order
+  /// so a pre-move or concurrently edited snapshot is never shifted wrongly.
+  private func reconcile(after move: JamPlaylistMove,
+                         with concurrent: (rows: [PlaylistItem], revision: Int),
+                         host: Host) async -> Bool {
+    var pendingSync: (rows: [PlaylistItem], revision: Int)? = concurrent
+    var attempts = 0
+    while let snapshot = pendingSync {
+      if attempts == 0, move.isSatisfied(in: snapshot.rows) {
+        confirmed = snapshot.rows
+        break
+      }
+      guard attempts < 3 else {
+        confirmed = snapshot.rows
+        break
+      }
+      attempts += 1
+      writing = true
+      let latest = await host.read()
+      writing = false
+      guard !Task.isCancelled else { return false }
+      guard host.allowed() else { stop(); return false }
+      let newer = deferredRefresh
+      deferredRefresh = nil
+      if let latest {
+        if let newer, newer.rows.map(\.itemId) != latest.map(\.itemId) {
+          pendingSync = newer
+          continue
+        }
+        confirmed = latest
+        break
+      } else {
+        pending.removeAll()
+        restore = nil
+        editing = false
+        confirmed = snapshot.rows
+        draft = JamPlaylistDraft(confirmed)
+        return false
+      }
+    }
+    if confirmed.count <= 1 {
+      editing = false
+      pending.removeAll()
+      restore = nil
+    }
+    var visible = confirmed
+    for queued in pending { queued.apply(to: &visible) }
+    draft?.refresh(visible)
+    if editing && visible.count <= 1 { editing = false }
+    return true
+  }
+}
+
+/// Tracks optimistic playlist song removals by item ID so a concurrent
+/// `libraryRevision` bump while a DELETE is in flight cannot flash the removed
+/// song back into the list before the confirmed server deletion arrives.
+struct JamPlaylistRemovals: Equatable, Sendable {
+  private struct InFlight: Equatable, Sendable {
+    let id: UUID
+    let itemId: String
+  }
+
+  private var inFlight: InFlight?
+  private(set) var confirmed = Set<String>()
+
+  var isRemoving: Bool { inFlight != nil }
+
+  mutating func start(_ itemId: String) -> UUID {
+    let token = UUID()
+    inFlight = InFlight(id: token, itemId: itemId)
+    return token
+  }
+
+  mutating func finish(_ id: UUID, succeeded: Bool, currentItems: [PlaylistItem]) {
+    guard let current = inFlight, current.id == id else { return }
+    inFlight = nil
+    if succeeded { confirmed.insert(current.itemId) }
+    reconcile(with: currentItems)
+  }
+
+  mutating func reconcile(with items: [PlaylistItem]) {
+    guard !confirmed.isEmpty else { return }
+    let present = Set(items.map(\.itemId))
+    confirmed.formIntersection(present)
+  }
+
+  mutating func reset() {
+    inFlight = nil
+    confirmed.removeAll()
+  }
+
+  func contains(_ itemId: String) -> Bool {
+    inFlight?.itemId == itemId || confirmed.contains(itemId)
+  }
+
+  func filter(_ items: [PlaylistItem]) -> [PlaylistItem] {
+    guard inFlight != nil || !confirmed.isEmpty else { return items }
+    return items.filter { !contains($0.itemId) }
+  }
+
+  func summary(from base: PlaylistSummary, items: [PlaylistItem]) -> PlaylistSummary {
+    guard inFlight != nil || !confirmed.isEmpty else { return base }
+    let hidden = items.filter { contains($0.itemId) }
+    guard !hidden.isEmpty else { return base }
+    var updated = base
+    let removedDuration = hidden.reduce(0) { $0 + $1.track.durationMs }
+    updated.durationMs = max(0, updated.durationMs - removedDuration)
+    updated.trackCount = max(0, updated.trackCount - hidden.count)
+    return updated
   }
 }

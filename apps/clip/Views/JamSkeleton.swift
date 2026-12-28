@@ -17,6 +17,7 @@ struct JamSkeletonRows: View {
   let count: Int
   let numbered: Bool
   @Environment(\.displayScale) private var scale
+  @Environment(\.layoutDirection) private var layoutDirection
   private var palette = SkeletonPalette()
 
   init(count: Int = 8, numbered: Bool = false) {
@@ -30,6 +31,10 @@ struct JamSkeletonRows: View {
     let widths: [CGFloat] = [0.62, 0.48, 0.71, 0.55, 0.40, 0.66]
     let line = 1 / scale
     Canvas { context, size in
+      if layoutDirection == .rightToLeft {
+        context.translateBy(x: size.width, y: 0)
+        context.scaleBy(x: -1, y: 1)
+      }
       let left: CGFloat = numbered ? 56 : 78
       let room = max(0, size.width - left - 8)
       let fill = GraphicsContext.Shading.color(Color(uiColor: colors.surface))
@@ -60,6 +65,7 @@ struct JamSkeletonRows: View {
 struct JamSkeletonGrid: View {
   let layout: JamBrowseLayout
   let expected: Int?
+  @Environment(\.layoutDirection) private var layoutDirection
   private var palette = SkeletonPalette()
 
   init(layout: JamBrowseLayout, expected: Int? = nil) {
@@ -75,7 +81,11 @@ struct JamSkeletonGrid: View {
     let count = min(max(1, expected ?? limit), limit)
     let widths: [CGFloat] = [0.72, 0.58, 0.80, 0.64]
     let color = Color(uiColor: palette.colors.surface)
-    Canvas { context, _ in
+    Canvas { context, size in
+      if layoutDirection == .rightToLeft {
+        context.translateBy(x: size.width, y: 0)
+        context.scaleBy(x: -1, y: 1)
+      }
       let fill = GraphicsContext.Shading.color(color)
       for index in 0..<count {
         let row = index / columns

@@ -174,6 +174,13 @@ struct JamBubble: Equatable {
     let share = jamInterpolate(follow, [0, 0.6, 1], [1, 0.72, 0])
     return (frame.minX * share, max(0, width - frame.maxX) * share)
   }
+
+  /// SwiftUI lays out `ZStack`, `offset` and `clipShape` from the leading edge,
+  /// whereas `GeometryProxy.frame(in: .global)` reports physical screen coordinates.
+  func frame(in stage: JamPlayerStage) -> CGRect {
+    guard stage.rtl else { return frame }
+    return CGRect(x: stage.window.width - frame.maxX, y: frame.minY, width: frame.width, height: frame.height)
+  }
 }
 
 struct JamArtworkPlace: Equatable {
@@ -204,14 +211,17 @@ struct JamPlayerStage: Equatable {
   let besidePane: CGFloat
   /// Phones with a home indicator have rounded displays.
   let corner: CGFloat
+  let rtl: Bool
 
-  init(window: CGSize, top: CGFloat, leading: CGFloat, width: CGFloat, deck: CGFloat, layout: JamPlayerLayout, corner: CGFloat) {
+  init(window: CGSize, top: CGFloat, leading: CGFloat, width: CGFloat, deck: CGFloat,
+       layout: JamPlayerLayout, corner: CGFloat, rtl: Bool = false) {
     self.window = window
     self.top = top
     self.leading = leading
     self.width = width
     self.deck = deck
     self.corner = corner
+    self.rtl = rtl
     pane = layout.paneWidth
     tablet = layout.tablet
     room = layout.metadata + layout.artworkGap
@@ -299,6 +309,7 @@ struct JamPlayerPose: Equatable {
   /// or the transport. The cover shows at the compact header as the list fades instead.
   func handoff(_ stage: JamPlayerStage) -> (shift: CGFloat, opacity: CGFloat) {
     let bottom = stage.deck - JamPlayerStage.compactTop - JamPlayerStage.compactSize
+    guard bottom >= 0 else { return (0, 1 - min(queue, playerShown)) }
     if shift >= -JamPlayerStage.compactTop && shift <= bottom { return (shift * queue, 1) }
     let clipped = min(1, max(-JamPlayerStage.compactTop - shift, shift - bottom) / JamPlayerStage.compactSize)
     let edge = clipped == 1 ? 0 : min(bottom, max(-JamPlayerStage.compactTop, shift))
@@ -307,6 +318,12 @@ struct JamPlayerPose: Equatable {
 
   private func placed(_ stage: JamPlayerStage) -> JamArtworkPlace {
     stage.placed(detail: detail, shift: handoff(stage).shift, pane: pane, pause: pause)
+  }
+
+  private func bubble(in stage: JamPlayerStage) -> JamBubble? {
+    guard var bubble else { return nil }
+    bubble.frame = bubble.frame(in: stage)
+    return bubble
   }
 
   /// On its way between the mini-player's cover and its place, `y` from the panel's top.
@@ -325,28 +342,30 @@ struct JamPlayerPose: Equatable {
 
   func cover(_ stage: JamPlayerStage) -> JamArtworkPlace {
     let placed = placed(stage)
-    guard let bubble else { return placed }
+    guard let bubble = bubble(in: stage) else { return placed }
     var art = flying(bubble, to: placed)
     art.y += top
     return art
   }
 
   func panel(_ stage: JamPlayerStage) -> (frame: CGRect, radius: CGFloat) {
-    guard let bubble else { return (CGRect(origin: .zero, size: stage.window), 0) }
+    guard let bubble = bubble(in: stage) else { return (CGRect(origin: .zero, size: stage.window), 0) }
     let side = bubble.sideInsets(follow, width: stage.window.width)
     let art = flying(bubble, to: placed(stage))
+    let left = min(side.left, max(0, art.x))
+    let right = min(side.right, max(0, stage.window.width - art.x - art.size))
     let end = art.y + art.size + (bubble.frame.height - bubble.coverSize) / 2
     let floor = bubble.frame.maxY + (stage.window.height - bubble.frame.maxY) * follow
     // Never shorter than the artwork it carries, and never a tall card holding only that.
     let height = max(bubble.frame.height, end + (floor - top - end) * playerShown)
-    return (CGRect(x: side.left, y: top, width: max(0, stage.window.width - side.left - side.right), height: height),
+    return (CGRect(x: left, y: top, width: max(0, stage.window.width - left - right), height: height),
             follow >= 1 ? 0 : jamInterpolate(follow, [0, 0.3, 1], [bubble.frame.height / 2, 38, stage.corner]))
   }
 
   /// The page rides the panel's top edge, and until the cover lands, up to it: its title stays
   /// right under the cover in flight.
   func page(_ stage: JamPlayerStage) -> CGFloat {
-    guard let bubble else { return 0 }
+    guard let bubble = bubble(in: stage) else { return 0 }
     let placed = placed(stage)
     let art = flying(bubble, to: placed)
     return top + min(0, art.y + art.size - placed.y - placed.size)
@@ -354,7 +373,7 @@ struct JamPlayerPose: Equatable {
 
   /// Carries the mini-player's lines past the cover growing across them.
   func bubbleTitle(_ stage: JamPlayerStage) -> CGFloat {
-    guard let bubble, bubbleShown > 0 else { return 0 }
+    guard let bubble = bubble(in: stage), bubbleShown > 0 else { return 0 }
     let placed = placed(stage)
     return (placed.x + placed.size - bubble.frame.minX - bubble.coverInset - bubble.coverSize) * follow
   }
