@@ -549,9 +549,12 @@ export class SessionClient {
   dispose(): void {
     for (const undo of this.cleanup.splice(0)) undo()
     this.attempt += 1
+    // Disconnecting can synchronously settle outstanding requests. Invalidate
+    // them before the transport closes so a late reply cannot reload the engine.
+    this.epoch += 1
     this.transport.dispose?.()
     this.settleMove({ ok: false, error: 'disposed' })
-    this.stopEngine()
+    this.stopEngine(true)
     this.followFade(false)
     for (const pending of this.pending) this.settle(pending, false)
     this.notifyCommandSettled()
@@ -1388,9 +1391,10 @@ export class SessionClient {
       ...(ifPlayback.activeDeviceId === this.device.id && ifPlayback.entryId ? { ifActiveEntryId: ifPlayback.entryId } : {}),
     } : {}
     this.transport.request('session:command', { commandId: pending.commandId, command: pending.command, ...guard }, COMMAND_TIMEOUT_MS, (_error, ack) => {
+      if (epoch !== this.epoch) return
       if (ack) return this.onAck(pending, ack)
       // Lost while still connected: give up on it. Lost to a disconnect: it is re-sent after the next hello.
-      if (epoch === this.epoch && this.connection === 'online') this.drop(pending)
+      if (this.connection === 'online') this.drop(pending)
     })
   }
 
@@ -1818,12 +1822,12 @@ export class SessionClient {
     this.player.engine.setRate(rate)
   }
 
-  private stopEngine(): void {
+  private stopEngine(disposing = false): void {
     this.preparation = null
     this.lastReport = null
     if (!this.player) return
     // What was buffered for a takeover is dropped once another entry plays elsewhere.
-    if (this.takeover !== null && this.takeover !== this.local.current?.id) {
+    if (this.takeover !== null && (disposing || this.takeover !== this.local.current?.id)) {
       this.takeover = null
       this.player.engine.preload(null)
     }

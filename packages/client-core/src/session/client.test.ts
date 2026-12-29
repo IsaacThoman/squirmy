@@ -774,7 +774,7 @@ describe('SessionClient queue diffs', () => {
     sameQueue(client, server)
   })
 
-  it('tries the sync again when it is refused', async () => {
+  it.each([false, true])('retries a refused sync only while still running (disposed: %s)', async disposed => {
     const { server, client, transport, settle } = setup({ canPlay: false })
     server.apply({ type: 'playTracks', tracks: seeds(1, 2, 3), seed: 1 }, WEB)
     await settle()
@@ -792,10 +792,11 @@ describe('SessionClient queue diffs', () => {
     server.apply({ type: 'next' }, WEB)
     transport.flush()
     expect(server.syncs).toBe(0)
+    if (disposed) client.dispose()
     await vi.advanceTimersByTimeAsync(3000)
     await settle()
-    expect(server.syncs).toBe(1)
-    sameQueue(client, server)
+    expect(server.syncs).toBe(disposed ? 0 : 1)
+    if (!disposed) sameQueue(client, server)
   })
 
   it('names each command it sends, and says when the server can undo', async () => {
@@ -2969,6 +2970,46 @@ describe('SessionClient engine', () => {
     const { client, engine } = await playingHere()
     client.dispose()
     expect(engine.getStatus().state).toBe('idle')
+  })
+
+  it.each(['rejected', 'acknowledged', 'timed out'])('stays stopped when a command is %s after disposal', async result => {
+    const { client, server, transport, engine, calls, settle } = await playingHere()
+    server.rejecting = result === 'rejected'
+    if (result === 'acknowledged') client.dispatch({ type: 'setRepeat', value: 'off' })
+    else client.dispatch({ type: 'pause' })
+    if (result !== 'timed out') transport.flushToServer()
+    const loads = calls('load').length
+    client.dispose()
+    if (result === 'timed out') await vi.advanceTimersByTimeAsync(21_000)
+    await settle()
+    expect(engine.getStatus().state).toBe('idle')
+    expect(calls('load')).toHaveLength(loads)
+  })
+
+  it.each([true, false])('discards a takeover on disposal (already buffered: %s)', async buffered => {
+    const { server, client, engine, settle } = setup()
+    server.apply({ type: 'playTracks', tracks: seeds(1), seed: 1 }, WEB)
+    await settle()
+    client.prepareTakeover()
+    if (buffered) {
+      await settle()
+      expect(engine.preloaded).not.toBeNull()
+    }
+    client.dispose()
+    await settle()
+    expect(engine.preloaded).toBeNull()
+  })
+
+  it('accepts new replies after restarting on a connected transport', async () => {
+    const { client, server, engine, settle } = await playingHere()
+    client.dispose()
+    client.start()
+    await settle()
+    client.dispatch({ type: 'next' })
+    await settle()
+    expect(server.session.current?.trackId).toBe(track(2))
+    expect(engine.getStatus()).toMatchObject({ entryId: server.session.current!.id, state: 'playing' })
+    expect(client.save().pending).toEqual([])
   })
 })
 
