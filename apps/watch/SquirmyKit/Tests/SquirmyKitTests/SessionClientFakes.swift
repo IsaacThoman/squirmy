@@ -331,6 +331,9 @@ final class FakeServer {
       commands.append(envelope)
       if rejecting { return reply(Refusal(error: "rejected")) }
       if seen.contains(envelope.commandId) { return reply(Acked(version: held.version)) }
+      if let expected = envelope.ifActiveEntryId, held.session.activeDeviceId != transport.deviceId || held.session.current?.id != expected {
+        return reply(Refusal(error: "output_changed"))
+      }
       // As the real server: only the active device may end a track.
       if case .trackEnded = envelope.command, held.session.activeDeviceId != transport.deviceId {
         return reply(Refusal(error: "not_active_device"))

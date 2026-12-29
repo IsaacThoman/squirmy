@@ -940,6 +940,7 @@ public enum SessionSyncAck: Decodable, Sendable {
 public struct CommandEnvelope: Codable, Sendable {
   public var commandId: String
   public var command: SessionCommand
+  public var ifActiveEntryId: String? = nil
 }
 
 public enum CommandAck: Decodable, Sendable, Hashable {
