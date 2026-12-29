@@ -32,7 +32,7 @@ import { signalReport } from '../signal.js'
 import { clearRepeating, clearTimer, setRepeating, setTimer } from '../timers.js'
 import { withoutJam } from './jam.js'
 import { applyQueueOps } from './queue-ops.js'
-import { createInitialSession, joinSession, peekNextEntry, positionAt, PREVIOUS_RESTART_MS, reduceParsedSession, type Session, splitSession } from './core.js'
+import { createInitialSession, joinSession, peekNextEntry, positionAt, PREVIOUS_RESTART_MS, reduceParsedSession, type Session, splitSession, withoutSleepTimer } from './core.js'
 import { sleepFade } from './sleep.js'
 import type { SessionTransport } from './transport.js'
 import { isValidSessionQueueOps, parseSessionCommand } from './validate.js'
@@ -374,6 +374,7 @@ export class SessionClient {
   private engineRate: number | null = null
   /** Moves the gain along a sleep timer's fade; see `followFade`. */
   private fadeTimer: unknown = null
+  private offlineSleepTimer: unknown = null
   /** The fade last given to an engine with `setFade`; null when it has to be given again. */
   private fade: number | null = null
   private move: Move | null = null
@@ -556,6 +557,7 @@ export class SessionClient {
     this.settleMove({ ok: false, error: 'disposed' })
     this.stopEngine()
     this.followFade(false)
+    clearTimer(this.offlineSleepTimer)
     for (const pending of this.pending) this.settle(pending, false)
     this.notifyCommandSettled()
   }
@@ -901,6 +903,7 @@ export class SessionClient {
   private connect(): void {
     const attempt = ++this.attempt
     this.setConnection('connecting')
+    this.expireOfflineSleep()
     const sentAt = this.now()
     const playing = this.playingHere()
     const hello: SessionHello = {
@@ -934,6 +937,9 @@ export class SessionClient {
     const hadClock = this.greeted
     this.bestRtt = Infinity
     this.addClockSample(sentAt, reply.serverTime, this.now())
+    // The deadline may have passed during hello, before the offline grace
+    // period elapsed. Don't reclaim an output the timer has already stopped.
+    this.expireOfflineSleep()
     this.epoch += 1
     const wasPlayingHere = this.isActive() && this.engineIsPlaying()
     const wasDetached = this.detached
@@ -1174,6 +1180,7 @@ export class SessionClient {
     if (this.preparation) this.stopEngine()
     this.attempt += 1
     this.setConnection('offline')
+    this.scheduleOfflineSleep()
   }
 
   /**
@@ -1698,6 +1705,7 @@ export class SessionClient {
     const { engine } = this.player
     const session = this.local
     const current = session.current
+    this.scheduleOfflineSleep()
     this.followFade(this.isActive() && session.playing && session.sleepTimer !== undefined)
     if (!this.isActive() || !current || current.state !== 'ready' || current.blocked) {
       if (this.preparation && !this.isActive() && current?.id === this.preparation.entry.id && current.state === 'ready' && !current.blocked) return
@@ -2072,8 +2080,7 @@ export class SessionClient {
   /**
    * While a sleep timer is set and this device plays, brings the gain along the timer's fade
    * a few times a second; nothing changes until its last seconds. The server pauses the
-   * session when the timer ends, and the gain comes back with the pause. A device playing
-   * offline, which the server's pause cannot reach, pauses itself a little later.
+   * session when the timer ends, and the gain comes back with the pause.
    */
   private followFade(on: boolean): void {
     if (on === (this.fadeTimer !== null)) return
@@ -2083,13 +2090,36 @@ export class SessionClient {
       return
     }
     this.fadeTimer = setRepeating(() => {
-      const { current, sleepTimer, playing } = this.local
+      const { current } = this.local
       if (!this.isActive() || !current || current.state !== 'ready') return
       this.applyGain(current)
-      if (this.connection !== 'online' && playing && sleepTimer?.kind === 'time' && this.serverNow() >= sleepTimer.endsAt + SLEEP_OFFLINE_GRACE_MS) {
-        this.dispatch({ type: 'pause' })
-      }
     }, FADE_TICK_MS)
+  }
+
+  /** Offline the server's pause can't reach us. A timed stop expires even while
+   * paused, when there is no fade to follow. */
+  private scheduleOfflineSleep(): void {
+    if (this.offlineSleepTimer !== null) clearTimer(this.offlineSleepTimer)
+    this.offlineSleepTimer = null
+    const timer = this.local.sleepTimer
+    if (this.connection === 'online' || !this.isActive() || timer?.kind !== 'time') return
+    this.offlineSleepTimer = setTimer(() => {
+      this.offlineSleepTimer = null
+      this.expireOfflineSleep()
+    }, Math.max(0, timer.endsAt + SLEEP_OFFLINE_GRACE_MS - this.serverNow()))
+  }
+
+  private expireOfflineSleep(): void {
+    const timer = this.local.sleepTimer
+    if (!this.isActive() || timer?.kind !== 'time' || this.serverNow() < timer.endsAt) return
+    // Replaying a duration starts it again, and sending a clear could cancel
+    // a new timer set elsewhere. The next hello replaces this snapshot.
+    this.discardCommands(item => item.command.type === 'setSleepTimer')
+    if (this.server) this.server = { ...this.server, session: withoutSleepTimer(this.server.session) }
+    // Without a previous end-of-song timer, replaying the same track end can
+    // now start the next song. Preserve the stop explicitly in that case too.
+    if (this.rebase().playing) this.enqueue({ type: 'pause' }, this.newCommandId())
+    this.recompute()
   }
 
   private applyGain(entry: QueueEntry): void {

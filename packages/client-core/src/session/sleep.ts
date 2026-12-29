@@ -66,13 +66,13 @@ export function sleepRemainingMs(session: SleepView, now: number, positionMs = p
   const left = Math.max(0, current.durationMs - positionMs)
   const rate = session.rate ?? 1
   if (timer.kind === 'track') return left / rate
-  if (session.repeat === 'one') return null
   let total = left
   for (const list of [session.manual, session.queue]) {
     for (let i = 0; i < list.length; i += 1) {
       const entry = list[i]!
-      if (entry.state === 'failed') continue
-      if (entry.durationMs <= 0) return null
+      if (entry.state === 'failed' || entry.blocked) continue
+      // A queue timer wins over repeat one on the last playable entry.
+      if (session.repeat === 'one' || entry.durationMs <= 0) return null
       total += entry.durationMs
     }
   }
