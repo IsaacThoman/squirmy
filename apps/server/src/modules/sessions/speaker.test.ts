@@ -132,6 +132,48 @@ describe('a Squirmy speaker', () => {
     return client
   }
 
+  it('applies a phone quality change when replaying a recently heard song', async () => {
+    // Keep the speaker clock within the server's signed URL lifetime.
+    time = Date.now()
+    const { album } = await splitAlbum('flac')
+    const { user, token } = await signIn('speaker')
+    const phoneToken = (await createSession(db, { userId: user.id, clientKind: 'ios' })).token
+    const id = 'speaker-quality-test'
+    const { speaker: living, sink } = speaker(token, id)
+    const remote = phone(phoneToken)
+    await eventually(() => expect(remote.getSnapshot().devices.some((device) => device.id === id)).toBe(true))
+    const song: SessionCommand = {
+      type: 'playTracks', tracks: [{ trackId: album.tracks[0]!.recordingId, albumId: album.albumId, durationMs: 0 }],
+      seed: 1, context: { type: 'album', id: album.albumId, title: album.title },
+    }
+    remote.dispatch({ type: 'setAutoplay', value: false })
+    remote.dispatch(song)
+    remote.dispatch({ type: 'transfer', deviceId: id, play: true })
+    await eventually(() => expect(sink.isOpen).toBe(true))
+    const first = living.client.getSnapshot().signal!
+    expect(first.delivery.profile).toBe('original')
+    expect(first.normalization.mode).toBe('auto')
+
+    const response = await app.inject({
+      method: 'PATCH', url: '/api/v1/me/settings', headers: { authorization: `Bearer ${phoneToken}` },
+      payload: { qualityWifi: 'high', normalization: 'off' },
+    })
+    expect(response.statusCode).toBe(200)
+    // Normalization and quality arrive together. The current stream should keep playing.
+    await eventually(() => expect(living.client.getSnapshot().signal?.normalization.mode).toBe('off'))
+    expect(living.client.getSnapshot().signal?.delivery.profile).toBe('original')
+    expect(sink.opens).toHaveLength(1)
+
+    remote.dispatch(song)
+    await eventually(() => {
+      const next = living.client.getSnapshot().signal
+      expect(next).toBeTruthy()
+      expect(next!.entryId).not.toBe(first.entryId)
+    })
+    expect(living.client.getSnapshot().signal?.delivery.profile).toBe('opus_mp4_192')
+    await eventually(() => expect(sink.opens).toHaveLength(2))
+  })
+
   /** Moves the shared clock in small steps, letting the real decoders and sockets keep up. */
   async function play(ms: number) {
     for (let elapsed = 0; elapsed < ms; elapsed += 20) {
