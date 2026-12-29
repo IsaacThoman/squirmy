@@ -4,17 +4,54 @@
  * album and identifiers. Switches make it slow, failing, wrong or priced, so every path of
  * the server's acquisition flow can be exercised. Needs ffmpeg.
  */
-import { execFile } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { promisify } from 'node:util'
 import type { ProviderCoverage, ProviderOffer, ProviderRecordingQuery, ProviderResolveItem } from '@squirmy/contracts'
 import { createProviderServer, ProviderBusyError, type DeliveryFile, type ProviderServer } from '@squirmy/provider-kit'
 
-const run = promisify(execFile)
+const MAX_STDERR_BYTES = 64 * 1024
+
+/** Runs a child process with native `signal` cancellation, waiting for exit before rejecting. */
+function runCommand(command: string, args: readonly string[], signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'], signal })
+    const stderr: Buffer[] = []
+    let stderrBytes = 0
+    let abortErr: unknown
+    let settled = false
+    const finish = (error?: unknown) => {
+      if (settled) return
+      settled = true
+      if (error) reject(error)
+      else resolve()
+    }
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (stderrBytes >= MAX_STDERR_BYTES) return
+      const slice = chunk.subarray(0, MAX_STDERR_BYTES - stderrBytes)
+      stderr.push(slice)
+      stderrBytes += slice.length
+    })
+    child.on('error', (error) => {
+      // Wait for `close` after an in-flight abort so the subprocess has exited before cleanup runs.
+      if (signal?.aborted && child.pid !== undefined && (error.name === 'AbortError' || (error as NodeJS.ErrnoException).code === 'ABORT_ERR')) {
+        abortErr = error
+        return
+      }
+      finish(error)
+    })
+    child.once('close', (code, term) => {
+      if (abortErr !== undefined) return finish(abortErr)
+      if (signal?.aborted) return finish(signal.reason ?? new DOMException('The operation was aborted', 'AbortError'))
+      if (code === 0) return finish()
+      const detail = Buffer.concat(stderr).toString('utf8').trim()
+      finish(new Error(`${command} exited with ${code === null ? `signal ${term}` : `code ${code}`}${detail ? `: ${detail}` : ''}`))
+    })
+  })
+}
 
 export type MockSettings = {
   secret: string
@@ -22,6 +59,8 @@ export type MockSettings = {
   kinds: ('recording' | 'album')[]
   /** Wait this long after accepting a job before delivering it. */
   delayMs: number
+  /** Optional gate awaited before delivering `item`, for deterministic test synchronization. */
+  beforeFetch?: (item: ProviderResolveItem, context: { signal: AbortSignal }) => Promise<void> | void
   /** Accept jobs, then report them failed. */
   fail: boolean
   /** Deliver a tone with a different title and length than the one asked for. */
@@ -100,7 +139,7 @@ export function tonePitch(artist: string, title: string): string {
 }
 
 /** Writes one tagged tone, the way the server's test fixtures do: -50 dB, below the loudness gate. */
-async function writeTone(settings: MockSettings, file: string, track: Track) {
+async function writeTone(settings: MockSettings, file: string, track: Track, signal?: AbortSignal) {
   const seconds = Math.min(settings.maxSeconds, Math.max(1, Math.round((track.durationMs ?? 30_000) / 1000)))
   const tags: Record<string, string | number> = {
     title: track.title, artist: track.artist, album_artist: track.albumArtist ?? track.artist, track: `${track.position}/${track.total}`, disc: track.disc,
@@ -113,7 +152,7 @@ async function writeTone(settings: MockSettings, file: string, track: Track) {
   args.push('-af', 'volume=-50dB', '-ac', '2', '-c:a', 'flac')
   for (const [key, value] of Object.entries(tags)) args.push('-metadata', `${key}=${value}`)
   args.push(file)
-  await run(settings.ffmpegPath, args)
+  await runCommand(settings.ffmpegPath, args, signal)
 }
 
 function recordingTrack(recording: ProviderRecordingQuery): Track {
@@ -162,7 +201,13 @@ export function createMockProvider(overrides: Partial<MockSettings> = {}): MockP
     async fetch(offerId, { signal }) {
       const item = offers.get(offerId)
       if (!item) throw new Error(`Unknown offer ${offerId}`)
+      signal.throwIfAborted()
+      if (settings.beforeFetch) {
+        await settings.beforeFetch(item, { signal })
+        signal.throwIfAborted()
+      }
       if (settings.delayMs > 0) await sleep(settings.delayMs, undefined, { signal })
+      signal.throwIfAborted()
       if (settings.fail) throw new Error('The mock provider was told to fail')
       if (settings.rateLimitedTimes > 0 && (settings.rateLimits?.(item) ?? true)) {
         settings.rateLimitedTimes -= 1
@@ -176,20 +221,27 @@ export function createMockProvider(overrides: Partial<MockSettings> = {}): MockP
           mbid: track.recordingMbid, isrcs: track.isrcs, year: item.album.year,
         }))
       const folder = await mkdtemp(path.join(tmpdir(), 'squirmy-mock-provider-'))
+      const cleanup = () => rm(folder, { recursive: true, force: true, maxRetries: 5 })
       const files: DeliveryFile[] = []
       const albumFolder = safeName(`${tracks[0]?.artist ?? 'Unknown'} - ${tracks[0]?.album ?? 'Singles'}`)
-      for (const original of tracks) {
-        const wanted = settings.wrongFile
-          ? { ...original, title: `${original.title} (Something Else)`, durationMs: (original.durationMs ?? 30_000) + 60_000, mbid: null, isrcs: [] }
-          : original
-        const track = settings.retag ? settings.retag(wanted) : wanted
-        const name = `${String(track.position).padStart(2, '0')} ${safeName(track.title)}.flac`
-        const file = path.join(folder, name)
-        await mkdir(folder, { recursive: true })
-        await writeTone(settings, file, track)
-        files.push({ path: file, name: track.path ?? `${albumFolder}/${name}` })
+      try {
+        for (const original of tracks) {
+          signal.throwIfAborted()
+          const wanted = settings.wrongFile
+            ? { ...original, title: `${original.title} (Something Else)`, durationMs: (original.durationMs ?? 30_000) + 60_000, mbid: null, isrcs: [] }
+            : original
+          const track = settings.retag ? settings.retag(wanted) : wanted
+          const name = `${String(track.position).padStart(2, '0')} ${safeName(track.title)}.flac`
+          const file = path.join(folder, name)
+          await mkdir(folder, { recursive: true })
+          await writeTone(settings, file, track, signal)
+          files.push({ path: file, name: track.path ?? `${albumFolder}/${name}` })
+        }
+      } catch (error) {
+        await cleanup().catch(() => {})
+        throw error
       }
-      return { files, cleanup: () => rm(folder, { recursive: true, force: true }) }
+      return { files, cleanup }
     },
   })
   return Object.assign(server, { settings, resolved })
