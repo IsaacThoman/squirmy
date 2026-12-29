@@ -174,6 +174,18 @@ describe('sleep timer arithmetic', () => {
     expect(run(session, { type: 'trackEnded', entryId: session.current!.id }, 200_000).playing).toBe(false)
   })
 
+  it('does not count down or mute a blocked song left as current', () => {
+    let session = run(playing(1), { type: 'setAutoplay', value: false }, 0)
+    session = run(session, { type: 'setRepeat', value: 'one' }, 0)
+    session = run(session, { type: 'setSleepTimer', timer: { kind: 'queue' } }, 0)
+    session = run(session, { type: 'setBlockedTracks', trackIds: [track(1)], blocked: true }, 195_000)
+    expect(session).toMatchObject({ playing: false, current: { blocked: true } })
+    expect(sleepTimerLabel(session, 195_000)).toBe('End of queue')
+    const retry = run(session, { type: 'play' }, 196_000)
+    expect(sleepTimerAccessibilityLabel(retry, 196_000)).toBe('Sleep timer, end of queue')
+    expect(sleepFade(retry, 196_000)).toBe(1)
+  })
+
   it('still counts a playable song behind a blocked one at the current playback rate', () => {
     let session = run(playing(3), { type: 'setSleepTimer', timer: { kind: 'queue' } }, 0)
     session = run(session, { type: 'setBlockedTracks', trackIds: [track(2)], blocked: true }, 0)

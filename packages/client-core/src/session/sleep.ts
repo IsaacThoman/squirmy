@@ -55,14 +55,14 @@ export function sleepTimerChoiceId(timer: SleepTimer | undefined): string | null
  * Milliseconds until the sleep timer stops playback, at server time `now`. For the end of the
  * song or the queue, from `positionMs` (the session's position by default; the engine's on the
  * device that plays) and the lengths of the remaining playable entries. Returns null for an
- * unknown duration, repeat one with more songs waiting, no current song or no timer.
+ * unknown duration, repeat one with more songs waiting, no playable current song or no timer.
  */
 export function sleepRemainingMs(session: SleepView, now: number, positionMs = positionAt(session, now)): number | null {
   const timer = session.sleepTimer
   if (!timer) return null
   if (timer.kind === 'time') return Math.max(0, timer.endsAt - now)
   const { current } = session
-  if (!current || current.durationMs <= 0 || current.state === 'failed') return null
+  if (!current || current.durationMs <= 0 || current.state === 'failed' || current.blocked) return null
   const left = Math.max(0, current.durationMs - positionMs)
   const rate = session.rate ?? 1
   if (timer.kind === 'track') return left / rate
