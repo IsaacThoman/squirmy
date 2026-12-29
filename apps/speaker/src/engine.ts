@@ -297,6 +297,9 @@ export class PcmEngine implements PlayerEngine {
       item.reading = false
       item.failures = 0
       if (chunk === null) {
+        // A gapless switch needs a first frame. Leave an empty preload for the
+        // session to load normally instead of waiting for a boundary that cannot happen.
+        if (item === this.preloaded && item.writeFrame === 0 && item.frames === 0) return this.preload(null)
         item.done = true
       } else {
         item.chunks.push(chunk)
@@ -331,18 +334,14 @@ export class PcmEngine implements PlayerEngine {
       }, 1000 * item.failures)
       return
     }
+    if (item === this.preloaded) {
+      // Dropping it must also wake a player already waiting for it at the boundary.
+      this.options.onLog?.(`Preloading ${item.entryId} failed`, error)
+      return this.preload(null)
+    }
     item.failed = true
     item.decoder?.close()
     item.decoder = null
-    if (item === this.preloaded) {
-      // The contract: a preload that fails is dropped silently; the session loads it when its turn comes.
-      this.options.onLog?.(`Preloading ${item.entryId} failed`, error)
-      const inFlight = this.segments.some(segment => segment.item === item)
-      if (inFlight) this.flush()
-      this.preloaded = null
-      if (inFlight && this.state === 'playing') this.startOutput()
-      return
-    }
     this.flush()
     this.stopTimer()
     this.setState('error')
