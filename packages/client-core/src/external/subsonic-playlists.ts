@@ -1,10 +1,8 @@
-import { sha256 } from '@noble/hashes/sha2.js'
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import type { PlaylistDetail, PlaylistSummary } from '@squirmy/contracts'
 import { z } from 'zod'
 import { ApiError, type ApiClient, type CallOptions } from '../api/unvalidated.js'
-import { localId } from './identity.js'
 import { collectionArt, pageOf } from './helpers.js'
+import { playlistSlots, sourceMatches, type PlaylistEdit } from './playlist-slots.js'
 import { read, type SubsonicApi, type SubsonicParser } from './subsonic-api.js'
 import { durationMs, identifier, list, parseSubsonicSongs, type Metadata, type Song } from './subsonic-metadata.js'
 import type { ExternalOptions } from './types.js'
@@ -31,6 +29,7 @@ const unsupported = () => new ApiError(400, 'unsupported', 'This server cannot o
 
 export function subsonicPlaylists(options: ExternalOptions, { call }: SubsonicApi, meta: Metadata) {
   const { account, id, localUserId, remote } = options
+  const slots = playlistSlots(options, changed)
   function summary(p: z.output<typeof playlist>): PlaylistSummary {
     const owner = p.owner || account.username
     const own = owner.toLowerCase() === account.username.toLowerCase() && !p.readonly
@@ -52,15 +51,15 @@ export function subsonicPlaylists(options: ExternalOptions, { call }: SubsonicAp
       .map(summary).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
 
-  async function detail(playlistId: string): Promise<PlaylistDetail> {
+  async function detail(playlistId: string, edit?: PlaylistEdit): Promise<PlaylistDetail> {
+    const identify = slots.begin(playlistId)
     const data = await call('getPlaylist', { id: remote(playlistId) })
     const p = read(playlistDetail, data.playlist)
     const value = summary(p)
-    // Subsonic identifies a slot by its index. Bind the index to this particular song
-    // order so a later refresh cannot silently remove a different duplicate.
-    const revision = bytesToHex(sha256(utf8ToBytes(JSON.stringify([playlistId, p.entry.map(x => x.id)]))))
+    if (value.id !== playlistId) throw changed()
+    const ids = identify(p.entry.map(item => item.id), edit)
     const items = p.entry.map((item, index) => ({
-      itemId: localId(localUserId, 'playlistItem', revision, String(index)), track: meta.track(item), addedAt: value.updatedAt,
+      itemId: ids[index]!, track: meta.track(item), addedAt: value.updatedAt,
     }))
     if (!value.artworks.length) value.artworks = collectionArt(items)
     return { ...value, trackCount: items.length, items, durationMs: items.reduce((sum, item) => sum + item.track.durationMs, 0) }
@@ -86,15 +85,23 @@ export function subsonicPlaylists(options: ExternalOptions, { call }: SubsonicAp
     return index
   }
 
-  async function removePlaylistItems(playlistId: string, itemIds: string[]) {
-    const current = await detail(playlistId)
+  async function remove(current: PlaylistDetail, itemIds: string[]) {
     if (!itemIds.length) return current
     const selected = new Set(itemIds)
-    const indices = current.items.flatMap((item, index) => selected.has(item.itemId) ? [index] : [])
+    const indices: number[] = []
+    const order = current.items.filter((item, index) => {
+      if (!selected.has(item.itemId)) return true
+      indices.push(index)
+      return false
+    })
     if (indices.length !== selected.size) throw changed()
-    // All indices must refer to the same revision. A removal changes every slot's local ID.
-    await call('updatePlaylist', { playlistId: remote(playlistId), songIndexToRemove: indices.reverse() })
-    return detail(playlistId)
+    // All indices refer to the same revision. Remove from the end to keep them valid.
+    await call('updatePlaylist', { playlistId: remote(current.id), songIndexToRemove: indices.reverse() })
+    return detail(current.id, { order })
+  }
+
+  async function removePlaylistItems(playlistId: string, itemIds: string[]) {
+    return remove(await detail(playlistId), itemIds)
   }
 
   const methods: Partial<ApiClient['userdata']> = {
@@ -110,6 +117,7 @@ export function subsonicPlaylists(options: ExternalOptions, { call }: SubsonicAp
     updatePlaylist: update,
     async deletePlaylist(playlistId) {
       await call('deletePlaylist', { id: remote(playlistId) })
+      slots.forget(playlistId)
       return { ok: true }
     },
     async addPlaylistItems(playlistId, body) {
@@ -120,31 +128,31 @@ export function subsonicPlaylists(options: ExternalOptions, { call }: SubsonicAp
         return [remote(trackId)]
       })
       if (additions.length) await call('updatePlaylist', { playlistId: remote(playlistId), songIdToAdd: additions })
-      return detail(playlistId)
+      return detail(playlistId, { added: additions })
     },
     removePlaylistItem: (playlistId, itemId) => removePlaylistItems(playlistId, [itemId]),
-    async movePlaylistItem(playlistId, { itemId, toIndex, anchor }) {
+    async movePlaylistItem(playlistId, { itemId, toIndex, anchor, expectedSource }) {
       const current = await detail(playlistId)
       if (current.ownerId !== localUserId) throw readOnly()
       const index = locate(current, itemId)
+      if (!sourceMatches(current.items, index, expectedSource)) throw changed()
       if (anchor && anchor.itemId === itemId) return current
       const [moved] = current.items.splice(index, 1)
       const target = anchor ? locate(current, anchor.itemId) + Number(anchor.side === 'after') : toIndex
       current.items.splice(target, 0, moved!)
       // A single overwrite is the protocol's atomic reordering operation.
       await call('createPlaylist', { playlistId: remote(playlistId), songId: current.items.map(item => remote(item.track.id)) })
-      return detail(playlistId)
+      return detail(playlistId, { order: current.items })
     },
     async dedupePlaylist(playlistId) {
       const current = await detail(playlistId)
       const seen = new Set<string>()
-      const duplicates = current.items.flatMap(({ track }, index) => {
-        if (seen.has(track.id)) return [index]
+      const duplicates = current.items.flatMap(({ track, itemId }) => {
+        if (seen.has(track.id)) return [itemId]
         seen.add(track.id)
         return []
       })
-      if (duplicates.length) await call('updatePlaylist', { playlistId: remote(playlistId), songIndexToRemove: duplicates.reverse() })
-      return { playlist: duplicates.length ? await detail(playlistId) : current, removed: duplicates.length }
+      return { playlist: await remove(current, duplicates), removed: duplicates.length }
     },
   }
   return { all, create, methods, removePlaylistItems }
