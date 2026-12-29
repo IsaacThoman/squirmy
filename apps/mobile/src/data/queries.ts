@@ -187,7 +187,7 @@ export function useMix(id: string, enabled = true) {
 }
 
 /** The request behind a song's, album's or artist's Similar songs mix, shared by its page and by `usePagePrefetch`. */
-function similarMixQuery(api: Api, queryClient: QueryClient, prime: ReturnType<typeof usePrime>, { type, id }: MixSeed) {
+export function similarMixQuery(api: Api, queryClient: QueryClient, { type, id }: MixSeed, prime?: ReturnType<typeof usePrime>) {
   return {
     queryKey: queryKeys.similarMix(type, id),
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
@@ -195,7 +195,7 @@ function similarMixQuery(api: Api, queryClient: QueryClient, prime: ReturnType<t
       if (!signal.aborted) {
         // A request from a closed page or account must not write to the active cache.
         queryClient.setQueryData(queryKeys.mix(mix.id), mix);
-        prime(mix, value => value.tracks);
+        prime?.(mix, value => value.tracks);
       }
       return mix;
     },
@@ -213,9 +213,25 @@ export function useSimilarMix(seed: MixSeed, { enabled = true, quiet = false }: 
   const active = enabled && Boolean(api);
   useScreenQueries(...active ? [queryKeys.similarMix(seed.type, seed.id)] : []);
   return useQuery({
-    ...similarMixQuery(api!, queryClient, prime, seed), enabled: active,
+    ...similarMixQuery(api!, queryClient, seed, prime), enabled: active,
     ...quiet ? { notifyOnChangeProps: [] } : {},
   });
+}
+
+// Cover touches, page opens and menu actions all materialize the same discovery preset.
+export function presetMixQuery(api: Api, queryClient: QueryClient, slug: string, prime?: ReturnType<typeof usePrime>) {
+  return {
+    queryKey: queryKeys.presetMix(slug),
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const mix = await api.radio.presetMix(slug);
+      if (!signal.aborted) {
+        queryClient.setQueryData(queryKeys.mix(mix.id), mix);
+        patchDiscoverMix(queryClient, mix);
+        prime?.(mix, value => value.tracks);
+      }
+      return mix;
+    },
+  };
 }
 
 /** Opens a lazy preset mix by slug (`GET /mixes/preset/:slug`), generating it for today if needed. */
@@ -231,13 +247,7 @@ export function usePresetMix(slug: string, enabled = true) {
   const active = enabled && Boolean(api) && slug.length > 0;
   useScreenQueries(...active ? [queryKeys.presetMix(slug)] : []);
   return useQuery({
-    queryKey: queryKeys.presetMix(slug),
-    queryFn: async () => {
-      const mix = await api!.radio.presetMix(slug);
-      queryClient.setQueryData(queryKeys.mix(mix.id), mix);
-      patchDiscoverMix(queryClient, mix);
-      return prime(mix, value => value.tracks);
-    },
+    ...presetMixQuery(api!, queryClient, slug, prime),
     enabled: active,
     placeholderData: placeholder,
   });
@@ -562,17 +572,17 @@ export function usePagePrefetch(availability?: { offline: boolean; viewer: Viewe
     if (kind === 'mix') {
       const slug = id.startsWith('preset:') ? id.slice('preset:'.length) : null;
       if (slug === '' || (!slug && store?.index.mix(id))) return;
-      const queryKey = slug ? queryKeys.presetMix(slug) : queryKeys.mix(id);
-      const fetch = () => queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching' ? Promise.resolve() : queryClient.prefetchQuery({
-        queryKey,
+      const options = slug ? presetMixQuery(api, queryClient, slug, prime) : {
+        queryKey: queryKeys.mix(id),
         queryFn: async () => {
-          const mix = await (slug ? api.radio.presetMix(slug) : api.radio.mix(id));
-          if (slug) queryClient.setQueryData(queryKeys.mix(mix.id), mix);
-          else store?.absorbMix(mix);
-          if (slug || mix.presetSlug) patchDiscoverMix(queryClient, mix);
+          const mix = await api.radio.mix(id);
+          store?.absorbMix(mix);
+          if (mix.presetSlug) patchDiscoverMix(queryClient, mix);
           return prime(mix, value => value.tracks);
         },
-      });
+      };
+      const fetch = () => queryClient.getQueryState(options.queryKey)?.fetchStatus === 'fetching'
+        ? Promise.resolve() : queryClient.prefetchQuery<MixDetail>(options);
       if (background) enqueuePrefetch(`mix:${id}`, fetch);
       else void fetch();
       return;
@@ -595,7 +605,7 @@ export function usePagePrefetch(availability?: { offline: boolean; viewer: Viewe
         // does, and a mix it refuses is only an error the page does not show.
         const album = (stored as AlbumDetail | undefined) ?? queryClient.getQueryData<AlbumDetail>(queryKeys.album(id));
         if (!album || albumMixAvailable(album, availability.viewer)) {
-          void queryClient.prefetchQuery(similarMixQuery(api, queryClient, prime, { type: 'album', id }));
+          void queryClient.prefetchQuery(similarMixQuery(api, queryClient, { type: 'album', id }, prime));
         }
       }
       return;

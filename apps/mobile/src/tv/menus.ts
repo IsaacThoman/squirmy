@@ -6,7 +6,7 @@ import { createContext, createElement, useCallback, useContext, useEffect, useMe
 import { useAccount, useSignedInApi } from '../account/AccountProvider';
 import { useRealtime } from '../data/realtime';
 import { useViewer } from '../downloads/DownloadsProvider';
-import { useAlbumPlayer, useCollectionPlayer, usePinCollection } from '../library/collectionActions';
+import { useAlbumPlayer, useCollectionPlayer, useMixSnapshot, usePinCollection } from '../library/collectionActions';
 import type { RowAction } from '../library/BrowseControls';
 import { useCapabilities } from '../library/capabilities';
 import { useMixCommands } from '../library/useMixCommands';
@@ -188,12 +188,13 @@ export function useCollectionMenu() {
   const player = useCollectionPlayer();
   const mixCommands = useMixCommands();
   const open = useOpenPage();
+  const snapshot = useMixSnapshot(mixCommands.snapshot, id => open('playlist', id));
   const pin = usePinCollection();
   const add = useAddToPlaylist();
   const api = useSignedInApi();
   const queryClient = useQueryClient();
   // Read commands when they run. A pending request need not redraw all the tiles.
-  const current = { router, albumPlayer, player, mixCommands, open, pin, add, api, queryClient };
+  const current = { router, albumPlayer, player, mixCommands, snapshot, pin, add, api, queryClient };
   const live = useRef(current);
   live.current = current;
   return useCallback((item: Collection, playlists: readonly PlaylistSummary[] = noPlaylists) => {
@@ -211,7 +212,7 @@ export function useCollectionMenu() {
           const mix = { id: collection.key, name: collection.title };
           return {
             refresh: () => live.current.mixCommands.refresh(mix),
-            snapshot: () => live.current.mixCommands.snapshot(mix, id => live.current.open('playlist', id)),
+            snapshot: () => live.current.snapshot(collection),
           };
         },
       },
