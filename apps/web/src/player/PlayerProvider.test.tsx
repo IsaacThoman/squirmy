@@ -1,6 +1,6 @@
 import { act, createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { ApiError, type EngineEvent } from '@squirmy/client-core'
+import { ApiError, splitSession, type EngineEvent } from '@squirmy/client-core'
 import { COMMAND_TRACK_LIMIT, QUEUE_LIMIT, queryKeys, UNDO_LIMIT } from '@squirmy/contracts/runtime'
 import type { PlaybackDescriptor, QueueEntry, TrackSummary } from '@squirmy/contracts'
 import { Suspense, useEffect } from 'react'
@@ -936,7 +936,7 @@ describe('volume throttling and stable hydrated queues', () => {
     expect(socket.session.volumes.speaker).toBeCloseTo(0.35)
   })
 
-  it('coalesces rapid setVolume drags over the network while updating local engine gain immediately, and preserves unchanged queue/volume references', async () => {
+  async function playingWithGain() {
     await claimTabDevice()
     const { services, socket, api } = fakeServices()
     const descriptor: PlaybackDescriptor = {
@@ -962,10 +962,11 @@ describe('volume throttling and stable hydrated queues', () => {
     }
     ;(api.streaming.playback as unknown as { mockResolvedValue: (value: PlaybackDescriptor) => void }).mockResolvedValue(descriptor)
     const gains: number[] = []
+    let loaded: string | null = null
     const fakeEngine: BrowserEngine = {
       limiter: false,
       canBoost: false,
-      load: vi.fn(req => { gains.push(req.gain) }),
+      load: vi.fn(req => { loaded = req.entryId; gains.push(req.gain) }),
       preload: vi.fn(),
       play: vi.fn(),
       pause: vi.fn(),
@@ -977,7 +978,7 @@ describe('volume throttling and stable hydrated queues', () => {
       warm: vi.fn(async () => true),
       unlock: vi.fn(),
       isBlocked: () => false,
-      getStatus: () => ({ state: 'idle', entryId: null, positionMs: 0 }),
+      getStatus: () => ({ state: loaded ? 'playing' : 'idle', entryId: loaded, positionMs: 0 }),
       playbackQuery: () => ({}),
       subscribe: () => () => {},
       dispose: vi.fn(),
@@ -1012,6 +1013,43 @@ describe('volume throttling and stable hydrated queues', () => {
     act(() => playerRef.controls.playTracks(blueHour.discs[0]!.tracks, 0, { type: 'album', id: blueHour.id, title: blueHour.title }))
     await waitFor(() => expect(socket.session.current).not.toBeNull())
     await waitFor(() => expect(gains.length).toBeGreaterThan(0))
+    return { socket, gains, player: () => playerRef }
+  }
+
+  it.each(['detach', 'return to the original volume'])('restores normalized gain when a preview is cancelled by %s', async reason => {
+    const { socket, gains, player } = await playingWithGain()
+    const { controls } = player()
+    const initialGain = gains.at(-1)!
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const now = vi.spyOn(performance, 'now').mockReturnValue(100)
+    await act(async () => {
+      controls.setVolume(0.95)
+      controls.setVolume(0.2)
+    })
+    expect(gains.at(-1)).toBeCloseTo(initialGain * 0.2, 4)
+    if (reason === 'detach') {
+      act(() => socket.serverEmit('session:moved', {
+        serverTime: Date.now(), devices: player().state.devices,
+        snapshot: {
+          ...splitSession(socket.session), version: socket.version, queueVersion: socket.queueVersion,
+          scope: { type: 'device', deviceId: player().state.thisDeviceId },
+        },
+      }))
+      expect(player().state.detached).toBe(true)
+    } else {
+      // The throttle window elapsed, but the trailing callback has not run yet.
+      now.mockReturnValue(161)
+      act(() => controls.setVolume(0.95))
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(61) })
+    expect(player().state.volume).toBe(0.95)
+    expect(gains.at(-1)).toBeCloseTo(initialGain * 0.95, 4)
+    expect(socket.commands.filter(c => c.type === 'setVolume')).toHaveLength(1)
+  })
+
+  it('coalesces rapid setVolume drags over the network while updating local engine gain immediately, and preserves unchanged queue/volume references', async () => {
+    const { socket, gains, player } = await playingWithGain()
+    const playerRef = player()
 
     // Unrelated track patch preserves all unaffected hydrated queue array references.
     const before = {
@@ -1026,11 +1064,11 @@ describe('volume throttling and stable hydrated queues', () => {
         changes: [{ kind: 'patch', entity: 'track', id: blueHour.discs[0]!.tracks[1]!.id, fields: { liked: !blueHour.discs[0]!.tracks[1]!.liked } }],
       })
     })
-    expect(playerRef.state.manual).toBe(before.manual)
-    expect(playerRef.state.history).toBe(before.history)
-    expect(playerRef.state.previous).toBe(before.previous)
-    expect(playerRef.state.autoplayQueue).toBe(before.autoplayQueue)
-    expect(playerRef.state.volumes).toBe(before.volumes)
+    expect(player().state.manual).toBe(before.manual)
+    expect(player().state.history).toBe(before.history)
+    expect(player().state.previous).toBe(before.previous)
+    expect(player().state.autoplayQueue).toBe(before.autoplayQueue)
+    expect(player().state.volumes).toBe(before.volumes)
 
     // Rapid 10-step volume drag coalesces socket commands while updating local engine gain on intermediate steps.
     const baselineGain = gains.at(-1)!
