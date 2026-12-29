@@ -182,7 +182,7 @@ export type SavedSession = {
   version: number
   state: SessionState
   queue: SessionQueue
-  pending: Pick<Pending, 'commandId' | 'command' | 'at' | 'ackVersion' | 'pausedEntry' | 'fromEntryId'>[]
+  pending: Pick<Pending, 'commandId' | 'command' | 'at' | 'ackVersion' | 'pausedEntry' | 'fromEntryId' | 'engineEntry'>[]
   /** Estimated server time of the save. */
   savedAt: number
   /** The saved session is this device's own: it was detached. Absent in saves made before detaching existed. */
@@ -278,6 +278,8 @@ type Pending = {
   fromEntryId?: string | null
   /** An offline pause follows the confirmed selection. Its position stays with the recording heard here. */
   pausedEntry?: Pick<QueueEntry, 'id' | 'trackId'> & { clock?: Pick<SessionState, 'anchorAt' | 'positionMs'>; unclaimed?: true }
+  /** An automatic reclaim or seek belongs to this recording, even across retries. */
+  engineEntry?: Pick<QueueEntry, 'id' | 'trackId'>
   settled?: (ok: boolean) => void
 }
 
@@ -725,8 +727,9 @@ export class SessionClient {
       version: this.server?.version ?? 0,
       state,
       queue,
-      pending: this.pending.map(({ commandId, command, at, ackVersion, pausedEntry, fromEntryId }) => ({
+      pending: this.pending.map(({ commandId, command, at, ackVersion, pausedEntry, fromEntryId, engineEntry }) => ({
         commandId, command, at, ackVersion, ...(pausedEntry ? { pausedEntry } : {}), ...(fromEntryId !== undefined ? { fromEntryId } : {}),
+        ...(engineEntry ? { engineEntry } : {}),
       })),
       savedAt: this.serverNow(),
       detached: this.detached,
@@ -842,6 +845,9 @@ export class SessionClient {
     this.pending = saved.pending.flatMap(pending => {
       const parsed = parseSessionCommand(pending.command)
       const entry = pending.pausedEntry
+      const engine = pending.engineEntry
+      if (engine && (typeof engine.id !== 'string' || typeof engine.trackId !== 'string'
+        || (parsed?.type !== 'transfer' && parsed?.type !== 'seek'))) return []
       if (pending.fromEntryId != null && typeof pending.fromEntryId !== 'string') return []
       if (entry && (typeof entry.id !== 'string' || typeof entry.trackId !== 'string')) return []
       if (entry?.clock && (!Number.isFinite(entry.clock.anchorAt) || !Number.isFinite(entry.clock.positionMs))) return []
@@ -1079,18 +1085,21 @@ export class SessionClient {
    */
   private reclaim(wasPlaying: boolean): boolean {
     if (!this.player) return false
-    const ended = this.pending.findIndex(pending => pending.command.type === 'trackEnded')
-    if (!wasPlaying && ended < 0) return false
-    if (ended >= 0) {
-      this.pending.splice(ended, 0, {
-        commandId: this.newCommandId(),
-        command: { type: 'transfer', deviceId: this.device.id, play: true },
-        at: this.pending[ended]!.at,
-        ackVersion: null,
-        sentEpoch: null,
-      })
-    }
-    if (wasPlaying) this.enqueue({ type: 'transfer', deviceId: this.device.id, play: true }, this.newCommandId())
+    const ended = this.pending.find(pending => pending.command.type === 'trackEnded')
+    if (!wasPlaying && !ended) return false
+    // A choice replayed before the end may already have claimed the output. A
+    // different song left unclaimed by another device is not ours to start.
+    const { current, activeDeviceId } = this.rebase(ended)
+    const expected = ended?.command.type === 'trackEnded' ? ended.command.entryId : this.local.current?.id
+    if (activeDeviceId !== null || !current || current.id !== expected || (!ended && current.trackId !== this.local.current?.trackId)) return false
+    this.pending.splice(ended ? this.pending.indexOf(ended) : this.pending.length, 0, {
+      commandId: this.newCommandId(),
+      command: { type: 'transfer', deviceId: this.device.id, play: true },
+      engineEntry: { id: current.id, trackId: current.trackId },
+      at: ended?.at ?? this.serverNow(),
+      ackVersion: null,
+      sentEpoch: null,
+    })
     return true
   }
 
@@ -1100,9 +1109,21 @@ export class SessionClient {
    */
   private sendEnginePosition(): void {
     const status = this.player?.engine.getStatus()
-    if (status && status.entryId === this.rebase().current?.id && status.state !== 'idle') {
-      this.enqueue({ type: 'seek', positionMs: status.positionMs }, this.newCommandId())
-    }
+    if (!status || status.state === 'idle') return
+    const { current } = this.rebase()
+    if (current && status.entryId === current.id && this.loadedTrack?.trackId === current.trackId) this.seekFromEngine(current, status.positionMs)
+  }
+
+  private seekFromEngine({ id, trackId }: Pick<QueueEntry, 'id' | 'trackId'>, positionMs: number): void {
+    this.enqueue({ type: 'seek', positionMs }, this.newCommandId()).engineEntry = { id, trackId }
+  }
+
+  private engineGuard(pending: Pending): CommandEnvelope['ifPlayback'] {
+    if (!pending.engineEntry) return undefined
+    const { id: entryId, trackId } = pending.engineEntry
+    return pending.command.type === 'transfer'
+      ? { activeDeviceId: null, entryId, trackId }
+      : { activeDeviceId: this.device.id, entryId, trackId, playing: true }
   }
 
   private disconnected(): void {
@@ -1278,12 +1299,12 @@ export class SessionClient {
         if (correction && held.current?.state !== 'ready') continue
         const clock = { anchorAt: held.anchorAt, positionMs: held.positionMs }
         if (pending.pausedEntry && held.current?.state === 'ready') pending.pausedEntry = { ...pending.pausedEntry, clock }
-        this.send(pending, {
+        this.send(pending, this.engineGuard(pending) ?? {
           activeDeviceId: held.activeDeviceId === null ? null : this.device.id,
           entryId,
           ...(correction ? { trackId: correction.trackId, playing: false, ...clock } : {}),
         })
-      } else this.send(pending)
+      } else this.send(pending, this.engineGuard(pending))
     }
   }
 
@@ -1372,14 +1393,20 @@ export class SessionClient {
       && (selected || current.id === entry.id) && (pending.command.type === 'pause' || current.trackId === entry.trackId)
   }
 
-  private rebase(): Session {
+  private rebase(until?: Pending): Session {
     let session = this.server?.session ?? createInitialSession()
-    for (const pending of this.pending) session = this.replay(session, pending)
+    for (const pending of this.pending) {
+      if (pending === until) return session
+      session = this.replay(session, pending)
+    }
     this.rebaseNeeded = false
     return session
   }
 
   private replay(session: Session, pending: Pending): Session {
+    const guard = this.engineGuard(pending)
+    if (guard && (session.activeDeviceId !== guard.activeDeviceId || session.current?.id !== guard.entryId
+      || session.current?.trackId !== guard.trackId || (guard.playing && !session.playing))) return session
     if (pending.pausedEntry) {
       // Until its acknowledgement, a pending choice can also change the entry locally.
       const selected = session.current?.id !== this.server?.session.current?.id
@@ -1542,6 +1569,7 @@ export class SessionClient {
    * would be lost. That state's arrival publishes again.
    */
   private sendSignal(signal: SignalPath | null): void {
+    if (this.server?.session.activeDeviceId !== this.device.id) this.sentSignal = null
     if (!signal || signal.deviceId !== this.device.id || this.connection !== 'online') return
     const held = this.server?.session
     if (held?.current?.id !== signal.entryId || held.activeDeviceId !== this.device.id) return
@@ -2096,8 +2124,8 @@ export class SessionClient {
    */
   private followStart(endedId: string): void {
     const status = this.player!.engine.getStatus()
-    if (status.entryId === endedId || status.entryId !== this.preloadTarget || status.positionMs < SKIPPED_START_MS) return
-    this.enqueue({ type: 'seek', positionMs: Math.round(status.positionMs) }, this.newCommandId())
+    if (!status.entryId || status.entryId === endedId || status.entryId !== this.preloadTarget || !this.preloadTrackId || status.positionMs < SKIPPED_START_MS) return
+    this.seekFromEngine({ id: status.entryId, trackId: this.preloadTrackId }, Math.round(status.positionMs))
   }
 
   /**

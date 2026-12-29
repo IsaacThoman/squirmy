@@ -1527,6 +1527,64 @@ describe('SessionClient engine', () => {
     expect(engine.getStatus()).toMatchObject({ entryId, state: 'paused', positionMs: 28_000 })
   })
 
+  it.each([false, true])('does not reclaim a newer output while hello is in flight (advanced offline: %s)', async advanced => {
+    const { server, transport, client, engine, settle } = await playingHere()
+    transport.disconnect()
+    await vi.advanceTimersByTimeAsync(25_000)
+    server.apply({ type: 'deviceLost', deviceId: PHONE })
+    if (advanced) {
+      engine.finish()
+      await settle()
+    }
+    client.dispatch({ type: 'enqueue', tracks: seeds(7), placement: 'last' })
+    await vi.advanceTimersByTimeAsync(10_000)
+    transport.connect()
+    transport.flushToServer() // The hello saw no active output.
+    server.apply({ type: 'transfer', deviceId: WEB, play: false }, WEB)
+    server.apply({ type: 'seek', positionMs: 74_000 }, WEB)
+    await settle()
+    expect(server.session).toMatchObject({ activeDeviceId: WEB, playing: false, positionMs: 74_000, current: { trackId: track(1) } })
+    expect(server.session.manual.map(trackOf)).toEqual([7])
+    expect(engine.getStatus().state).toBe('idle')
+    expect(client.save().pending).toEqual([])
+  })
+
+  it('does not start a different unclaimed selection after the original output played on offline', async () => {
+    const { server, transport, engine, settle } = await playingHere()
+    transport.disconnect()
+    server.apply({ type: 'deviceLost', deviceId: PHONE })
+    server.apply({ type: 'playTracks', tracks: seeds(8), seed: 2 }, WEB)
+    server.apply({ type: 'deviceLost', deviceId: WEB })
+    transport.connect()
+    await settle()
+    expect(server.session).toMatchObject({ activeDeviceId: null, playing: false, current: { trackId: track(8) } })
+    expect(engine.getStatus().state).toBe('idle')
+  })
+
+  it.each(['rejected', 'substituted'])('does not seek another recording when an offline choice is %s', async kind => {
+    const { server, transport, client, settle } = await playingHere()
+    transport.disconnect()
+    client.dispatch({ type: 'playTracks', tracks: seeds(4, 5), seed: 1 })
+    await settle()
+    await vi.advanceTimersByTimeAsync(11_000)
+    server.trustSelection = command => kind === 'rejected' ? null : { ...command, tracks: seeds(5) }
+    transport.connect()
+    await settle()
+    expect(server.session.current?.trackId).toBe(track(kind === 'rejected' ? 1 : 5))
+    expect(server.session.positionMs).toBe(0)
+    expect(client.save().pending).toEqual([])
+  })
+
+  it('does not send the start of a crossfade to an output that took over before the track ended', async () => {
+    const { server, engine, settle } = await playingHere()
+    server.apply({ type: 'transfer', deviceId: WEB, play: false }, WEB)
+    server.apply({ type: 'seek', positionMs: 74_000 }, WEB)
+    engine.preloadStartMs = 1800
+    engine.finish()
+    await settle()
+    expect(server.session).toMatchObject({ activeDeviceId: WEB, playing: false, positionMs: 74_000 })
+  })
+
   it('keeps a pause during a short disconnect even when a queue edit follows it', async () => {
     const { server, transport, client, engine, settle } = await playingHere()
     transport.disconnect()
@@ -2574,6 +2632,24 @@ describe('SessionClient signal path', () => {
     transport.connect()
     await settle()
     expect(server.signals).toHaveLength(2)
+  })
+
+  it('reports the signal again after transferring the same song away and back', async () => {
+    const phone = await playingHere()
+    const { server } = phone
+    const web = setup({ server, id: WEB })
+    await web.settle()
+    server.apply({ type: 'transfer', deviceId: WEB }, WEB)
+    await phone.settle()
+    await web.settle()
+    await phone.settle()
+    expect(phone.client.getSnapshot().signal?.deviceId).toBe(WEB)
+    server.apply({ type: 'transfer', deviceId: PHONE }, WEB)
+    await web.settle()
+    await phone.settle()
+    await web.settle()
+    expect(web.client.getSnapshot().signal?.deviceId).toBe(PHONE)
+    expect(server.signals).toHaveLength(3)
   })
 
   it('shows a remote device the active device\'s report, from the hello and as it changes', async () => {
