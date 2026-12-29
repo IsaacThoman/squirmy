@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, it } from 'node:test'
@@ -121,10 +122,10 @@ describe('ci-test-lanes', () => {
 
   it('builds web shard commands with native Vitest --shard and test:zones once on the final shard', () => {
     assert.deepEqual(buildWebShardCommands(1, 2), [
-      ['exec', '-w', '@squirmy/web', '--', 'vitest', 'run', '--shard=1/2'],
+      ['exec', '--no', '-w', '@squirmy/web', '--', 'vitest', 'run', '--shard=1/2'],
     ])
     assert.deepEqual(buildWebShardCommands(2, 2), [
-      ['exec', '-w', '@squirmy/web', '--', 'vitest', 'run', '--shard=2/2'],
+      ['exec', '--no', '-w', '@squirmy/web', '--', 'vitest', 'run', '--shard=2/2'],
       ['run', 'test:zones', '-w', '@squirmy/web'],
     ])
     assert.throws(
@@ -157,7 +158,12 @@ describe('ci-test-lanes', () => {
   })
 
   it('verifies native Vitest --shard executes a complete, disjoint union across multi-project suites', () => {
-    const vitestBin = path.join(repoRoot, 'node_modules/.bin/vitest')
+    const webRequire = createRequire(path.join(repoRoot, 'apps/web/package.json'))
+    const vitestPkgPath = webRequire.resolve('vitest/package.json')
+    const vitestPkg = JSON.parse(readFileSync(vitestPkgPath, 'utf8'))
+    const vitestBin = typeof vitestPkg.bin === 'string' ? vitestPkg.bin : vitestPkg.bin?.vitest
+    assert.ok(vitestBin, 'expected vitest bin entry in vitest/package.json')
+    const vitestEntry = path.resolve(path.dirname(vitestPkgPath), vitestBin)
     const dir = mkdtempSync(path.join(tmpdir(), 'squirmy-vitest-shard-'))
     try {
       writeFileSync(path.join(dir, 'vitest.config.mjs'), [
@@ -180,8 +186,8 @@ describe('ci-test-lanes', () => {
       const runShard = (shard) => {
         const outFile = path.join(dir, `out-${shard.replace('/', '-')}.json`)
         const res = spawnSync(
-          vitestBin,
-          ['run', '--shard', shard, '--reporter=json', `--outputFile=${outFile}`],
+          process.execPath,
+          [vitestEntry, 'run', '--shard', shard, '--reporter=json', `--outputFile=${outFile}`],
           { cwd: dir, encoding: 'utf8' },
         )
         assert.equal(res.status, 0, `vitest --shard ${shard} failed:\n${res.stdout}\n${res.stderr}`)

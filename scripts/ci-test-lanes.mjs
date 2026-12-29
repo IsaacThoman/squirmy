@@ -139,7 +139,7 @@ export function buildWebShardCommands(index, total, config = LANES.web) {
     throw new Error(`Sharded web lane requires exactly one workspace, got ${workspaces.length}.`)
   }
   const [workspace] = workspaces
-  const commands = [['exec', '-w', workspace, '--', 'vitest', 'run', `--shard=${index}/${total}`]]
+  const commands = [['exec', '--no', '-w', workspace, '--', 'vitest', 'run', `--shard=${index}/${total}`]]
   if (index === total && config.zoneScriptOnLastShard) {
     commands.push(['run', config.zoneScriptOnLastShard, '-w', workspace])
   }
