@@ -24,6 +24,12 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          install-args: --include=dev --workspaces=false
+          ignore-scripts: 'true'
+          cache-node-modules: 'true'
+          cache-scope: root
+          save-cache: 'false'
 
       - name: Lint
         run: npm run lint
@@ -37,6 +43,11 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          skip-electron-download: 'true'
+          cache-node-modules: 'true'
+          cache-scope: all
+          save-cache: ${{ github.event_name == 'push' }}
 
       - name: Typecheck
         run: npm run typecheck
@@ -50,6 +61,11 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          skip-electron-download: 'true'
+          cache-node-modules: 'true'
+          cache-scope: all
+          save-cache: 'false'
 
       - name: Build
         run: npm run build
@@ -64,6 +80,13 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          install-args: --include=dev --workspaces=false
+          ignore-scripts: 'true'
+          rebuild-packages: esbuild
+          cache-node-modules: 'true'
+          cache-scope: root
+          save-cache: ${{ github.event_name == 'push' }}
 
       - name: Docs
         run: npm run docs:build && npm run docs:check

@@ -10,17 +10,125 @@ inputs:
     description: Whether to run npm clean-install
     required: false
     default: 'true'
+  install-args:
+    description: Extra arguments for npm clean-install (for example, --include=dev --workspaces=false)
+    required: false
+    default: ''
+  ignore-scripts:
+    description: Pass --ignore-scripts to npm clean-install
+    required: false
+    default: 'false'
+  rebuild-packages:
+    description: Space-separated package names to pass to npm rebuild after install on cache miss
+    required: false
+    default: ''
+  skip-electron-download:
+    description: Set ELECTRON_SKIP_BINARY_DOWNLOAD=1 during install
+    required: false
+    default: 'false'
+  cache-node-modules:
+    description: Cache installed node_modules instead of restoring the npm tarball cache on every run
+    required: false
+    default: 'false'
+  cache-scope:
+    description: Cache namespace and path layout ('all' for full workspaces, 'root' for --workspaces=false)
+    required: false
+    default: 'all'
+  save-cache:
+    description: Save the node_modules cache on miss (set only on push from a single writer per scope)
+    required: false
+    default: 'false'
 
 runs:
   using: composite
   steps:
+    # Default path: identical to previous behavior for Tests, Release, TestFlight, and other callers.
     - name: Set up Node.js
+      if: inputs.cache-node-modules != 'true'
       uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
       with:
         node-version: ${{ inputs.node-version }}
         cache: npm
 
-    - name: Install dependencies
-      if: inputs.install == 'true'
+    # Fast path: skip restoring ~/.npm when restoring node_modules directly.
+    - name: Set up Node.js (node_modules cache)
+      if: inputs.cache-node-modules == 'true'
+      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Restore root node_modules cache
+      id: nm_cache_root
+      if: inputs.install == 'true' && inputs.cache-node-modules == 'true' && inputs.cache-scope == 'root'
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: node_modules
+        key: node-modules-v1-${{ runner.os }}-${{ runner.arch }}-node${{ inputs.node-version }}-root-${{ hashFiles('package-lock.json') }}
+
+    - name: Restore workspace node_modules cache
+      id: nm_cache_all
+      if: inputs.install == 'true' && inputs.cache-node-modules == 'true' && inputs.cache-scope != 'root'
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: |
+          node_modules
+          apps/*/node_modules
+          packages/*/node_modules
+          adapters/*/node_modules
+        key: node-modules-v1-${{ runner.os }}-${{ runner.arch }}-node${{ inputs.node-version }}-${{ inputs.cache-scope }}-el${{ inputs.skip-electron-download }}-${{ hashFiles('package-lock.json', 'patches/**') }}
+
+    - name: Install dependencies (default)
+      if: inputs.install == 'true' && inputs.cache-node-modules != 'true' && inputs.install-args == '' && inputs.ignore-scripts != 'true' && inputs.skip-electron-download != 'true' && inputs.rebuild-packages == ''
       shell: bash
       run: npm clean-install
+
+    - name: Install dependencies
+      if: >-
+        inputs.install == 'true' &&
+        (
+          (inputs.cache-node-modules != 'true' && (inputs.install-args != '' || inputs.ignore-scripts == 'true' || inputs.skip-electron-download == 'true' || inputs.rebuild-packages != '')) ||
+          (inputs.cache-node-modules == 'true' && inputs.cache-scope == 'root' && steps.nm_cache_root.outputs.cache-hit != 'true') ||
+          (inputs.cache-node-modules == 'true' && inputs.cache-scope != 'root' && steps.nm_cache_all.outputs.cache-hit != 'true')
+        )
+      shell: bash
+      env:
+        INSTALL_ARGS: ${{ inputs.install-args }}
+        IGNORE_SCRIPTS: ${{ inputs.ignore-scripts }}
+        REBUILD_PACKAGES: ${{ inputs.rebuild-packages }}
+        SKIP_ELECTRON_DOWNLOAD: ${{ inputs.skip-electron-download }}
+      run: |
+        set -euo pipefail
+        if [[ "$SKIP_ELECTRON_DOWNLOAD" == "true" ]]; then
+          export ELECTRON_SKIP_BINARY_DOWNLOAD=1
+        fi
+        args=(clean-install --no-audit --no-fund)
+        if [[ "$IGNORE_SCRIPTS" == "true" ]]; then
+          args+=(--ignore-scripts)
+        fi
+        if [[ -n "$INSTALL_ARGS" ]]; then
+          read -r -a extra_args <<< "$INSTALL_ARGS"
+          args+=("${extra_args[@]}")
+        fi
+        npm "${args[@]}"
+        if [[ -n "$REBUILD_PACKAGES" ]]; then
+          read -r -a rebuild_args <<< "$REBUILD_PACKAGES"
+          npm rebuild "${rebuild_args[@]}"
+        fi
+
+    - name: Save root node_modules cache
+      if: inputs.install == 'true' && inputs.cache-node-modules == 'true' && inputs.cache-scope == 'root' && inputs.save-cache == 'true' && steps.nm_cache_root.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: node_modules
+        key: ${{ steps.nm_cache_root.outputs.cache-primary-key }}
+
+    - name: Save workspace node_modules cache
+      if: inputs.install == 'true' && inputs.cache-node-modules == 'true' && inputs.cache-scope != 'root' && inputs.save-cache == 'true' && steps.nm_cache_all.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: |
+          node_modules
+          apps/*/node_modules
+          packages/*/node_modules
+          adapters/*/node_modules
+        key: ${{ steps.nm_cache_all.outputs.cache-primary-key }}
