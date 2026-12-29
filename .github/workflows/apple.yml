@@ -104,7 +104,7 @@ jobs:
           app_bytes=$(stat -f %z "$app/Squirmy")
           app_sha=$(shasum -a 256 "$app/Squirmy" | awk '{print $1}')
           dsym_count=$(grep -c '^GenerateDSYMFile ' "$build_log" || true)
-          echo "Simulator build evidence (${{ matrix.platform }}): elapsed=${elapsed}s debug_format=dwarf dsym_runs=${dsym_count} jsbundle_bytes=${bundle_bytes} binary_bytes=${app_bytes} binary_sha256=${app_sha:0:12}"
+          echo "::notice::Simulator build evidence (${{ matrix.platform }}): elapsed=${elapsed}s debug_format=dwarf dsym_runs=${dsym_count} jsbundle_bytes=${bundle_bytes} binary_bytes=${app_bytes} binary_sha256=${app_sha:0:12}"
 
       # The watch app and its widgets, from apps/watch, inside the phone app with the phone's bundle id.
       - name: Check the embedded Apple Watch app
@@ -223,7 +223,7 @@ jobs:
           pods_libtool=$(grep -cE "^Libtool .*from project 'Pods'" "$build_log" || true)
           pods_compat=$(grep -cF 'PhaseScriptExecution Copy\ generated\ compatibility\ header' "$build_log" || true)
           dsym_count=$(grep -c '^GenerateDSYMFile ' "$build_log" || true)
-          echo "Non-Clip rebuild evidence: elapsed=${elapsed}s skip_bundling=${skip_bundling} react_host_compiled=${react_host_compiled} pods_swift=${pods_swift} pods_c=${pods_c} pods_libtool=${pods_libtool} pods_compat_headers=${pods_compat} dsym_runs=${dsym_count} binary_bytes=${before_bytes}->${after_bytes} binary_sha256=${before_sha:0:12}->${after_sha:0:12}"
+          echo "::notice::Non-Clip rebuild evidence: elapsed=${elapsed}s skip_bundling=${skip_bundling} react_host_compiled=${react_host_compiled} pods_swift=${pods_swift} pods_c=${pods_c} pods_libtool=${pods_libtool} pods_compat_headers=${pods_compat} dsym_runs=${dsym_count} binary_bytes=${before_bytes}->${after_bytes} binary_sha256=${before_sha:0:12}->${after_sha:0:12}"
 
   audio-engine:
     # The native audio engine's core (decoders, byte cache, timeline, feed loop) needs no app:
