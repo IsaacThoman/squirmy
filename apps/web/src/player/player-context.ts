@@ -95,6 +95,8 @@ export type PlayerControls = {
   seek: (positionMs: number) => void
   /** Sets a device's volume; by default the device that plays. */
   setVolume: (volume: number, deviceId?: string) => void
+  /** Changes the playing device by five percentage points, including any unsent adjustment. */
+  stepVolume: (direction: 1 | -1) => void
   setShuffle: (value: boolean) => void
   cycleRepeat: () => void
   setAutoplay: (value: boolean) => void

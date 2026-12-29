@@ -361,6 +361,35 @@ describe('the persisted cache', () => {
     expect(await restoreQueryCache(new QueryClient())).toBe(false)
   })
 
+  it.each(['session first', 'storage first'])('keeps the old account’s pages out of a new session (%s)', async order => {
+    const { startPersisting, restoreQueryCache } = await load()
+    const { meQuery } = await import('@/auth/session')
+    const { fakeServices } = await import('@/test/fake-services')
+    const before = new QueryClient()
+    signedIn(before)
+    const stop = startPersisting(before)
+    before.setQueryData(queryKeys.home(), home)
+    const detail = album('blue-hour')
+    before.setQueryData(queryKeys.album(detail.id), detail)
+    hide()
+    await vi.waitFor(() => expect(storage.stores.get('entries')?.size).toBe(1))
+    stop()
+
+    const after = new QueryClient()
+    const next = users[1]!
+    const { services } = fakeServices({ user: next })
+    const check = () => after.fetchQuery(meQuery(services.api, after))
+    if (order === 'session first') await check()
+    await restoreQueryCache(after)
+    if (order === 'storage first') {
+      expect(after.getQueryData(queryKeys.home())).toEqual(home)
+      await check()
+    }
+    expect(after.getQueryData(queryKeys.me())).toEqual(next)
+    expect(after.getQueryData(queryKeys.home())).toBeUndefined()
+    expect(after.getQueryData(queryKeys.album(detail.id))).toBeUndefined()
+  })
+
   it('opens only the record of whoever used the browser last', async () => {
     const { startPersisting } = await load()
     const client = new QueryClient()

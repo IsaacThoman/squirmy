@@ -64,6 +64,7 @@ type Runtime = {
   api: Api;
   client: SessionClient; device: ClientDevice; engine: AppEngine; loading: LoadingWatch; seeks: PendingSeek;
   isOffline: () => boolean;
+  hasLocalFile: (trackId: string) => boolean;
   updateStreamQuality: () => void;
   /** The engine turns quiet songs up with normalization, which takes its limiter. */
   boosts: boolean;
@@ -75,7 +76,7 @@ type Runtime = {
 export type PlayOptions = { start?: number; shuffle?: boolean; context?: PlaybackContext; prepare?: boolean };
 
 /** A command that starts new audio, which CarPlay and Siri start on this phone. */
-type StartHereCommand = Extract<SessionCommand, { type: 'playTracks' | 'playQueueEntry' }>;
+type StartHereCommand = Extract<SessionCommand, { type: 'playTracks' | 'playQueueEntry' | 'play' }>;
 
 /** Two failures this close together mean the server, not the file, is the problem. */
 const errorSkipWindowMs = 8000;
@@ -287,6 +288,10 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           return playableSeeds(songs, 0, song => Boolean(playable.current?.canPlay(song))).seeds;
         },
       });
+      const hasLocalFile = (id: string) => {
+        const { downloads, cache } = live.current;
+        return Boolean((downloads?.isDownloaded(id) || cache?.has(id)) && playable.current?.fileAllowed(id));
+      };
       const client: SessionClient = new SessionClient({
         transport: local ?? createSocketTransport(socket!),
         device,
@@ -301,6 +306,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         },
         player: {
           engine: adaptivePlayback(engine, abr, () => performance.now(), () => client.forgetPlayback()),
+          // Starting even a muted output activates AVAudioSession before the transfer.
+          prepareHandoffPaused: Platform.OS === 'ios',
           baseUrl: serverUrl,
           canBoost: engine.canBoost,
           limiter: engine.limiter,
@@ -312,12 +319,14 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           normalization: live.current.normalization,
           normalizationTarget: live.current.normalizationTarget,
           onLoadError: (entry, error, willRetry) => loadFailed(entry, error, willRetry),
+          onEngineError: (entry, message) => failed(entry.id, message),
           // Evict any cached stream (and recheck downloads) from an earlier format before `resolvePlayback` loads a newly fetched entry.
           onEntryReady: trackIds => {
             live.current.cache?.forget(trackIds);
             live.current.downloads?.recheck(trackIds);
           },
           resolvePlayback: async entry => {
+            const connecting = client.getSnapshot().connection !== 'online';
             // Downloads and the streaming cache read their indexes off the JavaScript thread at
             // launch; a song started meanwhile still plays from its file.
             await Promise.all([live.current.downloads?.ready, live.current.cache?.ready]);
@@ -341,7 +350,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
                     return { ...descriptor, cacheKey: cache?.streamKey(item, quality, descriptor) ?? null };
                   });
               },
-            }, offline);
+            }, offline || (connecting && hasLocalFile(entry.trackId)));
           },
         },
       });
@@ -494,9 +503,13 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const stopHolding = client.subscribe(holdWhilePlaying);
       const stopHoldingEngine = engine.subscribe(holdWhilePlaying);
 
-      // A song the server just fetched has its album and cover now; the summary shown since
-      // it was queued has neither, so the player and the lock screen would keep a blank cover.
-      const stopRefreshing = refreshFetchedTracks(client, tracks);
+      // A server fetch can add an album and cover. Opening a local copy while disconnected
+      // also changes the current entry to ready, but there is no new server summary.
+      const stopRefreshing = refreshFetchedTracks(client, {
+        refresh: (trackId, albumId) => {
+          if (!live.current.offline && client.getSnapshot().connection === 'online') tracks.refresh(trackId, albumId);
+        },
+      });
 
       // What to say when the server could not fetch songs, worded as on the web (`createNoticeReporter`).
       const notices = createNoticeReporter({
@@ -542,10 +555,12 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const skipToDownload = (pauseIfNone: boolean) => {
         const { session, queue, isActiveDevice } = client.getSnapshot();
         const current = session.current;
-        const { downloads, cache } = live.current;
-        const onPhone = (trackId: string) => Boolean(downloads?.isDownloaded(trackId) || cache?.has(trackId));
-        if (!isActiveDevice || !current || onPhone(current.trackId)) return false;
-        const target = nextDownloaded({ ...queue, autoplay: session.autoplay }, onPhone);
+        if (!isActiveDevice || !session.playing || !current) return false;
+        if (!current.blocked && current.state !== 'failed' && hasLocalFile(current.trackId)) {
+          if (current.state === 'preparing') client.playLocalFile(current.id);
+          return false;
+        }
+        const target = nextDownloaded({ ...queue, ...session }, hasLocalFile);
         if (!target && !pauseIfNone) return false;
         // With nothing left to play, the song itself can't: an aside about it (`PlaybackStatus`).
         if (!toldOffline) {
@@ -554,7 +569,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
             target ? undefined : { lasting: true, aside: true, entryId: current.id },
           );
         }
-        toldOffline = true;
+        // A transient network error can skip a song without ever entering offline mode.
+        toldOffline = live.current.offline;
         send(target ? { type: 'playQueueEntry', entryId: target.id } : { type: 'pause' });
         return true;
       };
@@ -584,8 +600,10 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       });
 
       const failed = (entryId: string | null | undefined, message: string) => {
-        const { session, queue, connection } = client.getSnapshot();
-        if (external && !session.playing) return;
+        const { session, queue, connection, isActiveDevice } = client.getSnapshot();
+        // A muted handoff receiver reports preparation failure through SessionClient.
+        // Its engine can hold the exact entry still playing on the source.
+        if (!isActiveDevice || !session.playing) return;
         if (!matchesCurrentEntry(session.current, entryId) || (live.current.offline && skipToDownload(true))) return;
         const title = tracks.get(session.current.trackId, session.current.albumId)?.title;
         const notice = title ? { message: `Couldn’t play “${title}”`, detail: message } : { message };
@@ -598,9 +616,6 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           send({ type: 'pause' });
         }
       };
-      const stopErrors = engine.subscribe(event => {
-        if (event.type === 'error') failed(event.entryId, event.message);
-      });
       const loadFailed: NonNullable<SessionPlayer['onLoadError']> = (entry, error, willRetry) => {
         if (!willRetry) return failed(entry.id, refusalMessage(error));
         // A stream the phone can't reach: offline, a download plays instead. Otherwise
@@ -647,7 +662,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       followPlaying();
       holdWhilePlaying();
       setRuntime({
-        client, api, device, engine, loading, seeks, isOffline: () => live.current.offline, updateStreamQuality,
+        client, api, device, engine, loading, seeks, isOffline: () => live.current.offline, hasLocalFile, updateStreamQuality,
         boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
         crossfade: engine.crossfade === true,
       });
@@ -675,7 +690,6 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         }
         stopAudioSession();
         stopOutput();
-        stopErrors();
         onOffline.current = null;
         onLikes.current = null;
         stopWatching();
@@ -798,8 +812,17 @@ function createActions(runtime: Runtime | null, availability: AvailabilityRef) {
   };
   // `playHere` makes this phone the output in the same command that starts the new audio.
   const startHere = (command: StartHereCommand) => {
-    if (!runtime) return false;
-    return Boolean(send({ ...command, playHere: true }));
+    if (!runtime || !send({ ...command, playHere: true })) return false;
+    // A command id alone doesn't mean the reducer could play the requested entry.
+    const { session, isActiveDevice, connection } = runtime.client.getSnapshot();
+    const entry = session.current;
+    if (!isActiveDevice || !session.playing || !entry || entry.blocked || entry.state === 'failed') return false;
+    if (command.type === 'playQueueEntry' && entry.id !== command.entryId) return false;
+    // A car can select a local song before the socket's hello or the offline timer.
+    if (connection !== 'online' && runtime.hasLocalFile(entry.trackId)) {
+      runtime.client.playLocalFile(entry.id);
+    }
+    return true;
   };
   const tracksCommand = (tracks: readonly TrackSummary[], { start, shuffle, context, prepare }: PlayOptions, playHere = false) => {
     const byName = start !== undefined && !shuffle;
@@ -855,15 +878,20 @@ function createActions(runtime: Runtime | null, availability: AvailabilityRef) {
       if (!runtime) return false;
       const { queue, session: current } = runtime.client.getSnapshot();
       const entry = [...queue.manual, ...queue.queue, ...queue.autoplayQueue].find(entry => entry.id === entryId);
-      return Boolean(entry && entry.trackId === track.id && canPlay(track) && entry.state !== 'failed' && (current.autoplay || !queue.autoplayQueue.includes(entry))
+      return Boolean(entry && entry.trackId === track.id && !entry.blocked && canPlay(track) && entry.state !== 'failed' && (current.autoplay || !queue.autoplayQueue.includes(entry))
         && startHere({ type: 'playQueueEntry', entryId }));
     },
     resumeHere: () => {
       if (!runtime) return false;
       const { session: current, queue } = runtime.client.getSnapshot();
-      if (!current.current && !queue.manual.length && !queue.queue.length && !(current.autoplay && queue.autoplayQueue.length)) return false;
       if (current.playing && current.activeDeviceId !== runtime.device.id) return false;
-      return Boolean(send({ type: 'play', playHere: true }));
+      const entry = current.current;
+      if (entry && !entry.blocked && entry.state !== 'failed') {
+        if (runtime.isOffline() && !runtime.hasLocalFile(entry.trackId)) return false;
+      } else if (runtime.isOffline() ? !nextDownloaded({ ...current, ...queue }, runtime.hasLocalFile) : !hasNextPlayable({ ...current, ...queue })) {
+        return false;
+      }
+      return startHere({ type: 'play' });
     },
     /** Plays one track now and keeps the queue: it goes to the front, then playback moves to it. */
     playNow: (track: TrackSummary) => {
@@ -1101,7 +1129,7 @@ export function useSessionSelection<T>(select: (snapshot: SessionClientSnapshot)
  * The session client for a request from outside the app (Siri, Shortcuts, a widget's button):
  * null until it runs. `settled` resolves true once every command made has reached the server
  * and, for `playback`, once the music sounds here or another device was told to play; false
- * if that took longer than `timeoutMs`.
+ * if the client shuts down or the wait exceeds `timeoutMs`.
  */
 export function useSessionRuntime() {
   const runtime = useContext(RuntimeContext);
@@ -1116,7 +1144,8 @@ export function useSessionRuntime() {
 }
 
 export type SettleRuntime = {
-  client: Pick<SessionClient, 'getSnapshot' | 'subscribe' | 'save'> & Partial<Pick<SessionClient, 'hasUnackedCommands' | 'onCommandSettled'>>;
+  client: Pick<SessionClient, 'getSnapshot' | 'subscribe' | 'save'>
+    & Partial<Pick<SessionClient, 'hasUnackedCommands' | 'onCommandSettled' | 'isDisposed'>>;
   engine: Pick<PlayerEngine, 'getStatus' | 'subscribe'>;
   loading: { subscribe: (listener: () => void) => () => void };
   isOffline: () => boolean;
@@ -1125,6 +1154,7 @@ export type SettleRuntime = {
 export function settled(runtime: SettleRuntime, wait: 'command' | 'playback', timeoutMs: number): Promise<boolean> {
   let sawErrorEntryId: string | null = null;
   const evaluate = (): 'wait' | 'done' | 'abort' => {
+    if (runtime.client.isDisposed?.()) return 'abort';
     const { connection, session, isActiveDevice } = runtime.client.getSnapshot();
     const offline = runtime.isOffline();
     if (offline && !isActiveDevice) return 'abort';

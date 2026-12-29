@@ -154,7 +154,7 @@ export function StartCanvas({ picked, onToggle, onTemplate }: {
 function ArtistBubble({ artist, selected, disabled, onPress }: { artist: StarterArtist; selected: boolean; disabled: boolean; onPress: () => void }) {
   const colors = useM3Colors();
   return <View style={styles.bubbleCell}>
-    <Touchable radius={shape.full} contentColor={colors.onSurface} disabled={disabled}
+    <Touchable radius={shape.small} contentColor={colors.onSurface} disabled={disabled}
       onPress={() => {
         if (selected) haptics.toggleOff();
         else haptics.toggleOn();

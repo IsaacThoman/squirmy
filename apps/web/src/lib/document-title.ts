@@ -49,6 +49,14 @@ export function useDocumentTitle(song: Song | null, playing: boolean) {
   const title = documentTitle(page, song, playing)
   useEffect(() => {
     document.title = title
+    // On Back/Forward, Chromium can restore a history entry's old tab label
+    // while document.title still has the current song. A same-value write is ignored.
+    const restore = () => {
+      document.title = ''
+      document.title = title
+    }
+    window.addEventListener('popstate', restore)
+    return () => window.removeEventListener('popstate', restore)
   }, [title])
   useEffect(() => () => { document.title = 'Squirmy' }, [])
 }

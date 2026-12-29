@@ -15,6 +15,47 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    # Conservative change routing for pull requests targeting `dev`.
+    # Skips immediately (0s, 0 runner slots) on pushes to dev/main, workflow_dispatch,
+    # and PRs targeting main so full checks and on-push cache writers run unconditionally.
+    name: Changes
+    if: github.event_name == 'pull_request' && github.base_ref == 'dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      typecheck: ${{ steps.detect.outputs.typecheck }}
+      build: ${{ steps.detect.outputs.build }}
+      docs: ${{ steps.detect.outputs.docs }}
+      image: ${{ steps.detect.outputs.image }}
+      test_server: ${{ steps.detect.outputs.test_server }}
+      test_web: ${{ steps.detect.outputs.test_web }}
+      test_client: ${{ steps.detect.outputs.test_client }}
+    steps:
+      - name: Check out manifests and change detector
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout: |
+            /package.json
+            /*/package.json
+            /*/*/package.json
+            /scripts/ci-test-lanes.mjs
+            /scripts/ci-changes.mjs
+            /scripts/run-workspaces.mjs
+            /.github/actions/ci-changes/
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.23.0
+
+      - name: Detect affected jobs
+        id: detect
+        uses: ./.github/actions/ci-changes
+
   lint:
     name: Lint
     runs-on: ubuntu-24.04
@@ -24,12 +65,22 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          install-args: --include=dev --workspaces=false
+          ignore-scripts: 'true'
+          rebuild-packages: esbuild
+          cache-node-modules: 'true'
+          cache-scope: root
+          save-cache: 'false'
 
       - name: Lint
         run: npm run lint
 
   typecheck:
     name: Typecheck
+    needs:
+      - changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.typecheck != 'false') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
@@ -37,12 +88,23 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          skip-electron-download: 'true'
+          cache-node-modules: 'true'
+          cache-scope: all
+          save-cache: ${{ github.event_name == 'push' }}
 
       - name: Typecheck
-        run: npm run typecheck
+        run: node scripts/run-workspaces.mjs typecheck
+
+      - name: Test workspace runner
+        run: node --test scripts/run-workspaces.test.mjs
 
   build:
     name: Build
+    needs:
+      - changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.build != 'false') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
@@ -50,13 +112,36 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          skip-electron-download: 'true'
+          cache-node-modules: 'true'
+          cache-scope: all
+          save-cache: 'false'
 
       - name: Build
-        run: npm run build
+        run: node scripts/run-workspaces.mjs build
+
+      - name: Upload prebuilt app artifacts for main releases
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: server-app-dist
+          path: |
+            packages/contracts/dist
+            packages/client-core/dist
+            apps/server/dist
+            apps/web/dist
+            adapters/*/dist
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 1
 
   docs:
     # VitePress fails on links to missing pages; docs:check catches missing #anchors.
     name: Docs
+    needs:
+      - changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.docs != 'false') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
@@ -64,46 +149,324 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          install-args: --include=dev --workspaces=false
+          ignore-scripts: 'true'
+          rebuild-packages: esbuild
+          cache-node-modules: 'true'
+          cache-scope: root
+          save-cache: ${{ github.event_name == 'push' }}
 
       - name: Docs
         run: npm run docs:build && npm run docs:check
 
-  test:
-    name: Tests
+  test-server:
+    name: Tests (server ${{ matrix.shard }}/3)
+    needs:
+      - changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.test_server != 'false') }}
     runs-on: ubuntu-24.04
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_PASSWORD: squirmy
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     env:
-      SQUIRMY_TEST_DATABASE_URL: postgres://postgres:squirmy@localhost:5432/postgres
+      SQUIRMY_TEST_DATABASE_URL: postgres://postgres:squirmy@127.0.0.1:5432/postgres
+      PG_CONTAINER_NAME: squirmy-ci-pg-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
     steps:
+      - name: Prefetch Postgres image
+        run: |
+          rm -f "$RUNNER_TEMP/postgres-pull.status" "$RUNNER_TEMP/postgres-pull.status.tmp" "$RUNNER_TEMP/postgres-pull.log" "$RUNNER_TEMP/postgres-prefetch.ms" "$RUNNER_TEMP/postgres-timing.ms"
+          now_ms=$(date +%s%3N 2>/dev/null || true)
+          [[ "$now_ms" =~ ^[0-9]+$ ]] || now_ms="$(date +%s)000"
+          printf '%s\n' "$now_ms" > "$RUNNER_TEMP/postgres-prefetch.ms"
+          (
+            set +e
+            status=1
+            for attempt in 1 2 3; do
+              if timeout --kill-after=5s 60s docker pull --quiet postgres:17; then status=0; break; else status=$?; fi
+              (( attempt < 3 )) && sleep $(( attempt * 3 ))
+            done
+            printf '%s\n' "$status" > "$RUNNER_TEMP/postgres-pull.status.tmp"
+            mv "$RUNNER_TEMP/postgres-pull.status.tmp" "$RUNNER_TEMP/postgres-pull.status"
+          ) > "$RUNNER_TEMP/postgres-pull.log" 2>&1 < /dev/null &
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install audio tools
-        run: bash .github/scripts/setup-audio-tools.sh
+      - name: Resolve audio tools cache key
+        id: audio_tools_key
+        run: |
+          os_ver=$(. /etc/os-release && echo "${VERSION_ID:-ubuntu}")
+          echo "key=audio-tools-debs-${RUNNER_OS}-${RUNNER_ARCH}-${os_ver}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore audio tools cache
+        id: audio_tools_cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/audio-tools-debs
+          key: ${{ steps.audio_tools_key.outputs.key }}-${{ hashFiles('.github/scripts/setup-audio-tools.sh') }}
+
+      - name: Start installing audio tools
+        env:
+          AUDIO_TOOLS_CACHE_DIR: ${{ runner.temp }}/audio-tools-debs
+        run: |
+          (
+            set +e
+            bash .github/scripts/setup-audio-tools.sh
+            status=$?
+            printf '%s\n' "$status" > "$RUNNER_TEMP/audio-tools.status.tmp"
+            mv "$RUNNER_TEMP/audio-tools.status.tmp" "$RUNNER_TEMP/audio-tools.status"
+          ) > "$RUNNER_TEMP/audio-tools.log" 2>&1 < /dev/null &
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          skip-electron-download: 'true'
+          cache-node-modules: 'true'
+          cache-scope: all
+          save-cache: 'false'
 
-      - name: Test
-        run: npm test
+      - name: Verify test lane coverage
+        if: matrix.shard == 1
+        run: node --test scripts/ci-test-lanes.test.mjs
 
-  image:
-    name: Docker image
+      - name: Wait for audio tools
+        timeout-minutes: 10
+        run: |
+          for _ in $(seq 540); do test -s "$RUNNER_TEMP/audio-tools.status" && break; sleep 1; done
+          cat "$RUNNER_TEMP/audio-tools.log"
+          test -s "$RUNNER_TEMP/audio-tools.status" || { echo "::error::setup-audio-tools.sh did not finish in 540s"; exit 1; }
+          exit "$(cat "$RUNNER_TEMP/audio-tools.status")"
+
+      # Single-writer save on push keeps PR fan-out from evicting shared caches.
+      - name: Save audio tools cache
+        if: github.event_name == 'push' && matrix.shard == 1 && steps.audio_tools_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/audio-tools-debs
+          key: ${{ steps.audio_tools_cache.outputs.cache-primary-key }}
+
+      - name: Start disposable Postgres
+        timeout-minutes: 7
+        run: |
+          set -euo pipefail
+          now_ms() { local t; t=$(date +%s%3N 2>/dev/null || true); [[ "$t" =~ ^[0-9]+$ ]] && printf '%s' "$t" || printf '%s000' "$(date +%s)"; }
+          start_ms=$(now_ms)
+          rm -f "$RUNNER_TEMP/postgres-timing.ms"
+          for _ in $(seq 240); do test -s "$RUNNER_TEMP/postgres-pull.status" && break; sleep 1; done
+          pull_status=$(tr -d '[:space:]' < "$RUNNER_TEMP/postgres-pull.status" 2>/dev/null || true)
+          if [[ "$pull_status" != "0" ]]; then
+            echo "::error::postgres:17 prefetch failed (status=${pull_status:-timeout})"
+            cat "$RUNNER_TEMP/postgres-pull.log" 2>/dev/null || true
+            exit 1
+          fi
+
+          psql_bin=$(command -v psql || find /usr/lib/postgresql -name psql -type f -print -quit 2>/dev/null || true)
+          if [[ -z "$psql_bin" ]]; then
+            echo "::error::psql client not found on PATH or under /usr/lib/postgresql"
+            exit 1
+          fi
+
+          timeout --kill-after=5s 30s docker run -d --pull=never \
+            --name "$PG_CONTAINER_NAME" -p 127.0.0.1:5432:5432 \
+            --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=2g \
+            -e POSTGRES_USER=postgres -e POSTGRES_DB=postgres -e POSTGRES_PASSWORD=squirmy \
+            postgres:17 \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+            -c checkpoint_timeout=1h -c work_mem=32MB >/dev/null
+
+          ready_sql="SELECT 1 WHERE current_database() = 'postgres' AND current_user = 'postgres' AND current_setting('server_version_num')::int BETWEEN 170000 AND 179999 AND NOT pg_is_in_recovery();"
+          ready_deadline=$(( SECONDS + 60 ))
+          for _ in $(seq 120); do
+            (( SECONDS >= ready_deadline )) && break
+            if state=$(timeout --kill-after=2s 5s docker inspect --format '{{.State.Status}}' "$PG_CONTAINER_NAME" 2>"$RUNNER_TEMP/postgres-inspect.err"); then
+              case "$state" in
+                exited|dead|paused|removing)
+                  echo "::error::Disposable Postgres container ${PG_CONTAINER_NAME} stopped (state=${state})"
+                  timeout --kill-after=2s 5s docker inspect --format 'Status={{.State.Status}} ExitCode={{.State.ExitCode}} Error={{.State.Error}}' "$PG_CONTAINER_NAME" 2>&1 || true
+                  timeout --kill-after=5s 10s docker logs --tail 200 "$PG_CONTAINER_NAME" 2>&1 || true
+                  exit 1
+                  ;;
+              esac
+              if [[ "$state" == "running" ]]; then
+                if ready_out=$(PGCONNECT_TIMEOUT=3 timeout --kill-after=2s 5s "$psql_bin" "$SQUIRMY_TEST_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "$ready_sql" 2>"$RUNNER_TEMP/postgres-ready.err"); then
+                  (( SECONDS >= ready_deadline )) && break
+                  if [[ "$ready_out" == "1" ]]; then
+                    ready_ms=$(now_ms)
+                    blocking_ms=$(( ready_ms >= start_ms ? ready_ms - start_ms : 0 ))
+                    prefetch_ms=$(tr -d '[:space:]' < "$RUNNER_TEMP/postgres-prefetch.ms" 2>/dev/null || true)
+                    if [[ "$prefetch_ms" =~ ^[0-9]+$ ]] && (( ready_ms >= prefetch_ms )); then
+                      total_ms=$(( ready_ms - prefetch_ms ))
+                    else
+                      total_ms=na
+                    fi
+                    printf '%s %s\n' "$blocking_ms" "$total_ms" > "$RUNNER_TEMP/postgres-timing.ms"
+                    echo "Disposable Postgres ready (${PG_CONTAINER_NAME}, start_ms=${blocking_ms}, total_ms=${total_ms})."
+                    exit 0
+                  fi
+                  echo "::error::Disposable Postgres readiness query returned unexpected result (${ready_out:-empty})"
+                  timeout --kill-after=5s 10s docker logs --tail 200 "$PG_CONTAINER_NAME" 2>&1 || true
+                  exit 1
+                fi
+              fi
+            fi
+            (( SECONDS >= ready_deadline )) && break
+            sleep 0.5
+          done
+          echo "::error::Disposable Postgres did not become ready over TCP within 60s (max 120 attempts)"
+          cat "$RUNNER_TEMP/postgres-inspect.err" 2>/dev/null || true
+          cat "$RUNNER_TEMP/postgres-ready.err" 2>/dev/null || true
+          timeout --kill-after=5s 10s docker logs --tail 200 "$PG_CONTAINER_NAME" 2>&1 || true
+          exit 1
+
+      - name: Test server shard ${{ matrix.shard }}/3
+        run: node scripts/ci-test-lanes.mjs server --shard ${{ matrix.shard }}/3
+
+      - name: Clean up disposable Postgres
+        if: always()
+        timeout-minutes: 2
+        run: |
+          timeout --kill-after=5s 15s docker rm -f "$PG_CONTAINER_NAME" >/dev/null 2>&1 || true
+          if [[ -n "${RUNNER_TEMP:-}" && -s "$RUNNER_TEMP/postgres-timing.ms" ]]; then
+            read -r start_ms total_ms extra < "$RUNNER_TEMP/postgres-timing.ms" 2>/dev/null || true
+            if [[ "${start_ms:-}" =~ ^[0-9]+$ && "${total_ms:-}" =~ ^([0-9]+|na)$ && -z "${extra:-}" ]]; then
+              echo "Disposable Postgres timing: start_ms=${start_ms} total_ms=${total_ms}"
+            fi
+          fi
+
+  test-web:
+    name: Tests (web ${{ matrix.shard }}/2)
+    needs:
+      - changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.test_web != 'false') }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js and install dependencies
+        uses: ./.github/actions/setup-node
+        with:
+          skip-electron-download: 'true'
+          cache-node-modules: 'true'
+          cache-scope: all
+          save-cache: 'false'
+
+      - name: Test web shard ${{ matrix.shard }}/2
+        run: node scripts/ci-test-lanes.mjs web --shard ${{ matrix.shard }}/2
+
+  test-client:
+    name: Tests (mobile & packages)
+    needs:
+      - changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.test_client != 'false') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js and install dependencies
+        uses: ./.github/actions/setup-node
+        with:
+          skip-electron-download: 'true'
+          cache-node-modules: 'true'
+          cache-scope: all
+          save-cache: 'false'
+
+      - name: Verify test lane coverage and CI scripts
+        run: node --test scripts/ci-test-lanes.test.mjs scripts/ci-changes.test.mjs scripts/ci-node-modules-key.test.mjs scripts/ci-test-postgres.test.mjs scripts/ci-release-gates.test.mjs scripts/setup-audio-tools.test.mjs
+
+      - name: Test mobile and packages
+        run: node scripts/ci-test-lanes.mjs client
+
+  test:
+    # Preserves the `Tests` check identity and the `release` job dependency.
+    # Runs with `always()` so cancelled, failed, or accidentally skipped upstream
+    # lanes fail closed. Only pull requests targeting `dev` may skip a test lane,
+    # and only when `changes` succeeded and explicitly emitted `false` for that lane.
+    name: Tests
+    if: ${{ always() }}
+    needs:
+      - changes
+      - test-server
+      - test-web
+      - test-client
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fail closed if workflow run was cancelled
+        if: ${{ cancelled() }}
+        run: |
+          echo "::error::Workflow run was cancelled." >&2
+          exit 1
+
+      - name: Require all expected test lanes to pass
+        if: ${{ !cancelled() }}
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          ROUTING_EXPECTED: ${{ github.event_name == 'pull_request' && github.base_ref == 'dev' }}
+        run: |
+          echo "routing_expected=${ROUTING_EXPECTED}"
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e --arg routing "$ROUTING_EXPECTED" '
+            . as $needs
+            | (keys | sort) == ["changes", "test-client", "test-server", "test-web"]
+            | . and (
+                if $routing == "true" then
+                  $needs.changes.result == "success"
+                  and (($needs.changes.outputs | type) == "object")
+                  and (
+                    [
+                      {job: "test-server", gate: "test_server"},
+                      {job: "test-web", gate: "test_web"},
+                      {job: "test-client", gate: "test_client"}
+                    ]
+                    | all(
+                        $needs[.job].result == "success"
+                        or (
+                          $needs[.job].result == "skipped"
+                          and ($needs.changes.outputs[.gate] // "") == "false"
+                        )
+                      )
+                  )
+                else
+                  $needs.changes.result == "skipped"
+                  and (
+                    ["test-server", "test-web", "test-client"]
+                    | all($needs[.].result == "success")
+                  )
+                end
+              )
+          ' > /dev/null
+
+  image:
+    name: Docker image
+    needs:
+      - changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.image != 'false') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Start PostgreSQL database in background
+        run: |
+          docker network create squirmy-ci
+          (
+            set +e
+            docker run -d --name postgres --network squirmy-ci \
+              -e POSTGRES_PASSWORD=squirmy \
+              -e POSTGRES_USER=squirmy \
+              -e POSTGRES_DB=squirmy \
+              postgres:17
+            rc=$?
+            printf '%s\n' "$rc" > "$RUNNER_TEMP/postgres.status.tmp"
+            mv "$RUNNER_TEMP/postgres.status.tmp" "$RUNNER_TEMP/postgres.status"
+          ) > "$RUNNER_TEMP/postgres.log" 2>&1 < /dev/null &
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
@@ -114,18 +477,36 @@ jobs:
           context: .
           load: true
           tags: squirmy:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=ci-image
+          # Write BuildKit cache only on branch pushes so PR runs never evict the shared base cache.
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=ci-image' || '' }}
 
       - name: Start it with a database and wait for /ready
         run: |
-          docker network create squirmy-ci
-          docker run -d --name postgres --network squirmy-ci -e POSTGRES_PASSWORD=squirmy -e POSTGRES_USER=squirmy -e POSTGRES_DB=squirmy postgres:17
-          for attempt in $(seq 1 30); do docker exec postgres pg_isready -U squirmy -d squirmy && break; sleep 1; done
+          for attempt in $(seq 1 120); do
+            if [ -s "$RUNNER_TEMP/postgres.status" ]; then break; fi
+            sleep 0.5
+          done
+          if [ ! -s "$RUNNER_TEMP/postgres.status" ] || [ "$(cat "$RUNNER_TEMP/postgres.status")" != "0" ]; then
+            cat "$RUNNER_TEMP/postgres.log" || true
+            exit 1
+          fi
+          pg_ready=0
+          for attempt in $(seq 1 150); do
+            if docker exec postgres pg_isready -U squirmy -d squirmy; then
+              pg_ready=1
+              break
+            fi
+            sleep 0.2
+          done
+          if [ "$pg_ready" != "1" ]; then
+            docker logs postgres || true
+            exit 1
+          fi
           docker run -d --name squirmy --network squirmy-ci -p 4747:4747 -e DATABASE_URL=postgres://squirmy:squirmy@postgres:5432/squirmy squirmy:ci
-          for attempt in $(seq 1 60); do
+          for attempt in $(seq 1 300); do
             if curl --silent --fail http://127.0.0.1:4747/ready; then exit 0; fi
-            sleep 1
+            sleep 0.2
           done
           docker logs squirmy
           exit 1
@@ -140,38 +521,44 @@ jobs:
 
       - name: Wait for the health check
         run: |
-          for attempt in $(seq 1 60); do
+          for attempt in $(seq 1 120); do
             status=$(docker inspect --format '{{.State.Health.Status}}' squirmy)
             if [ "$status" = healthy ]; then exit 0; fi
-            sleep 1
+            sleep 0.5
           done
           echo "Health status: $status"
           docker inspect --format '{{json .State.Health}}' squirmy
           exit 1
 
       # A source build such as Coolify's passes the commit it was built from.
+      # Reuse the local BuildKit cache populated moments ago without another GHA cache round trip.
       - name: Build the image with the source commit
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
-        with:
-          context: .
-          load: true
-          tags: squirmy:ci-commit
-          build-args: SOURCE_COMMIT=${{ github.sha }}
-          cache-from: type=gha
+        run: docker buildx build --load --build-arg "SOURCE_COMMIT=${GITHUB_SHA}" -t squirmy:ci-commit .
 
       - name: Check that it reports the commit
         run: |
           docker rm -f squirmy
           docker run -d --name squirmy --network squirmy-ci -p 4747:4747 -e DATABASE_URL=postgres://squirmy:squirmy@postgres:5432/squirmy squirmy:ci-commit
-          for attempt in $(seq 1 60); do
+          for attempt in $(seq 1 300); do
             if curl --silent --fail http://127.0.0.1:4747/ready; then break; fi
-            sleep 1
+            sleep 0.2
           done
           curl --silent --fail http://127.0.0.1:4747/api/v1/setup/status | tee /dev/stderr | grep -q "\"version\":\"dev+${GITHUB_SHA::7}\""
 
   release:
     name: Release
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Explicit status checks avoid GitHub Actions' implicit transitive `success()`,
+    # which skips `release` when `changes` is intentionally skipped on pushes to `main`.
+    if: >-
+      ${{ !failure() && !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.lint.result == 'success' &&
+      needs.typecheck.result == 'success' &&
+      needs.build.result == 'success' &&
+      needs.docs.result == 'success' &&
+      needs.test.result == 'success' &&
+      needs.image.result == 'success' }}
     needs:
       - lint
       - typecheck
@@ -196,8 +583,13 @@ jobs:
           # once its own checks pass.
           ref: ${{ github.sha }}
 
-      - name: Set up Node.js and install dependencies
+      - name: Set up Node.js
         uses: ./.github/actions/setup-node
+        with:
+          install: 'false'
+
+      - name: Install release dependencies
+        run: npm clean-install --ignore-scripts
 
       - name: Release
         id: release
@@ -208,7 +600,13 @@ jobs:
 
   docker:
     name: Docker
-    if: needs.release.outputs.version != ''
+    if: >-
+      ${{ !failure() && !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.release.result == 'success' &&
+      needs.image.result == 'success' &&
+      needs.release.outputs.version != '' }}
     needs: [release, image]
     runs-on: ubuntu-24.04
     permissions:
@@ -249,12 +647,19 @@ jobs:
           tags: |
             ghcr.io/isaacthoman/squirmy:${{ needs.release.outputs.version }}
             ghcr.io/isaacthoman/squirmy:latest
-          cache-from: type=gha
+          cache-from: |
+            type=gha
+            type=gha,scope=ci-image
           cache-to: type=gha,mode=max
 
   desktop-release:
     name: Client (${{ matrix.platform }} ${{ matrix.arch }})
-    if: needs.release.outputs.version != ''
+    if: >-
+      ${{ !failure() && !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.release.result == 'success' &&
+      needs.release.outputs.version != '' }}
     needs: release
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.platform == 'Windows' && 60 || 360 }}
@@ -292,9 +697,11 @@ jobs:
           node-version: 24.23.0
           cache: npm
 
-      - name: Install dependencies (macOS)
+      - name: Install desktop dependencies (macOS)
         if: matrix.platform == 'macOS'
-        run: npm clean-install
+        run: |
+          npm ci --ignore-scripts -w @squirmy/contracts -w @squirmy/client-core -w @squirmy/web -w @squirmy/desktop
+          npm rebuild electron esbuild macos-alias fs-xattr
 
       - name: Install desktop dependencies (Windows)
         if: matrix.platform == 'Windows'
@@ -302,7 +709,16 @@ jobs:
           npm ci --ignore-scripts -w @squirmy/contracts -w @squirmy/client-core -w @squirmy/web -w @squirmy/desktop
           npm rebuild electron esbuild electron-winstaller
 
-      - name: Build shared packages
+      - name: Download prebuilt shared packages
+        id: prebuilt_packages
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: server-app-dist
+          path: .
+
+      - name: Build shared packages (fallback)
+        if: steps.prebuilt_packages.outcome != 'success'
         run: npm run build:packages
 
       - name: Validate release credentials
@@ -379,6 +795,7 @@ jobs:
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           SQUIRMY_DESKTOP_RELEASE: 1
+          SQUIRMY_SKIP_DESKTOP_PREBUILD: 1
           RELEASE_VERSION: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
@@ -386,7 +803,7 @@ jobs:
             echo "Semantic-release produced an invalid version: ${RELEASE_VERSION}" >&2
             exit 1
           fi
-          npm version "${RELEASE_VERSION}" --workspace @squirmy/desktop --no-git-tag-version
+          npm version "${RELEASE_VERSION}" --workspace @squirmy/desktop --no-git-tag-version --no-workspaces-update
           npm run make -w @squirmy/desktop -- --arch=${{ matrix.arch }}
 
       - name: Verify signed application
@@ -448,6 +865,7 @@ jobs:
             apps/desktop/out/make/**/*.dmg
           if-no-files-found: error
           retention-days: 7
+          compression-level: 0
 
       - name: Clean up signing credentials
         if: always() && matrix.platform == 'macOS'
@@ -541,12 +959,13 @@ jobs:
         shell: pwsh
         env:
           SQUIRMY_DESKTOP_RELEASE: 1
+          SQUIRMY_SKIP_DESKTOP_PREBUILD: 1
           RELEASE_VERSION: ${{ needs.release.outputs.version }}
         run: |
           if ($env:RELEASE_VERSION -notmatch '^\d+\.\d+\.\d+$') {
             throw "Semantic-release produced an invalid version: $env:RELEASE_VERSION"
           }
-          npm version $env:RELEASE_VERSION --workspace @squirmy/desktop --no-git-tag-version
+          npm version $env:RELEASE_VERSION --workspace @squirmy/desktop --no-git-tag-version --no-workspaces-update
           npm run make -w @squirmy/desktop -- --platform=win32 --arch=${{ matrix.arch }}
 
       - name: Verify signed Windows application and installer
@@ -623,6 +1042,7 @@ jobs:
             apps/desktop/out/release/windows/${{ matrix.arch }}/RELEASES*
           if-no-files-found: error
           retention-days: 7
+          compression-level: 0
 
       # Each matrix leg publishes only its own verified assets. A failed sibling
       # must not withhold successful platforms from the GitHub release.
@@ -637,7 +1057,12 @@ jobs:
 
   server:
     name: Server
-    if: needs.release.outputs.version != ''
+    if: >-
+      ${{ !failure() && !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.release.result == 'success' &&
+      needs.release.outputs.version != '' }}
     needs: release
     permissions:
       contents: write
@@ -646,11 +1071,17 @@ jobs:
     with:
       version: ${{ needs.release.outputs.version }}
       publish_release: true
+      prebuilt_app_artifact: server-app-dist
     secrets: inherit
 
   testflight:
     name: TestFlight (${{ matrix.name }})
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release.outputs.version != ''
+    if: >-
+      ${{ !failure() && !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.release.result == 'success' &&
+      needs.release.outputs.version != '' }}
     needs: release
     runs-on: xcode-27
     timeout-minutes: 60
@@ -688,6 +1119,9 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          skip-electron-download: 'true'
+          install-args: '--prefer-offline'
 
       - name: Build shared packages
         run: npm run build:packages
@@ -705,9 +1139,77 @@ jobs:
             echo "SQUIRMY_IOS_BUILD_NUMBER=$(date -u +%s)"
           } >> "$GITHUB_ENV"
 
+      # Exact-only dependency cache self-contained on refs/heads/main (does not assume dev
+      # caches exist, and omits restore-keys so stale pod tarballs never accumulate).
+      - name: Restore CocoaPods and React Native cache
+        id: pods_cache
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/Library/Caches/ReactNative
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: testflight-pods-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json', 'apps/mobile/modules/**/*.podspec') }}
+
+      - name: Clean partial CocoaPods cache on restore error
+        if: steps.pods_cache.outcome != 'success'
+        run: rm -rf "$HOME/Library/Caches/ReactNative" "$HOME/Library/Caches/CocoaPods" "$HOME/.cocoapods/repos"
+
       - name: Generate the native ${{ matrix.name }} project
         working-directory: apps/mobile
-        run: npx expo prebuild --platform ios --clean
+        run: |
+          set -euo pipefail
+          start=$SECONDS
+          npx expo prebuild --platform ios --clean
+          echo "TestFlight prebuild timing (${{ matrix.name }}): prebuild=$((SECONDS - start))s pods_cache_hit=${{ steps.pods_cache.outputs.cache-hit || 'false' }}"
+
+      # Save immediately after successful prebuild (before signing secrets enter the job),
+      # using iOS as single writer to avoid duplicate saves across the matrix.
+      - name: Check CocoaPods and React Native cache size
+        id: pods_size
+        continue-on-error: true
+        if: >-
+          matrix.platform == 'ios' &&
+          steps.pods_cache.outcome == 'success' &&
+          steps.pods_cache.outputs.cache-hit != 'true' &&
+          steps.pods_cache.outputs.cache-primary-key != ''
+        run: |
+          pods_kb=0
+          for dir in "$HOME/Library/Caches/ReactNative" "$HOME/Library/Caches/CocoaPods" "$HOME/.cocoapods/repos"; do
+            if [ -d "$dir" ]; then
+              dir_kb=$(du -sk "$dir" 2>/dev/null | awk '{print $1}' || true)
+              pods_kb=$((pods_kb + ${dir_kb:-0}))
+            fi
+          done
+          pods_mb=$((pods_kb / 1024))
+          max_kb=${PODS_CACHE_MAX_KB:-1258291}
+          max_mb=$((max_kb / 1024))
+          echo "TestFlight CocoaPods+RN cache size: ${pods_mb} MB (${pods_kb} KB; limit: ${max_mb} MB)"
+          if [ "$pods_kb" -gt 0 ] && [ "$pods_kb" -le "$max_kb" ]; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Skipping TestFlight CocoaPods+RN cache save: measured ${pods_mb} MB (${pods_kb} KB; allowed: 1 KB..${max_mb} MB)."
+            echo "save=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save CocoaPods and React Native cache
+        if: >-
+          matrix.platform == 'ios' &&
+          steps.pods_cache.outcome == 'success' &&
+          steps.pods_cache.outputs.cache-hit != 'true' &&
+          steps.pods_cache.outputs.cache-primary-key != '' &&
+          steps.pods_size.outputs.save == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/Library/Caches/ReactNative
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: ${{ steps.pods_cache.outputs.cache-primary-key }}
 
       # Keep signing credentials out of npm, Expo prebuild and CocoaPods.
       - name: Archive and upload to TestFlight

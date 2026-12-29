@@ -3,7 +3,7 @@ import { Directory, DownloadTask, File, Paths } from 'expo-file-system';
 import * as Network from 'expo-network';
 import { fileSizes } from '../../modules/folders';
 import type { DownloadFiles, DownloadNetwork, Transfer } from './manager';
-import { fetchCoverFile, verifyMedia } from './mediaFile';
+import { fetchCoverFile, transferTotalTracker, verifyMedia } from './mediaFile';
 import type { NetworkKind } from './model';
 
 /** Downloads live in the app's documents, where the system never clears them. */
@@ -28,6 +28,7 @@ export function downloadFiles({ external = false } = {}): DownloadFiles {
     verifyAudio: external ? name => verifyMedia(file(name), 'audio') : undefined,
     transfer: (url, name, onProgress): Transfer => {
       let task: DownloadTask | null = null;
+      const trackTotal = transferTotalTracker();
       const done = (result: File | null) => result ? Number(file(name).size) : null;
       return {
         run: async () => {
@@ -36,7 +37,10 @@ export function downloadFiles({ external = false } = {}): DownloadFiles {
             sessionType: 'background',
             deferBackgroundSessionCompletion: true,
             // The native events carry 64-bit integers, which arrive as BigInt whatever the types say.
-            onProgress: ({ bytesWritten, totalBytes }) => onProgress(Number(bytesWritten), Number(totalBytes)),
+            onProgress: ({ bytesWritten, totalBytes }) => {
+              const written = Number(bytesWritten);
+              onProgress(written, trackTotal(written, Number(totalBytes)));
+            },
           });
           return done(await task.downloadAsync());
         },
