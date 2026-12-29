@@ -732,7 +732,9 @@ export class StreamingCache {
     const stream = this.streams.get(report.key);
     this.streams.delete(report.key);
     if (!stream || this.disposed) return this.discardOutsideBestEffort(report.uri);
-    void this.keepStream(stream, report.uri, report.bytes);
+    void this.keepStream(stream, report.uri, report.bytes).catch(error => {
+      if (!this.disposed) console.warn('[cache] couldn’t keep a finished stream', redactMediaUrls(error instanceof Error ? error.message : String(error)));
+    });
   }
 
   /** Keeps a file the engine streamed while it played, as if it had been fetched. */
@@ -759,10 +761,11 @@ export class StreamingCache {
       }
       if (job.cancelled || this.disposed) return;
       this.sizes.set(trackId, written);
-      if (await this.record({ trackId, albumId, quality, check: false }, descriptor, name, written, job)) this.pump();
+      await this.record({ trackId, albumId, quality, check: false }, descriptor, name, written, job);
     } finally {
       this.keeping.delete(job);
       this.discardTemp(job.file);
+      if (job.file === null && !this.disposed) this.pump();
     }
   }
 

@@ -1461,4 +1461,51 @@ describe('StreamingCache cancellation and cleanup', () => {
     expect(() => clearCase.cache.clear()).toThrow('explicit delete failed');
     clearCase.cache.dispose();
   });
+
+  it('catches replaced-file delete failure in keepStream, warns redacted, preserves the committed copy, advances pump and avoids retries', async () => {
+    const oldCopy = row(1, { fileId: id(999), bytes: 1000, playedAt: 50 });
+    const evictable = row(10, { bytes: 1000, playedAt: 10 });
+    const { cache, index, files, source, streams, settle } = await setup({
+      native: true,
+      seed: [oldCopy, evictable],
+      settings: { limitBytes: 2000 },
+    });
+    const baseRemove = files.remove.bind(files);
+    files.remove = (name: string) => {
+      if (name === oldCopy.file) throw new Error(`EBUSY removing ${name} https://music.test/api/v1/stream/${id(701)}?sig=secret`);
+      baseRemove(name);
+    };
+    const trackGate = Promise.withResolvers<TrackSummary>();
+    source.track.mockImplementationOnce(() => trackGate.promise);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const key1 = cache.streamKey(entry(1), 'original', descriptorFor(id(1), 'original', id(701), 1500))!;
+      streams.complete(key1, 1500);
+      await Promise.resolve();
+      // Playback moves off track 1 before record() discards oldCopy.file.
+      cache.setOutlook(outlook('active', 2, 3));
+      await settle();
+      trackGate.resolve(track(1));
+      await settle();
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]?.[0]).toContain('[cache]');
+      expect(String(warn.mock.calls[0]?.[1])).toContain('EBUSY');
+      expect(String(warn.mock.calls[0]?.[1])).not.toContain('sig=secret');
+      const committed = index.row(1);
+      expect(committed?.fileId).toBe(id(701));
+      expect(files.disk.has(committed!.file)).toBe(true);
+      // pump() still ran after commit: 1500 + 1000 > 2000 evicted track 10 and started track 3.
+      expect(index.row(10)).toBeUndefined();
+      expect(files.disk.has(evictable.file)).toBe(false);
+      expect(streams.active()).toContain(keyOf(3));
+      // No retry loop for track 1.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(source.describes.filter(item => item.startsWith('1:'))).toEqual([]);
+      expect(streams.prefetches.filter(item => item.key === key1)).toEqual([]);
+    } finally {
+      warn.mockRestore();
+      cache.dispose();
+    }
+  });
 });
