@@ -12,8 +12,9 @@ import { PlaylistReorder } from '../library/reorder';
 import { LibraryIndex } from '../library-store/model';
 import { attachLibraryStore } from '../library-store/registry';
 import { artist, track } from '../library-store/testRows';
+import { forgetSavedPages, stopRestoring } from './cache';
 import { HttpReach } from './reachability';
-import { LibraryProvider, useLibraryActions, useLikeFailure, useLiked, usePlaylistActions, useTrack, useTrackStore } from './library';
+import { LibraryProvider, useCustomMixActions, useLibraryActions, useLikeFailure, useLiked, usePlaylistActions, useTrack, useTrackStore } from './library';
 import { RealtimeProvider } from './realtime';
 
 const mocks = vi.hoisted(() => ({
@@ -65,7 +66,11 @@ vi.mock('./accountStorage', () => ({
     };
   },
 }));
-vi.mock('./cache', () => ({ forgetSavedPages: vi.fn() }));
+vi.mock('expo-sqlite/kv-store', () => ({ default: {} }));
+vi.mock('./cache', async importOriginal => ({
+  ...await importOriginal<typeof import('./cache')>(),
+  forgetSavedPages: vi.fn(),
+}));
 vi.mock('../library-store/hooks', () => ({ useLibraryStore: () => mocks.library }));
 
 class Socket extends EventEmitter {
@@ -559,6 +564,7 @@ describe('usePlaylistActions move serialization', () => {
   });
 
   afterEach(() => {
+    mocks.accountKey = 'http://localhost|u1';
     vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
@@ -587,6 +593,73 @@ describe('usePlaylistActions move serialization', () => {
       })),
     } as unknown as PlaylistDetail;
   }
+
+  function editingAccount() {
+    const client = new QueryClient();
+    const request = deferred();
+    const send = vi.fn(() => request.promise);
+    mocks.signedInApi.mockReturnValue({ userdata: { movePlaylistItem: send, deletePlaylist: send }, radio: { refreshMix: send } });
+    const playlist = queryKeys.playlist('pl-1');
+    const mix = queryKeys.mix('mix-1');
+    client.setQueryData(playlist, playlistWith('pl-1', ['a', 'b']));
+    const view = renderHook(() => ({ playlist: usePlaylistActions(), mix: useCustomMixActions() }), {
+      wrapper: ({ children }) => <QueryClientProvider client={client}><LibraryProvider>{children}</LibraryProvider></QueryClientProvider>,
+    });
+    const switchAccount = (render = true) => {
+      stopRestoring();
+      client.clear();
+      mocks.accountKey = 'http://localhost|u2';
+      mocks.signedInApi.mockReturnValue({ userdata: {}, radio: {} });
+      if (render) view.rerender();
+      // The same shared playlist can have different contents and permissions for the new listener.
+      const next = { ...playlistWith('pl-1', ['other']), role: 'viewer' };
+      client.setQueryData(playlist, next);
+      const invalidate = vi.spyOn(client, 'invalidateQueries');
+      return () => {
+        expect(client.getQueryData(playlist)).toEqual(next);
+        expect(client.getQueryData(mix)).toBeUndefined();
+        expect(invalidate).not.toHaveBeenCalled();
+        expect(forgetSavedPages).not.toHaveBeenCalled();
+        expect(announce).not.toHaveBeenCalled();
+      };
+    };
+    return { actions: view.result.current, request, send, switchAccount };
+  }
+
+  it.each(['accepted', 'refused'])('leaves the next account alone when a pending move is %s', async outcome => {
+    const { actions, request, send, switchAccount } = editingAccount();
+    await act(async () => actions.playlist.move('pl-1', 'a', 1));
+    expect(send).toHaveBeenCalledOnce();
+    const check = switchAccount();
+    await act(async () => {
+      if (outcome === 'accepted') request.resolve(playlistWith('pl-1', ['b', 'a']));
+      else request.reject(new Error('Refused'));
+    });
+    check();
+  });
+
+  it('keeps a late playlist deletion out of the next account’s memory and saved pages', async () => {
+    const { actions, request, send, switchAccount } = editingAccount();
+    let done!: Promise<unknown>;
+    await act(async () => { done = actions.playlist.remove('pl-1'); });
+    expect(send).toHaveBeenCalledOnce();
+    const check = switchAccount();
+    await act(async () => {
+      request.resolve();
+      await done;
+    });
+    check();
+  });
+
+  it.each([true, false])('keeps late mixes out after clearing the client (next account rendered: %s)', async render => {
+    const { actions, request, send, switchAccount } = editingAccount();
+    const done = actions.mix.refresh('mix-1');
+    expect(send).toHaveBeenCalledOnce();
+    const check = switchAccount(render);
+    request.resolve({ id: 'mix-1', tracks: [] });
+    await done;
+    check();
+  });
 
   async function setupPlaylist(initialOrder: readonly string[]) {
     const reach = new HttpReach();

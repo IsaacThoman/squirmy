@@ -399,6 +399,12 @@ export function forgetSavedPages(matches: (queryKey: readonly unknown[]) => bool
   dropSavedHashes(account, gone);
 }
 
+/** A switch releases the shared client before React renders the next account. */
+export function cacheLifetime(): () => boolean {
+  const generation = removals;
+  return () => generation === removals;
+}
+
 /** Pages still being read are dropped: the queries are about to be cleared for another account. */
 export function stopRestoring(): void {
   removals += 1;

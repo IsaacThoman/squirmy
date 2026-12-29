@@ -15,7 +15,7 @@ import { heartFailure } from '../library/heart';
 import { moveInTurn, type PlaylistReorder } from '../library/reorder';
 import { playlistEditFailure, wantFailure } from '../library/failures';
 import { accountItem } from './accountStorage';
-import { forgetSavedPages } from './cache';
+import { cacheLifetime, forgetSavedPages } from './cache';
 import { applyChanges, cachedAnswers } from './changes';
 import { LikeQueue, likeRetryDelay, type QueuedLike } from './likeQueue';
 import { KeyedValues } from './keyedValues';
@@ -61,6 +61,8 @@ class DeviceTrackStore extends TrackStore {
  * the rows it concerns rather than every reader of the library.
  */
 type LibraryValue = {
+  /** The initiating account is still active, even if the page that started an edit has closed. */
+  isCurrentSession: () => boolean;
   tracks: DeviceTrackStore;
   /** Hearts changed here (or on another device) since the screens' data was loaded, by `type:id`. */
   likes: KeyedValues<boolean>;
@@ -466,9 +468,14 @@ export function LibraryProvider({ children }: PropsWithChildren) {
     tracks.confirmBlocks(plan.patches);
   }, [api, queryClient, tracks]);
 
+  const isCurrentSession = useMemo(() => {
+    const current = cacheLifetime();
+    return () => api !== null && activeApi.current === api && current();
+  }, [api]);
   const value = useMemo<LibraryValue>(() => ({
+    isCurrentSession,
     tracks, likes, setLiked, setWanted, failPlaylist, playlistEdits, setArtistBlocked, setTrackBlocked,
-  }), [failPlaylist, likes, playlistEdits, setArtistBlocked, setLiked, setTrackBlocked, setWanted, tracks]);
+  }), [failPlaylist, isCurrentSession, likes, playlistEdits, setArtistBlocked, setLiked, setTrackBlocked, setWanted, tracks]);
   const wantState = useMemo<Wants>(() => ({
     isWanted: (id, fromServer = false) => wantChanges.get(id) ?? (fromServer || wantedIds.has(id)),
     failures: wantFailures,
@@ -579,7 +586,9 @@ export type AddResult = { added: number; skipped: boolean };
 export function usePlaylistActions() {
   const api = useSignedInApi();
   const queryClient = useQueryClient();
-  const { failPlaylist, playlistEdits, tracks: trackStore } = useLibrary();
+  const { isCurrentSession, failPlaylist, playlistEdits, tracks: trackStore } = useLibrary();
+  // A mounted mutation observer otherwise replaces a pending edit's callbacks with the next account's.
+  const mutationKey = ['playlists', 'edit', useAccountKey()];
   const { emitExternalInvalidation } = useRealtime();
   const store = useLibraryStore();
   const playlistsChanged = () => {
@@ -593,6 +602,7 @@ export function usePlaylistActions() {
     }
   };
   const settle = (playlist: PlaylistDetail | PlaylistSummary) => {
+    if (!isCurrentSession()) return;
     if ('items' in playlist) {
       queryClient.setQueryData(queryKeys.playlist(playlist.id), playlist);
       store?.absorbPlaylist(playlist);
@@ -600,32 +610,38 @@ export function usePlaylistActions() {
     playlistsChanged();
   };
   const cached = (id: string) => queryClient.getQueryData<PlaylistDetail>(queryKeys.playlist(id));
-  const run = <T,>(work: (api: Api) => Promise<T>) => api ? work(api) : Promise.reject(new Error('Signed out'));
+  const run = <T,>(work: (api: Api) => Promise<T>) => api && isCurrentSession() ? work(api) : Promise.reject(new Error('Signed out'));
 
   const create = useMutation({
+    mutationKey,
     mutationFn: (name: string) => run(api => api.userdata.createPlaylist({ name })),
     onSuccess: settle,
   });
   const rename = useMutation({
+    mutationKey,
     mutationFn: ({ id, name }: { id: string; name: string }) => run(api => api.userdata.updatePlaylist(id, { name })),
     onSuccess: summary => {
+      if (!isCurrentSession()) return;
       queryClient.setQueryData<PlaylistDetail>(queryKeys.playlist(summary.id), playlist => playlist && { ...playlist, ...summary });
       settle(summary);
     },
   });
   const remove = useMutation({
+    mutationKey,
     mutationFn: (id: string) => run(api => api.userdata.deletePlaylist(id)),
-    onMutate: id => failPlaylist(id, null),
+    onMutate: id => { if (isCurrentSession()) failPlaylist(id, null); },
     onSuccess: (_ok, id) => {
+      if (!isCurrentSession()) return;
       queryClient.removeQueries({ queryKey: queryKeys.playlist(id) });
       // Nor does its saved page come back when something opens it again.
       forgetSavedPages(key => key[0] === queryKeys.playlist(id)[0] && key[1] === id);
       playlistsChanged();
     },
-    onError: (_error, id) => failPlaylist(id, playlistEditFailure('delete')),
+    onError: (_error, id) => { if (isCurrentSession()) failPlaylist(id, playlistEditFailure('delete')); },
   });
   // Without `anyway`, tracks the playlist already has are left out.
   const add = useMutation({
+    mutationKey,
     mutationFn: ({ id, tracks, anyway }: AddChange) => run(api => api.userdata.addPlaylistItems(id, {
       tracks: tracks.map(track => ({ trackId: track.id, albumId: track.album?.id ?? null })),
       skipDuplicates: !anyway,
@@ -638,6 +654,7 @@ export function usePlaylistActions() {
    * mutation for the same playlist is still pending, and a refusal puts it back.
    */
   const enqueueEdit = (change: { id: string } & (MovePlaylistItemRequest | { itemId: string; toIndex?: never })): Promise<PlaylistDetail> => {
+    if (!isCurrentSession()) return Promise.reject(new Error('Signed out'));
     const { id, ...edit } = change;
     const { itemId, toIndex } = edit;
     failPlaylist(id, null);
@@ -681,6 +698,10 @@ export function usePlaylistActions() {
         return earlier;
       } catch (error) {
         currentEntry.pending -= 1;
+        if (!isCurrentSession()) {
+          rejectEdit(error);
+          return false;
+        }
         if (currentEntry.pending === 0) {
           if (currentEntry.snapshot) queryClient.setQueryData(queryKeys.playlist(id), currentEntry.snapshot);
           currentEntry.snapshot = undefined;
@@ -749,7 +770,7 @@ export function usePlaylistActions() {
      */
     restoreOrder: async (id: string, draft: PlaylistReorder, stop?: () => boolean) => {
       const dragged = await playlistEdits.get(id)?.chain;
-      if (dragged === false || stop?.()) return;
+      if (!isCurrentSession() || dragged === false || stop?.()) return;
       const current = cached(id)?.items.map(item => item.itemId);
       if (!current) return;
       // Each restore move also queues through `enqueueEdit`, so a later ✕ waits for these too.
@@ -772,8 +793,8 @@ export function useCustomMixActions() {
   const api = useSignedInApi();
   const queryClient = useQueryClient();
   const store = useLibraryStore();
-  const { tracks } = useLibrary();
-  const run = <T,>(work: (api: Api) => Promise<T>) => api ? work(api) : Promise.reject(new Error('Signed out'));
+  const { isCurrentSession, tracks } = useLibrary();
+  const run = <T,>(work: (api: Api) => Promise<T>) => api && isCurrentSession() ? work(api) : Promise.reject(new Error('Signed out'));
   const lists = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.customMixes() });
     void queryClient.invalidateQueries({ queryKey: queryKeys.likes() });
@@ -782,7 +803,9 @@ export function useCustomMixActions() {
     void queryClient.invalidateQueries({ queryKey: queryKeys.home(), predicate: query => query.queryKey[1] !== 'mix' });
     store?.requestPull();
   };
-  const settle = (mix: MixDetail) => {
+  const settle = (mix: MixDetail, runsFor?: string) => {
+    if (!isCurrentSession()) return mix;
+    if (runsFor) void queryClient.invalidateQueries({ queryKey: queryKeys.mixRuns(runsFor) });
     tracks.prime(mix.tracks);
     queryClient.setQueryData(queryKeys.mix(mix.id), mix);
     store?.absorbMix(mix);
@@ -796,17 +819,12 @@ export function useCustomMixActions() {
     /** Changes a mix's name, recipe or schedule; the server makes it again with the new recipe. */
     update: (id: string, request: UpdateCustomMixRequest) => run(api => api.radio.updateMix(id, request)).then(settle),
     /** Makes the mix again now, with fresh picks. */
-    refresh: (id: string) => run(api => api.radio.refreshMix(id)).then(mix => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.mixRuns(id) });
-      return settle(mix);
-    }),
+    refresh: (id: string) => run(api => api.radio.refreshMix(id)).then(mix => settle(mix, id)),
     /** Puts back an earlier run of the mix. */
-    restore: (id: string, runId: string) => run(api => api.radio.restoreMixRun(id, runId)).then(mix => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.mixRuns(id) });
-      return settle(mix);
-    }),
+    restore: (id: string, runId: string) => run(api => api.radio.restoreMixRun(id, runId)).then(mix => settle(mix, id)),
     /** Saves the mix's songs as a playlist of their own, which stays as it is; resolves with the playlist. */
     snapshot: (id: string, name?: string) => run(api => api.radio.snapshotMix(id, name ? { name } : {})).then(playlist => {
+      if (!isCurrentSession()) return playlist;
       void queryClient.invalidateQueries({ queryKey: [...queryKeys.playlists(), 'list'] });
       void queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() });
       store?.requestPull();
@@ -814,6 +832,7 @@ export function useCustomMixActions() {
     }),
     /** Deletes the mix; resolves once the server has. */
     remove: (id: string) => run(api => api.radio.deleteMix(id)).then(() => {
+      if (!isCurrentSession()) return;
       queryClient.removeQueries({ queryKey: queryKeys.mix(id) });
       forgetSavedPages(key => key[0] === 'home' && key[1] === 'mix' && key[2] === id);
       lists();
