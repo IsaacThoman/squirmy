@@ -5,7 +5,7 @@ import {
 } from '@squirmy/client-core';
 import { queryKeys, type CommandAck, type CommandEnvelope, type HomeResponse, type SessionCommand, type TrackSummary } from '@squirmy/contracts';
 import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
-import { act } from 'react';
+import { act, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { track as song } from '../library-store/testRows';
@@ -32,6 +32,7 @@ type FakeDownloads = {
 const fake = vi.hoisted(() => ({
   accountStatus: 'signedIn' as 'restoring' | 'signedIn' | 'signedOut',
   accountKey: 'account-1',
+  token: 'first',
   downloads: null as FakeDownloads | null,
   catalog: { home: vi.fn(), track: vi.fn() },
   release: vi.fn(),
@@ -130,7 +131,7 @@ vi.mock('react-native-worklets', () => ({
   scheduleOnUI: (fn: () => void) => fn(),
 }));
 vi.mock('../account/AccountProvider', () => ({
-  useAccount: () => ({ state: { status: fake.accountStatus } }),
+  useAccount: () => ({ state: { status: fake.accountStatus, token: fake.token } }),
   useAccountKey: () => fake.accountStatus === 'signedIn' ? fake.accountKey : null,
   useServerUrl: () => 'https://music.example.com',
   useSignedInApi: () => ({ catalog: fake.catalog }),
@@ -225,6 +226,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   fake.accountStatus = 'signedIn';
   fake.accountKey = 'account-1';
+  fake.token = 'first';
   fake.downloads = null;
   fake.initialUrl = null;
   fake.urlListener = null;
@@ -1579,6 +1581,49 @@ it('refreshes identical media suggestions and widget snapshots on a fast account
   } finally {
     act(() => root.unmount());
   }
+});
+
+it('refuses requests received while the old listener is still attached during restoration', async () => {
+  const client = new QueryClient();
+  const root = createRoot(document.createElement('div'));
+  function DuringSwitch() {
+    useLayoutEffect(() => {
+      fake.requestListener?.({ id: 'late', action: 'pause', payload: {}, expiresAt: Date.now() + 9000 });
+    }, []);
+    return null;
+  }
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
+    fake.accountStatus = 'restoring';
+    await act(async () => root.render(
+      <QueryClientProvider client={client}><SystemSurfaces phoneMounted /><DuringSwitch /></QueryClientProvider>,
+    ));
+    expect(fake.native.respond).toHaveBeenCalledExactlyOnceWith('late', null, intentText.failed);
+    expect(fake.native.respond.mock.invocationCallOrder[0]).toBeLessThan(fake.native.setListening.mock.invocationCallOrder.at(-1)!);
+    expect(fake.release).not.toHaveBeenCalled();
+    expect(fake.actions.pause).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('aborts a pending lookup immediately when the same profile signs back in without a restoring render', async () => {
+  await withRealSession(async ({ send, rerender, pendingRequests }) => {
+    let finish!: (track: TrackSummary) => void;
+    fake.catalog.track.mockReturnValueOnce(new Promise<TrackSummary>(resolve => { finish = resolve; }));
+    await send('playSuggestion', { item: { id: `track:${trackB.id}`, kind: 'track', title: trackB.title } });
+    const signal = fake.catalog.track.mock.calls[0]![2].signal as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    fake.token = 'second';
+    fake.runtime = null;
+    await rerender();
+    expect(signal.aborted).toBe(true);
+    expect(fake.release).toHaveBeenCalledOnce();
+    expect(fake.native.respond).toHaveBeenCalledExactlyOnceWith('req', null, intentText.failed);
+    await act(async () => finish(trackB));
+    expect(pendingRequests).toHaveLength(0);
+    expect(fake.native.respond).toHaveBeenCalledOnce();
+  });
 });
 
 it.each(['switch', 'shutdown'])('releases pending intents once on %s and only answers on a profile switch', async mode => {

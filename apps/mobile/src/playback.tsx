@@ -171,7 +171,11 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const adaptiveQuality = settings?.adaptiveQuality ?? true;
   // The format order picks which copy of an album plays, so a change resolves what is loaded again.
   const audioFormats = audioFormatsKey(settings?.audioFormats);
-  const [runtime, setRuntime] = useState<Runtime | null>(null);
+  // Cleanup runs after the new profile commits. Until its player opens, expose the
+  // idle snapshot and inert controls, never the previous session's player.
+  const [opened, setRuntime] = useState<(Runtime & { account: string; socket: typeof socket }) | null>(null);
+  const runtime = opened && opened.account === account && opened.socket === socket && opened.api.external === external
+    ? opened : null;
   const runtimeRef = useRef<Runtime | null>(null);
   runtimeRef.current = runtime;
   const stream = useRef({ qualityWifi, qualityCellular, adaptiveQuality, network: networkRef.current, audioFormats });
@@ -664,7 +668,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       followPlaying();
       holdWhilePlaying();
       setRuntime({
-        client, api, device, engine, loading, seeks, isOffline: () => live.current.offline, hasLocalFile, updateStreamQuality,
+        account, socket, client, api, device, engine, loading, seeks, isOffline: () => live.current.offline, hasLocalFile, updateStreamQuality,
         boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
         crossfade: engine.crossfade === true,
       });

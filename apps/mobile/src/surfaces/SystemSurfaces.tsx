@@ -47,7 +47,10 @@ const nowPlayingLinkWaitMs = 5000;
 type PendingWidgetLink = { link: WidgetLink; expiresAt?: number };
 
 type NavRoute = { name: string; params?: Record<string, unknown>; state?: NavState };
-type PendingIntents = Map<string, { account: string | null; cancel: () => void; abortAccount: () => void }>;
+type IntentBridge = {
+  status: 'ready' | 'restoring' | 'stopped';
+  pending: Map<string, { cancel: () => void; abortAccount: () => void }>;
+};
 type NavState = { key?: string; index?: number; routes?: readonly NavRoute[] };
 
 /**
@@ -100,20 +103,24 @@ export function SystemSurfaces({ phoneMounted }: { phoneMounted: boolean }) {
     });
   }, [ready]);
 
-  // A disk read can unmount Surfaces mid-switch. Answer the old requests before its
-  // passive cleanup stops the bridge. A full shutdown still cancels without a reply.
-  const [pending] = useState<PendingIntents>(() => new Map());
+  // A cached sign-in can replace the token without a restoring render. A disk read
+  // unmounts Surfaces, but native requests can still arrive before passive cleanup.
+  const account = useAccountKey();
+  const token = state.status === 'signedIn' ? state.token : null;
+  const [bridge] = useState<IntentBridge>(() => ({ status: 'stopped', pending: new Map() }));
   useLayoutEffect(() => {
-    if (state.status === 'restoring') {
-      for (const entry of pending.values()) entry.abortAccount();
-    }
-  }, [pending, state.status]);
+    bridge.status = state.status === 'restoring' ? 'restoring' : 'ready';
+    for (const entry of [...bridge.pending.values()]) entry.abortAccount();
+    // On full shutdown let the native bridge cancel without a reply.
+    return () => { bridge.status = 'stopped'; };
+  }, [account, bridge, state.status, token]);
 
   if (!AppIntents || state.status === 'restoring') return null;
   return (
     <Surfaces
       native={AppIntents}
-      pending={pending}
+      account={account}
+      bridge={bridge}
       rootNavState={ready ? navigation : null}
       incomingLink={incomingLink}
       onConsumeIncomingLink={consumedSeq => {
@@ -125,19 +132,21 @@ export function SystemSurfaces({ phoneMounted }: { phoneMounted: boolean }) {
 
 function Surfaces({
   native,
-  pending,
+  account,
+  bridge,
   rootNavState,
   incomingLink,
   onConsumeIncomingLink,
 }: {
   native: Native;
-  pending: PendingIntents;
+  account: string | null;
+  bridge: IntentBridge;
   rootNavState: NavState | null | undefined;
   incomingLink: { link: WidgetLink; seq: number } | null;
   onConsumeIncomingLink: (seq: number) => void;
 }) {
   const { state } = useAccount();
-  const account = useAccountKey();
+  const { pending } = bridge;
   const library = useLibraryStore();
   const api = useSignedInApi();
   const serverUrl = useServerUrl();
@@ -178,18 +187,14 @@ function Surfaces({
   const { motion, close } = usePlayerTransition();
 
   // Requests read the app as it is when they run, not as it was when they arrived.
-  const live = useRef({
-    state, account, api, serverUrl, offline, viewer, canPlay, tracks, runtime, actions, library, holdOpen,
-    current: playback.current, playing: playback.playing, stalled: playback.stalled,
-    positionMs: playback.positionMs, remoteDevice: playback.remoteDevice,
-    track, home, downloads, cache,
-  });
-  live.current = {
+  const latest = {
     state, account, api, serverUrl, offline, viewer, canPlay, tracks, runtime, actions, library, holdOpen,
     current: playback.current, playing: playback.playing, stalled: playback.stalled,
     positionMs: playback.positionMs, remoteDevice: playback.remoteDevice,
     track, home, downloads, cache,
   };
+  const live = useRef(latest);
+  useLayoutEffect(() => { live.current = latest; });
   const [waiters] = useState(() => new Waiters());
   useEffect(() => waiters.notify());
 
@@ -208,7 +213,7 @@ function Surfaces({
   const writeWidgets = useRef(async (_force = false) => undefined as void);
   writeWidgets.current = async (force = false) => {
     const cur = live.current;
-    if (cur.state.status === 'restoring' || !native.hasWidgets) return;
+    if (bridge.status !== 'ready' || !native.hasWidgets) return;
     const isSignedIn = cur.state.status === 'signedIn';
 
     // Always read live runtime/store state when available so intent completions never write
@@ -258,15 +263,12 @@ function Surfaces({
     });
   };
 
-  // An in-memory restore can skip the restoring render and keep this listener mounted.
-  useLayoutEffect(() => {
-    for (const entry of pending.values()) {
-      if (entry.account !== account) entry.abortAccount();
-    }
-  }, [account, pending]);
-
   useEffect(() => {
     const answer = async ({ id, action, payload, expiresAt }: IntentRequest) => {
+      if (bridge.status !== 'ready') {
+        if (bridge.status === 'restoring') native.respond(id, null, intentText.failed);
+        return;
+      }
       const controller = new AbortController();
       const release = live.current.holdOpen();
       const { account } = live.current;
@@ -299,7 +301,7 @@ function Surfaces({
         respond(null, intentText.failed);
         cancel();
       };
-      pending.set(id, { account, cancel, abortAccount });
+      pending.set(id, { cancel, abortAccount });
       const timer = setTimeout(cancel, remaining(Infinity));
       try {
         if (live.current.state.status !== 'signedIn') throw new IntentRefusal(intentText.signedOut);
@@ -400,7 +402,7 @@ function Surfaces({
       cancellation.remove();
       for (const entry of [...pending.values()]) entry.cancel();
     };
-  }, [native, pending, queryClient, waiters]);
+  }, [bridge, native, pending, queryClient, waiters]);
 
   useEffect(() => {
     clearTimeout(writeTimer.current);
@@ -463,7 +465,7 @@ function Surfaces({
 
   // What the session plays from, for Siri's suggestions; not what a relaunch restored.
   const donated = useRef<string | null | undefined>(undefined);
-  // The previous runtime may survive for a render while the next account starts.
+  // The first context of a replacement player may be restored from disk.
   useEffect(() => { donated.current = undefined; }, [account, runtime]);
   const donationMeta = useRef({ current, track, home, serverUrl, downloads, cache });
   donationMeta.current = { current, track, home, serverUrl, downloads, cache };
