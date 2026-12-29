@@ -240,31 +240,39 @@ describe('nextRepeat', () => {
 describe('nextDownloaded', () => {
   const downloaded = new Set(['b', 'd', 'x']);
   const isDownloaded = (id: string) => downloaded.has(id);
+  const empty = { repeat: 'off' as const, autoplay: false, manual: [], playedInCycle: [], queue: [], autoplayQueue: [] };
 
-  it('finds the first downloaded entry that is ready, passing over the rest', () => {
+  it('can use a downloaded copy that the server is still preparing', () => {
     const queue = [entry('a', 'ready'), entry('x', 'preparing'), entry('b', 'ready'), entry('d', 'ready')];
-    expect(nextDownloaded({ autoplay: false, manual: [], queue, autoplayQueue: [] }, isDownloaded)?.id).toBe('b');
+    expect(nextDownloaded({ ...empty, queue }, isDownloaded)?.id).toBe('x');
   });
 
   it('looks through the songs queued by hand before the rest', () => {
-    expect(nextDownloaded({ autoplay: false, manual: [entry('x', 'ready')], queue: [entry('b', 'ready')], autoplayQueue: [] }, isDownloaded)?.id).toBe('x');
+    expect(nextDownloaded({ ...empty, manual: [entry('x', 'ready')], queue: [entry('b', 'ready')] }, isDownloaded)?.id).toBe('x');
   });
 
   it('goes on to autoplay suggestions only when autoplay is on', () => {
-    const session = { manual: [], queue: [entry('a', 'ready')], autoplayQueue: [entry('d', 'ready')] };
+    const session = { ...empty, queue: [entry('a', 'ready')], autoplayQueue: [entry('d', 'ready')] };
     expect(nextDownloaded({ ...session, autoplay: true }, isDownloaded)?.id).toBe('d');
     expect(nextDownloaded({ ...session, autoplay: false }, isDownloaded)).toBeNull();
   });
 
-  it('skips blocked entries when searching for the next downloaded track', () => {
-    const queue = [{ ...entry('b', 'ready'), blocked: true }, entry('d', 'ready')];
-    expect(nextDownloaded({ autoplay: false, manual: [], queue, autoplayQueue: [] }, isDownloaded)?.id).toBe('d');
+  it('wraps the context ahead of suggestions only for repeat all', () => {
+    const session = { ...empty, playedInCycle: [entry('b', 'ready')], autoplay: true, autoplayQueue: [entry('d', 'ready')] };
+    expect(nextDownloaded({ ...session, repeat: 'all' }, isDownloaded)?.id).toBe('b');
+    expect(nextDownloaded({ ...session, repeat: 'one' }, isDownloaded)?.id).toBe('d');
+    expect(nextDownloaded({ ...session, repeat: 'all', queue: [entry('x', 'ready')] }, isDownloaded)?.id).toBe('x');
+  });
+
+  it('skips blocked and failed entries when searching for the next downloaded track', () => {
+    const queue = [{ ...entry('b', 'ready'), blocked: true }, entry('x', 'failed'), entry('d', 'ready')];
+    expect(nextDownloaded({ ...empty, queue }, isDownloaded)?.id).toBe('d');
   });
 
   it('copes with a long queue at once', () => {
     const queue = Array.from({ length: 5000 }, (_, index) => entry(`t${index}`, 'ready'));
     queue.push(entry('b', 'ready'));
-    expect(nextDownloaded({ autoplay: false, manual: [], queue, autoplayQueue: [] }, isDownloaded)?.id).toBe('b');
+    expect(nextDownloaded({ ...empty, queue }, isDownloaded)?.id).toBe('b');
   });
 });
 

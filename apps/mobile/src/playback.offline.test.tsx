@@ -1,15 +1,16 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, renderHook } from '../test/render';
-import { Playback, setOffline, song } from '../test/playback';
+import { entry, Playback, setOffline, song } from '../test/playback';
 import * as core from '@squirmy/client-core';
 import * as socket from '@squirmy/client-core/socket';
-import type { PlaybackDescriptor, SessionState, TrackSummary } from '@squirmy/contracts';
+import type { PlaybackDescriptor, SessionQueue, SessionState, TrackSummary } from '@squirmy/contracts';
 import { useRealtime } from './data/realtime';
 import * as downloads from './downloads/DownloadsProvider';
 import { canPlay } from './downloads/model';
 import { usePlaybackActions, useSessionRuntime } from './playback';
 import * as audio from './player/engine';
+import { playbackStatus } from './player/usePlaybackStatus';
 import * as streaming from './streamingCache/context';
 
 afterEach(() => vi.restoreAllMocks());
@@ -26,16 +27,20 @@ function file(trackId: string, url: string): PlaybackDescriptor {
   };
 }
 
-async function player(initial: Partial<SessionState> = {}) {
-  // Exercise the real client and resolver with a disconnected transport and in-memory audio.
+async function player(initial: Partial<SessionState & SessionQueue> = {}, fileAllowed = (_id: string) => true, connecting = false) {
+  // Exercise the real client and resolver before hello, with in-memory audio.
   const { SessionClient } = await vi.importActual<typeof core>('@squirmy/client-core');
+  let session!: core.SessionClient;
+  let output!: core.SessionPlayer;
   vi.spyOn(core, 'SessionClient').mockImplementation(function (options: core.SessionClientOptions) {
     const snapshot = core.splitSession({ ...core.createInitialSession(), ...initial });
-    return new SessionClient({ ...options, restore: { ...snapshot, pending: [], version: 1, savedAt: Date.now() } });
+    output = options.player!;
+    session = new SessionClient({ ...options, restore: { ...snapshot, pending: [], version: 1, savedAt: Date.now() } });
+    return session;
   });
   const unsubscribe = () => () => {};
   vi.spyOn(socket, 'createSocketTransport').mockReturnValue({
-    isConnected: () => false, on: unsubscribe, onConnectionChange: unsubscribe, request: vi.fn(), report: vi.fn(), signal: vi.fn(),
+    isConnected: () => connecting, on: unsubscribe, onConnectionChange: unsubscribe, request: vi.fn(), report: vi.fn(), signal: vi.fn(),
   });
   const engine = Object.assign(new core.FakeEngine(), {
     canBoost: true, limiter: true, holdAudioSession: vi.fn(), isTryingToPlay: () => false,
@@ -49,19 +54,20 @@ async function player(initial: Partial<SessionState> = {}) {
   });
   vi.mocked(vi.spyOn(streaming, 'useStreamingCache'), { partial: true }).mockReturnValue({
     has, onFilesChanged: unsubscribe, setOutlook: vi.fn(),
-    playback: (id: string) => has(id) ? file(id, 'file:///cache.flac') : null,
+    // Before hello the cached copy is below the requested streaming quality.
+    playback: (id: string, _quality, any) => has(id) && (!connecting || any) ? file(id, 'file:///cache.flac') : null,
   });
   const viewer: core.Viewer = { role: 'member', canAcquire: false, allowsExplicit: false, blockedArtistIds: ['blocked'] };
-  const onDevice = (id: string) => isDownloaded(id) || has(id);
+  const onDevice = (id: string) => (isDownloaded(id) || has(id)) && fileAllowed(id);
   setOffline(true);
   vi.spyOn(downloads, 'useAvailabilityNow').mockImplementation(function useAvailability() {
     const { offline } = useRealtime();
-    return { offline, viewer, fileAllowed: () => true, downloaded: isDownloaded, canPlay: track => canPlay(track, { offline, onDevice, viewer }) };
+    return { offline, viewer, fileAllowed, downloaded: isDownloaded, canPlay: track => canPlay(track, { offline, onDevice, viewer }) };
   });
   const { result } = await act(async () => renderHook(() => ({
     actions: usePlaybackActions(), runtime: useSessionRuntime(),
   }), { wrapper: Playback }));
-  return { engine, actions: result.current.actions, snapshot: result.current.runtime!.snapshot };
+  return { engine, actions: result.current.actions, snapshot: result.current.runtime!.snapshot, session, output };
 }
 
 it('starts a downloaded provider holding and advances to cached on-demand audio without a server', async () => {
@@ -117,16 +123,105 @@ it('keeps provider and format preparation when the app comes back online', async
   expect(engine.loaded?.url).toBe('file:///download.flac');
 });
 
-it('reopens the local file when a song is tapped after losing connection during preparation', async () => {
+it('opens the current file without another tap when the connection drops during preparation', async () => {
   const { actions, snapshot, engine } = await player();
   await act(async () => setOffline(false));
   actions.playTracks([download]);
   expect(snapshot().session.current?.state).toBe('preparing');
+  const before = snapshot().session.current!.id;
   await act(async () => setOffline(true));
-  expect(actions.restartIfCurrent(download.id)).toBe(false);
-  await act(async () => actions.playTracks([download]));
+  expect(snapshot().session).toMatchObject({ playing: true, stalled: false, current: { id: before, state: 'ready' } });
   expect(engine.loaded?.url).toBe('file:///download.flac');
   expect(actions.restartIfCurrent(download.id)).toBe(true);
+});
+
+it.each([true, false])('plays preparing queue entries and resumes on-device audio before hello (offline: %s)', async offline => {
+  const target = entry(cached, 'preparing');
+  const { actions, snapshot, engine, session } = await player({
+    activeDeviceId: 'laptop-01', current: entry(download, 'preparing'), queue: [target, entry(song)], stalled: true,
+  }, undefined, !offline);
+  await act(async () => setOffline(offline));
+  expect(snapshot().connection).toBe(offline ? 'offline' : 'connecting');
+  await act(async () => { expect(actions.resumeHere()).toBe(true); });
+  expect(engine.getStatus()).toMatchObject({ state: 'playing', entryId: entry(download).id });
+  await act(async () => { expect(actions.playQueueEntryHere(target.id, cached)).toBe(true); });
+  expect(engine.getStatus()).toMatchObject({ state: 'playing', entryId: target.id });
+  expect(engine.loaded?.url).toBe('file:///cache.flac');
+  expect(snapshot().queue.queue).toEqual([entry(song)]);
+  expect(session.save().queue.queue[0]?.state).toBe('preparing');
+  expect(session.save().pending.map(item => item.command.type)).toEqual(['play', 'playQueueEntry']);
+});
+
+it('opens the file for a new local selection before offline mode has engaged', async () => {
+  const { actions, engine } = await player({}, undefined, true);
+  await act(async () => setOffline(false));
+  await act(async () => { expect(actions.playHere([download], { prepare: true })).toBe(true); });
+  expect(engine.loaded?.url).toBe('file:///download.flac');
+  expect(engine.getStatus().state).toBe('playing');
+});
+
+it.each(['blocked', 'failed', 'disallowed', 'missing'])('refuses a %s queue entry and an unusable resume without sending a command', async reason => {
+  const track = reason === 'missing' ? song : download;
+  const target = { ...entry(track, reason === 'failed' ? 'failed' : 'preparing'), blocked: reason === 'blocked' };
+  const { actions, session, engine } = await player({
+    current: { ...target, id: 'current' }, queue: [target], activeDeviceId: 'laptop-01',
+  }, () => reason !== 'disallowed');
+  expect(actions.playQueueEntryHere(target.id, track)).toBe(false);
+  expect(actions.resumeHere()).toBe(false);
+  expect(session.save().pending).toEqual([]);
+  expect(engine.loaded).toBeNull();
+});
+
+it('skips a forbidden file, then wraps to a cached entry in repeat all ahead of autoplay', async () => {
+  const target = entry(cached, 'preparing');
+  const { actions, snapshot, engine } = await player({
+    current: entry(song), activeDeviceId: 'phone', repeat: 'all', playedInCycle: [target],
+    queue: [entry(download, 'preparing')], autoplayQueue: [{ ...entry(cached), id: 'autoplay' }],
+  }, id => id !== download.id);
+  await act(async () => { actions.play(); actions.next(); });
+  expect(snapshot().session.current?.id).toBe(target.id);
+  expect(engine.getStatus()).toMatchObject({ state: 'playing', entryId: target.id });
+});
+
+it('leaves the source playing when a silent receiver fails to decode the same entry', async () => {
+  const current = entry(download);
+  const { engine, session, snapshot, output } = await player({
+    current, activeDeviceId: 'laptop-01', playing: true, queue: [entry(cached)],
+  });
+  const report = vi.spyOn(playbackStatus, 'report');
+  engine.load({ entryId: current.id, startMs: 0, url: 'file:///download.flac', autoplay: false, gain: 0 });
+  engine.fail('decode failure');
+  output.onLoadError?.(current, new Error('refusal'), false);
+  expect(snapshot().session).toMatchObject({ current, playing: true, activeDeviceId: 'laptop-01' });
+  expect(session.save().pending).toEqual([]);
+  expect(report).not.toHaveBeenCalled();
+});
+
+it('still pauses a local output that cannot decode its own download', async () => {
+  const { actions, engine, snapshot } = await player();
+  await act(async () => { actions.playHere([download]); });
+  expect(engine.getStatus().state).toBe('playing');
+  await act(async () => engine.fail('decode failure'));
+  expect(snapshot().session.playing).toBe(false);
+  expect(playbackStatus.current()?.message).toBe('decode failure');
+});
+
+it('does not suppress the next offline notice after a transient network skip', async () => {
+  const current = entry(song);
+  const { output, actions, snapshot } = await player({
+    activeDeviceId: 'phone', current, queue: [entry(download), { ...entry(song, 'preparing'), id: 'lost' }, entry(cached)],
+  });
+  await act(async () => setOffline(false));
+  const report = vi.spyOn(playbackStatus, 'report');
+  await act(async () => {
+    actions.play();
+    output.onLoadError?.(current, new core.ApiError(0, 'network_error', 'unreachable'), true);
+  });
+  expect(snapshot().session.current?.trackId).toBe(download.id);
+  await act(async () => setOffline(true));
+  await act(async () => actions.next());
+  expect(snapshot().session.current?.trackId).toBe(cached.id);
+  expect(report.mock.calls.filter(([notice]) => notice.message.startsWith('Skipped songs'))).toHaveLength(2);
 });
 
 it('does not offer a local file to another output, but can start it explicitly on this phone', async () => {
