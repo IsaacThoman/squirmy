@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
-import { queryKeys, type HomeResponse, type TrackSummary } from '@squirmy/contracts';
+import {
+  createInitialSession, reduceParsedSession, SessionClient, splitSession,
+  type CommandTracker, type EngineEvent, type EngineStatus, type PlayerEngine, type SessionTransport,
+} from '@squirmy/client-core';
+import { queryKeys, type CommandAck, type CommandEnvelope, type HomeResponse, type SessionCommand, type TrackSummary } from '@squirmy/contracts';
 import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -10,6 +14,7 @@ import { ChangeRefetch } from '../data/refetchThrottle';
 import { getCarPlayState, publishCarPlayState } from '../carplay/state';
 import { isShownQuery, ownQuery } from '../screenVisibility';
 import type { CollectionDownload } from '../downloads/model';
+import type { SettleOptions, SettleRuntime } from '../playback';
 import { inspectRootNav, SystemSurfaces } from './SystemSurfaces';
 
 type FakeDownloads = {
@@ -25,6 +30,7 @@ type FakeDownloads = {
 
 const fake = vi.hoisted(() => ({
   accountStatus: 'signedIn' as 'restoring' | 'signedIn' | 'signedOut',
+  accountKey: 'account-1',
   downloads: null as FakeDownloads | null,
   catalog: { home: vi.fn(), track: vi.fn() },
   release: vi.fn(),
@@ -61,7 +67,8 @@ const fake = vi.hoisted(() => ({
     snapshot: () => typeof fakePlayback.snapshot;
     subscribe: (listener: () => void) => () => void;
     positionMs: () => number;
-    settled: (wait: 'command' | 'playback', timeoutMs: number) => Promise<boolean>;
+    trackCommands?: () => CommandTracker;
+    settled: (wait: 'command' | 'playback', timeoutMs: number, options?: SettleOptions) => Promise<boolean>;
   },
   native: {
     hasWidgets: true,
@@ -123,7 +130,7 @@ vi.mock('react-native-worklets', () => ({
 }));
 vi.mock('../account/AccountProvider', () => ({
   useAccount: () => ({ state: { status: fake.accountStatus } }),
-  useAccountKey: () => fake.accountStatus === 'signedIn' ? 'account-1' : null,
+  useAccountKey: () => fake.accountStatus === 'signedIn' ? fake.accountKey : null,
   useServerUrl: () => 'https://music.example.com',
   useSignedInApi: () => ({ catalog: fake.catalog }),
 }));
@@ -157,30 +164,54 @@ const fakePlayback = vi.hoisted(() => ({
   },
   renders: 0,
 }));
-vi.mock('../playback', () => ({
-  useCurrentTrack: () => {
-    const cur = fakePlayback.snapshot.session.current;
-    return cur ? fake.tracks.get(cur.trackId) : undefined;
-  },
-  usePlaybackActions: () => fake.actions,
-  useSessionRuntime: () => fake.runtime,
-  useSessionSelection: <T,>(select: (snapshot: typeof fakePlayback.snapshot) => T, equal: (a: T, b: T) => boolean) => {
-    const React = require('react') as typeof import('react');
-    const last = React.useRef<{ value: T } | null>(null);
-    return React.useSyncExternalStore(
-      (listener: () => void) => {
-        fakePlayback.listeners.add(listener);
-        return () => fakePlayback.listeners.delete(listener);
-      },
-      () => {
-        const next = select(fakePlayback.snapshot);
-        if (last.current && equal(last.current.value, next)) return last.current.value;
-        last.current = { value: next };
-        return next;
-      },
-    );
-  },
+vi.mock('expo-network', () => ({
+  getNetworkStateAsync: async () => ({ type: 'wifi' }),
+  addNetworkStateListener: () => ({ remove: () => undefined }),
+  NetworkStateType: { WIFI: 'wifi', CELLULAR: 'cellular' },
 }));
+vi.mock('../../modules/audio-engine', () => ({ default: null }));
+vi.mock('../../modules/now-playing', () => ({ default: null, SystemVolume: null }));
+vi.mock('../account/storage', () => ({ clientDevice: async () => ({ id: 'phone', kind: 'ios', name: 'Phone' }) }));
+vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => null, writeAsync: () => undefined }) }));
+vi.mock('../carplay/bridge', () => ({ getCarPlayState: () => ({ connected: false }), subscribeCarPlay: () => () => undefined }));
+vi.mock('../player/engine', () => ({
+  startEngine: async () => true, connectAudioSession: () => () => undefined,
+  createPlayerEngine: () => ({ getStatus: () => ({ state: 'idle' }), subscribe: () => () => undefined, holdAudioSession: () => undefined, isTryingToPlay: () => false }),
+  connectNowPlaying: () => ({ hold: () => undefined, disconnect: () => undefined }),
+  supportedCodecs: () => new Set(['flac', 'aac', 'mp3']),
+}));
+vi.mock('../player/engine/androidArtwork', () => ({ AndroidArtwork: class { clear() {} } }));
+vi.mock('../player/engine/launchCheck', () => ({ runLaunchCheck: () => undefined }));
+vi.mock('../player/engine/output', () => ({ followOutputSettings: () => () => undefined }));
+vi.mock('../player/savedSession', () => ({ loadSession: () => null, sessionSaver: () => () => undefined }));
+vi.mock('../playback', async original => {
+  const actual = await original<typeof import('../playback')>();
+  return {
+    ...actual,
+    useCurrentTrack: () => {
+      const cur = fakePlayback.snapshot.session.current;
+      return cur ? fake.tracks.get(cur.trackId) : undefined;
+    },
+    usePlaybackActions: () => fake.actions,
+    useSessionRuntime: () => fake.runtime,
+    useSessionSelection: <T,>(select: (snapshot: typeof fakePlayback.snapshot) => T, equal: (a: T, b: T) => boolean) => {
+      const React = require('react') as typeof import('react');
+      const last = React.useRef<{ value: T } | null>(null);
+      return React.useSyncExternalStore(
+        (listener: () => void) => {
+          fakePlayback.listeners.add(listener);
+          return () => fakePlayback.listeners.delete(listener);
+        },
+        () => {
+          const next = select(fakePlayback.snapshot);
+          if (last.current && equal(last.current.value, next)) return last.current.value;
+          last.current = { value: next };
+          return next;
+        },
+      );
+    },
+  };
+});
 vi.mock('../player/transition', () => ({
   present: (...args: unknown[]) => fake.present(...args),
   settle: (...args: unknown[]) => fake.settle(...args),
@@ -192,6 +223,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers();
   fake.accountStatus = 'signedIn';
+  fake.accountKey = 'account-1';
   fake.downloads = null;
   fake.initialUrl = null;
   fake.urlListener = null;
@@ -866,7 +898,10 @@ it('waits for offline downloads and audio before reporting success for a car sho
     expect(fake.actions.playHere).toHaveBeenCalledWith([downloaded], expect.objectContaining({ shuffle: false }));
     expect(fake.actions.playTracks).not.toHaveBeenCalled();
     expect(fake.native.respond).not.toHaveBeenCalled();
-    expect(fake.runtime!.settled).toHaveBeenCalledWith('playback', expect.any(Number));
+    expect(fake.runtime!.settled).toHaveBeenCalledWith('playback', expect.any(Number), expect.objectContaining({
+      requireLocal: true,
+      signal: expect.any(AbortSignal),
+    }));
     fakePlayback.snapshot.session.current = { id: 'e1', trackId: downloaded.id, albumId: null, state: 'ready' };
     fakePlayback.snapshot.session.playing = true;
     await act(async () => settle(true));
@@ -918,5 +953,420 @@ it.each(['cancel', 'expire', 'disconnect'])('does not start a late lookup after 
     expect(fake.release).toHaveBeenCalledOnce();
     if (reason === 'disconnect') expect(fake.native.respond).toHaveBeenCalledWith('req', null, expect.any(String));
     else expect(fake.native.respond).not.toHaveBeenCalled();
+  });
+});
+
+async function withRealSession(
+  run: (ctx: {
+    client: SessionClient;
+    pendingRequests: { payload: CommandEnvelope; callback: (error: Error | null, reply?: CommandAck) => void }[];
+    applyServer: (command: SessionCommand, deviceId?: string) => void;
+    ackNext: (ok: boolean, opts?: { error?: string; preparing?: boolean }) => void;
+    setConnected: (next: boolean) => void;
+    send: (action: string, payload?: Record<string, unknown>, id?: string) => Promise<void>;
+    rerender: () => Promise<void>;
+    unmount: () => void;
+  }) => Promise<void>,
+  options: { connect?: boolean; carPlay?: boolean; holdLocalFile?: boolean } = {},
+) {
+  const { settled } = await import('../playback');
+  const beforeCar = getCarPlayState();
+  if (options.carPlay) publishCarPlayState({ ...beforeCar, generation: beforeCar.generation + 1, connected: true });
+  fake.native.hasWidgets = false;
+  const device = { id: 'phone', kind: 'ios' as const, name: 'Phone' };
+  let version = 1;
+  let queueVersion = 1;
+  let connected = options.connect ?? true;
+  let serverSession = createInitialSession();
+  const events = new Map<string, Set<(...args: unknown[]) => void>>();
+  const connListeners = new Set<(c: boolean) => void>();
+  const pendingRequests: { payload: CommandEnvelope; callback: (error: Error | null, reply?: CommandAck) => void }[] = [];
+  const emit = (event: string, payload: unknown) => {
+    for (const listener of [...(events.get(event) ?? [])]) listener(payload);
+  };
+  const transport: SessionTransport = {
+    isConnected: () => connected,
+    onConnectionChange: listener => {
+      connListeners.add(listener);
+      return () => connListeners.delete(listener);
+    },
+    on: (event, listener) => {
+      let set = events.get(event);
+      if (!set) { set = new Set(); events.set(event, set); }
+      set.add(listener as (...args: unknown[]) => void);
+      return () => set!.delete(listener as (...args: unknown[]) => void);
+    },
+    request: (event, payload, _timeout, callback) => {
+      if (event === 'session:hello') {
+        const { state, queue } = splitSession(serverSession);
+        callback(null, {
+          serverTime: Date.now(),
+          snapshot: { version, queueVersion, scope: { type: 'shared' }, state, queue },
+          devices: [
+            { ...device, canPlay: true, isCurrent: true, isActive: serverSession.activeDeviceId === device.id, lastSeenAt: Date.now() },
+            ...(serverSession.activeDeviceId && serverSession.activeDeviceId !== device.id
+              ? [{ id: serverSession.activeDeviceId, kind: 'web' as const, name: 'Web', canPlay: true, isCurrent: false, isActive: true, lastSeenAt: Date.now() }]
+              : []),
+          ],
+          supportsIfPlayback: true,
+        } as never);
+        return;
+      }
+      if (event === 'time:sync') {
+        callback(null, { clientTime: payload, serverTime: Date.now() } as never);
+        return;
+      }
+      pendingRequests.push({
+        payload: payload as CommandEnvelope,
+        callback: callback as (error: Error | null, reply?: CommandAck) => void,
+      });
+    },
+    report: () => undefined,
+    signal: () => undefined,
+  };
+  const engineListeners = new Set<(event: EngineEvent) => void>();
+  let status: EngineStatus = { state: 'idle', entryId: null, positionMs: 0 };
+  const setStatus = (next: EngineStatus) => {
+    status = next;
+    for (const listener of [...engineListeners]) listener({ type: 'status', status: next });
+  };
+  const engine: PlayerEngine = {
+    load: ({ entryId, autoplay }) => setStatus({ state: autoplay ? 'playing' : 'paused', entryId, positionMs: 0 }),
+    preload: () => undefined,
+    play: () => setStatus({ ...status, state: 'playing' }),
+    pause: () => setStatus({ ...status, state: 'paused' }),
+    seek: positionMs => setStatus({ ...status, positionMs }),
+    stop: () => setStatus({ state: 'idle', entryId: null, positionMs: 0 }),
+    setGain: () => undefined,
+    getStatus: () => status,
+    subscribe: listener => {
+      engineListeners.add(listener);
+      return () => engineListeners.delete(listener);
+    },
+  };
+  const client = new SessionClient({
+    transport,
+    device,
+    player: {
+      engine,
+      baseUrl: 'https://music.example.com',
+      resolvePlayback: async entry => ({
+        trackId: entry.trackId, albumId: entry.albumId, fileId: '00000000-0000-4000-8000-000000000900',
+        url: `/stream/${entry.trackId}`, expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        profile: 'original', transcoded: false, mime: 'audio/flac', codec: 'flac', lossless: true,
+        bitrate: null, sampleRate: 44_100, bitDepth: 16, durationMs: entry.durationMs, bytes: null,
+        normalization: { trackGainDb: -6, albumGainDb: null, trackPeak: null, albumPeak: null },
+        source: { codec: 'flac', lossless: true, bitrate: null, sampleRate: 44_100, bitDepth: 16, channels: 2, bytes: null, versionId: null },
+        transcodeReason: null, timing: null,
+      }),
+    },
+  });
+  client.start();
+
+  const settleRuntime: SettleRuntime = {
+    client,
+    engine,
+    loading: { subscribe: () => () => undefined },
+    isOffline: () => fake.offline,
+  };
+  fake.runtime = {
+    thisDeviceId: device.id,
+    snapshot: () => client.getSnapshot() as unknown as typeof fakePlayback.snapshot,
+    subscribe: listener => client.subscribe(listener),
+    positionMs: () => client.getPositionMs(),
+    trackCommands: () => client.trackCommands(),
+    settled: (wait, timeoutMs, opts) => settled(settleRuntime, wait, timeoutMs, opts),
+  };
+  const seeds = (tracks: readonly TrackSummary[]) => tracks.map(t => ({ trackId: t.id, albumId: t.album?.id ?? null, durationMs: t.durationMs }));
+  fake.actions.playTracks.mockImplementation((tracks: readonly TrackSummary[], opts?: { shuffle?: boolean }) => {
+    client.dispatch({ type: 'playTracks', tracks: seeds(tracks), seed: 1, shuffle: opts?.shuffle });
+  });
+  fake.actions.playHere.mockImplementation((tracks: readonly TrackSummary[], opts?: { shuffle?: boolean }) => {
+    const id = client.dispatch({ type: 'playTracks', tracks: seeds(tracks), seed: 1, shuffle: opts?.shuffle, playHere: true });
+    if (!id) return false;
+    const snap = client.getSnapshot();
+    if (options.holdLocalFile && snap.connection !== 'online' && snap.session.current) {
+      client.playLocalFile(snap.session.current.id);
+    }
+    return true;
+  });
+  fake.actions.resumeHere.mockImplementation(() => Boolean(client.dispatch({ type: 'play', playHere: true })));
+  fake.actions.pause.mockImplementation(() => { client.dispatch({ type: 'pause' }); });
+  fake.actions.play.mockImplementation(() => { client.dispatch({ type: 'play' }); });
+  fake.actions.next.mockImplementation(() => { client.dispatch({ type: 'next' }); });
+  fake.actions.previous.mockImplementation(() => { client.dispatch({ type: 'previous' }); });
+  fake.actions.playPause.mockImplementation(() => {
+    client.dispatch({ type: client.getSnapshot().session.playing ? 'pause' : 'play' });
+  });
+
+  const applyServer = (command: SessionCommand, deviceId = device.id) => {
+    const next = reduceParsedSession(serverSession, { command, commandId: `srv-${version}`, now: Date.now(), deviceId, activeDeviceAway: false });
+    if (next !== serverSession) {
+      serverSession = next;
+      version += 1;
+      queueVersion += 1;
+      const { state, queue } = splitSession(serverSession);
+      emit('session:queue', { version, queueVersion, queue });
+      emit('session:state', { version, state });
+    }
+  };
+  const ackNext = (ok: boolean, opts: { error?: string; preparing?: boolean } = {}) => {
+    const req = pendingRequests.shift()!;
+    if (!ok) return req.callback(null, { ok: false, error: opts.error ?? 'rejected' });
+    let next = reduceParsedSession(serverSession, {
+      command: req.payload.command, commandId: req.payload.commandId, now: Date.now(), deviceId: device.id, activeDeviceAway: false,
+    });
+    if (opts.preparing && next.current) next = { ...next, current: { ...next.current, state: 'preparing' } };
+    if (next !== serverSession) {
+      serverSession = next;
+      version += 1;
+      queueVersion += 1;
+    }
+    req.callback(null, { ok: true, version });
+    const { state, queue } = splitSession(serverSession);
+    emit('session:queue', { version, queueVersion, queue });
+    emit('session:state', { version, state });
+  };
+
+  const queryClient = new QueryClient();
+  const root = createRoot(document.createElement('div'));
+  let unmounted = false;
+  const rerender = async () => {
+    await act(async () => root.render(<QueryClientProvider client={queryClient}><SystemSurfaces /></QueryClientProvider>));
+  };
+  const unmount = () => {
+    if (unmounted) return;
+    unmounted = true;
+    act(() => root.unmount());
+  };
+  try {
+    await rerender();
+    await run({
+      client,
+      pendingRequests,
+      applyServer,
+      ackNext,
+      setConnected: next => {
+        connected = next;
+        for (const listener of [...connListeners]) listener(next);
+      },
+      send: async (action, payload = {}, id = 'req') => {
+        await act(async () => {
+          fake.requestListener?.({ id, action, payload, expiresAt: Date.now() + 9000 });
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+      },
+      rerender,
+      unmount,
+    });
+  } finally {
+    unmount();
+    client.dispose();
+    publishCarPlayState(beforeCar);
+  }
+}
+
+const trackA = song('00000000-0000-4000-8000-000000000001', null);
+const trackB = song('00000000-0000-4000-8000-000000000002', null);
+const trackC = song('00000000-0000-4000-8000-000000000003', null);
+
+it('rejects App Intent play B when server rejects and rolls back to already-playing A', async () => {
+  await withRealSession(async ({ applyServer, ackNext, pendingRequests, send, client }) => {
+    applyServer({ type: 'playTracks', tracks: [{ trackId: trackA.id, albumId: null, durationMs: trackA.durationMs }], seed: 1, playHere: true });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(client.getSnapshot().session.current?.trackId).toBe(trackA.id);
+
+    fake.catalog.track.mockResolvedValueOnce(trackB);
+    await send('playSuggestion', { item: { id: `track:${trackB.id}`, kind: 'track', title: trackB.title } });
+    expect(pendingRequests).toHaveLength(1);
+    await act(async () => { ackNext(false, { error: 'invalid_track' }); await Promise.resolve(); });
+    expect(client.getSnapshot().session.current?.trackId).toBe(trackA.id);
+    expect(fake.native.respond).toHaveBeenCalledWith('req', null, expect.any(String));
+  });
+});
+
+it('guards against no-dispatch playTracks when A is already playing', async () => {
+  await withRealSession(async ({ applyServer, send }) => {
+    applyServer({ type: 'playTracks', tracks: [{ trackId: trackA.id, albumId: null, durationMs: trackA.durationMs }], seed: 1, playHere: true });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    fake.actions.playTracks.mockImplementationOnce(() => undefined);
+    fake.catalog.track.mockResolvedValueOnce(trackB);
+    await send('play', { item: { id: `track:${trackB.id}`, kind: 'track', title: trackB.title } });
+    expect(fake.native.respond).toHaveBeenCalledWith('req', null, expect.any(String));
+  });
+});
+
+it('isolates unrelated concurrent commands rejected during async lookup', async () => {
+  let resolveTrack!: (t: TrackSummary) => void;
+  fake.catalog.track.mockReturnValueOnce(new Promise<TrackSummary>(resolve => { resolveTrack = resolve; }));
+  await withRealSession(async ({ client, ackNext, pendingRequests, send }) => {
+    await send('playSuggestion', { item: { id: `track:${trackB.id}`, kind: 'track', title: trackB.title } });
+    client.dispatch({ type: 'enqueue', placement: 'next', tracks: [{ trackId: trackC.id, albumId: null, durationMs: trackC.durationMs }] });
+    expect(pendingRequests).toHaveLength(1);
+    await act(async () => { ackNext(false, { error: 'queue_full' }); });
+
+    await act(async () => { resolveTrack(trackB); await Promise.resolve(); await Promise.resolve(); });
+    expect(pendingRequests).toHaveLength(1);
+    await act(async () => { ackNext(true); await Promise.resolve(); await Promise.resolve(); });
+    expect(fake.native.respond).toHaveBeenCalledWith('req', {}, null);
+  });
+});
+
+it('retains shared remote controls on ack and fails them on server rejection', async () => {
+  await withRealSession(async ({ applyServer, ackNext, pendingRequests, send }) => {
+    applyServer({ type: 'playTracks', tracks: [{ trackId: trackA.id, albumId: null, durationMs: trackA.durationMs }], seed: 1, playHere: true }, 'web');
+    await send('pause', {}, 'req-ok');
+    expect(pendingRequests).toHaveLength(1);
+    await act(async () => { ackNext(true); await Promise.resolve(); });
+    expect(fake.native.respond).toHaveBeenCalledWith('req-ok', {}, null);
+
+    await send('pause', {}, 'req-fail');
+    expect(pendingRequests).toHaveLength(1);
+    await act(async () => { ackNext(false, { error: 'stale' }); await Promise.resolve(); });
+    expect(fake.native.respond).toHaveBeenCalledWith('req-fail', null, expect.any(String));
+  });
+});
+
+it('succeeds for held local-file across reconnect preparing and fails if reconnect rejects', async () => {
+  fake.offline = true;
+  fake.downloads = {
+    ready: Promise.resolve(),
+    tracks: () => [trackA],
+    collectionTracks: () => [trackA],
+    isDownloaded: id => id === trackA.id,
+    collection: () => undefined,
+    summary: () => ({ collections: [] }),
+    subscribe: () => () => undefined,
+  };
+  await withRealSession(async ({ setConnected, ackNext, pendingRequests, send, client }) => {
+    await send('play', { item: { id: `track:${trackA.id}`, kind: 'track', title: trackA.title } }, 'req-local');
+    expect(fake.native.respond).toHaveBeenCalledWith('req-local', {}, null);
+    fake.offline = false;
+    setConnected(true);
+    expect(pendingRequests[0]?.payload.command.type).toBe('playTracks');
+    await act(async () => {
+      ackNext(true, { preparing: true });
+      while (pendingRequests.length) ackNext(true);
+      await Promise.resolve();
+    });
+    expect(client.getSnapshot().session.current?.state).toBe('ready');
+  }, { connect: false, carPlay: true, holdLocalFile: true });
+
+  fake.offline = false;
+  fake.downloads = null;
+  await withRealSession(async ({ setConnected, ackNext, pendingRequests, send }) => {
+    fake.catalog.track.mockResolvedValueOnce(trackB);
+    await send('playSuggestion', { item: { id: `track:${trackB.id}`, kind: 'track', title: trackB.title } }, 'req-reconnect-fail');
+    expect(pendingRequests).toHaveLength(1);
+    pendingRequests.length = 0;
+    setConnected(false);
+    setConnected(true);
+    expect(pendingRequests[0]?.payload.command.type).toBe('playTracks');
+    await act(async () => { ackNext(false, { error: 'invalid_track' }); await Promise.resolve(); });
+    expect(fake.native.respond).toHaveBeenCalledWith('req-reconnect-fail', null, expect.any(String));
+  });
+});
+
+it('cancels in-flight requests on account change with no stale response when a new account is active, and disposes trackers across all lifecycle paths', async () => {
+  await withRealSession(async ({ client, ackNext, pendingRequests, send, rerender, unmount }) => {
+    const disposeSpy = vi.fn();
+    const realTrack = client.trackCommands.bind(client);
+    fake.runtime!.trackCommands = () => {
+      const tracker = realTrack();
+      return {
+        ...tracker,
+        get count() { return tracker.count; },
+        dispose: () => { disposeSpy(); tracker.dispose(); },
+      };
+    };
+
+    // Normal completion disposes tracker.
+    fake.catalog.track.mockResolvedValueOnce(trackA);
+    await send('playSuggestion', { item: { id: `track:${trackA.id}`, kind: 'track', title: trackA.title } }, 'req-done');
+    await act(async () => { ackNext(true); await Promise.resolve(); await Promise.resolve(); });
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+    expect(fake.native.respond).toHaveBeenCalledWith('req-done', {}, null);
+    fake.native.respond.mockClear();
+
+    // Cancel while settled() is waiting aborts settled and disposes tracker.
+    fake.catalog.track.mockResolvedValueOnce(trackA);
+    await send('playSuggestion', { item: { id: `track:${trackA.id}`, kind: 'track', title: trackA.title } }, 'req-cancel');
+    expect(pendingRequests).toHaveLength(1);
+    await act(async () => { fake.cancelListener?.({ id: 'req-cancel' }); await Promise.resolve(); });
+    expect(disposeSpy).toHaveBeenCalledTimes(2);
+    expect(fake.native.respond).not.toHaveBeenCalled();
+
+    // Expiry while settled() is waiting aborts settled and disposes tracker.
+    fake.catalog.track.mockResolvedValueOnce(trackA);
+    await send('playSuggestion', { item: { id: `track:${trackA.id}`, kind: 'track', title: trackA.title } }, 'req-expire');
+    await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
+    expect(disposeSpy).toHaveBeenCalledTimes(3);
+    expect(fake.native.respond).not.toHaveBeenCalled();
+
+    // Account switch immediately aborts in-flight lookup + fails old request once, with no stale response when the new account is active.
+    let resolveOld!: (t: TrackSummary) => void;
+    let oldSignal: AbortSignal | undefined;
+    fake.catalog.track.mockImplementationOnce((_id: string, _q?: unknown, opts?: { signal?: AbortSignal }) => {
+      oldSignal = opts?.signal;
+      return new Promise<TrackSummary>(resolve => { resolveOld = resolve; });
+    });
+    await send('playSuggestion', { item: { id: `track:${trackB.id}`, kind: 'track', title: trackB.title } }, 'req-old-account');
+    expect(oldSignal?.aborted).toBe(false);
+    const pendingBeforeSwitch = pendingRequests.length;
+    fake.accountKey = 'account-2';
+    await rerender();
+    // Aborted immediately upon account change, before the old lookup settles.
+    expect(oldSignal?.aborted).toBe(true);
+    expect(fake.native.respond).toHaveBeenCalledExactlyOnceWith('req-old-account', null, expect.any(String));
+    fake.native.respond.mockClear();
+
+    // New account runs its own request while the old lookup resolves late -> no dispatch or stale response from old account.
+    fake.catalog.track.mockResolvedValueOnce(trackC);
+    await send('playSuggestion', { item: { id: `track:${trackC.id}`, kind: 'track', title: trackC.title } }, 'req-new-account');
+    await act(async () => { resolveOld(trackB); await Promise.resolve(); await Promise.resolve(); });
+    expect(pendingRequests).toHaveLength(pendingBeforeSwitch + 1);
+    expect(fake.native.respond).not.toHaveBeenCalledWith('req-old-account', expect.anything(), expect.anything());
+    await act(async () => {
+      // Ack the new account's command (the last pending request).
+      const req = pendingRequests.pop()!;
+      req.callback(null, { ok: true, version: 99 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fake.native.respond).toHaveBeenCalledExactlyOnceWith('req-new-account', {}, null);
+    expect(disposeSpy).toHaveBeenCalledTimes(4);
+    fake.native.respond.mockClear();
+
+    // Account switch while waiting in settled() immediately aborts, disposes tracker, and ignores late ack under the new account.
+    fake.catalog.track.mockResolvedValueOnce(trackA);
+    await send('playSuggestion', { item: { id: `track:${trackA.id}`, kind: 'track', title: trackA.title } }, 'req-settled-switch');
+    const inFlightReq = pendingRequests.pop()!;
+    fake.accountKey = 'account-3';
+    await rerender();
+    expect(disposeSpy).toHaveBeenCalledTimes(5);
+    expect(fake.native.respond).toHaveBeenCalledExactlyOnceWith('req-settled-switch', null, expect.any(String));
+    fake.native.respond.mockClear();
+    await act(async () => { inFlightReq.callback(null, { ok: true, version: 100 }); await Promise.resolve(); });
+    expect(fake.native.respond).not.toHaveBeenCalled();
+
+    // Runtime switch during async lookup prevents dispatch.
+    let resolveTrack2!: (t: TrackSummary) => void;
+    fake.catalog.track.mockReturnValueOnce(new Promise<TrackSummary>(resolve => { resolveTrack2 = resolve; }));
+    await send('playSuggestion', { item: { id: `track:${trackB.id}`, kind: 'track', title: trackB.title } }, 'req-runtime');
+    const savedRuntime = fake.runtime;
+    fake.runtime = { ...savedRuntime! };
+    await rerender();
+    await act(async () => { resolveTrack2(trackB); await Promise.resolve(); await Promise.resolve(); });
+    expect(pendingRequests).toHaveLength(pendingBeforeSwitch);
+    expect(fake.native.respond).toHaveBeenCalledWith('req-runtime', null, expect.any(String));
+
+    // Unmount while waiting disposes tracker cleanly.
+    fake.runtime = savedRuntime;
+    await rerender();
+    fake.catalog.track.mockResolvedValueOnce(trackC);
+    await send('playSuggestion', { item: { id: `track:${trackC.id}`, kind: 'track', title: trackC.title } }, 'req-unmount');
+    unmount();
+    expect(disposeSpy).toHaveBeenCalledTimes(6);
   });
 });

@@ -279,4 +279,38 @@ describe('CarPlay music requests', () => {
     await expect(cancelled).rejects.toThrow(intentText.failed);
     expect(actions.playHere).toHaveBeenCalledOnce();
   });
+
+  it('forwards abort signal to playlist, track, mix, and liked-songs requests', async () => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const song = track('t1');
+    const playlist = vi.fn(async () => ({ id: 'pl1', name: 'Road', items: [{ track: song }] }));
+    const trackApi = vi.fn(async () => song);
+    const mixApi = vi.fn(async () => ({
+      id: 'm1', name: 'Daily', description: 'Daily mix', artworks: [], trackCount: 1, durationMs: 1000,
+      generatedAt: '2026-11-01T00:00:00.000Z', seed: null, liked: false, custom: false, tracks: [song],
+    }));
+    const likes = vi.fn(async (_type: string, query: { cursor?: string }) => (query.cursor ? page([track('t2')]) : page([song], 'next')));
+    const { deps } = setup({
+      userdata: { playlist, likes },
+      catalog: { track: trackApi },
+      radio: { mix: mixApi },
+    }, { signal });
+
+    await runIntent('play', { item: { id: 'playlist:pl1', kind: 'playlist', title: 'Road' } }, deps);
+    await runIntent('play', { item: { id: 'track:t1', kind: 'track', title: 'Song t1' } }, deps);
+    await runIntent('play', { item: { id: 'mix:m1', kind: 'mix', title: 'Daily' } }, deps);
+    await runIntent('play', { item: { id: 'liked', kind: 'liked', title: 'Liked Songs' } }, deps);
+
+    expect(playlist).toHaveBeenCalledWith('pl1', { signal });
+    expect(trackApi).toHaveBeenCalledWith('t1', {}, { signal });
+    expect(mixApi).toHaveBeenCalledWith('m1', { signal });
+    expect(likes).toHaveBeenNthCalledWith(1, 'track', { limit: 200 }, { signal });
+    expect(likes).toHaveBeenNthCalledWith(2, 'track', { cursor: 'next', limit: 200 }, { signal });
+
+    await runIntent('lookup', { ids: ['playlist:pl1', 'track:t1', 'mix:m1'] }, deps);
+    expect(playlist).toHaveBeenLastCalledWith('pl1', { signal });
+    expect(trackApi).toHaveBeenLastCalledWith('t1', {}, { signal });
+    expect(mixApi).toHaveBeenLastCalledWith('m1', { signal });
+  });
 });

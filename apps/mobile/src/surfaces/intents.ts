@@ -164,22 +164,26 @@ async function play(item: Pick<IntentItem, 'id' | 'kind' | 'title'>, shuffle: bo
     return start(deps.local.tracks(item), context);
   }
   const api = online(deps);
+  const call = deps.signal ? { signal: deps.signal } : undefined;
   switch (item.kind) {
     case 'album': {
       const album = await api.catalog.album(id, {}, { signal: deps.signal });
       return start(album.discs.flatMap(disc => disc.tracks), { type: 'album', id: album.id, title: album.title }, album.title);
     }
     case 'playlist': {
-      const playlist = await api.userdata.playlist(id);
+      const playlist = await (call ? api.userdata.playlist(id, call) : api.userdata.playlist(id));
       return start(playlist.items.map(entry => entry.track), { type: 'playlist', id: playlist.id, title: playlist.name }, playlist.name);
     }
     case 'liked': {
-      const first = await api.userdata.likes('track', { limit: pageSize });
+      const first = await (call ? api.userdata.likes('track', { limit: pageSize }, call) : api.userdata.likes('track', { limit: pageSize }));
       if (!first.items.length) throw new IntentRefusal(intentText.noLiked);
       const tracks = await loadRest(first.items, first.nextCursor, (cursor, limit) => {
         checkCurrent(deps);
-        return api.userdata.likes('track', { cursor, limit });
-      }, maxPlayed);
+        return call ? api.userdata.likes('track', { cursor, limit }, call) : api.userdata.likes('track', { cursor, limit });
+      }, maxPlayed, deps.signal).catch(error => {
+        checkCurrent(deps);
+        throw error;
+      });
       return start(tracks, { type: 'liked', id: null, title: 'Liked Songs' }, 'Liked Songs');
     }
     case 'artist': {
@@ -187,12 +191,12 @@ async function play(item: Pick<IntentItem, 'id' | 'kind' | 'title'>, shuffle: bo
       return start(artist.topTracks, { type: 'artist', id: artist.id, title: artist.name }, artist.name);
     }
     case 'track': {
-      const track = await api.catalog.track(id);
+      const track = await (call ? api.catalog.track(id, {}, call) : api.catalog.track(id));
       // A song plays on its own, as one found in Search does; Autoplay goes on from it.
       return start([track], { type: 'search', id: null, title: track.title }, track.title);
     }
     case 'mix': {
-      const mix = await api.radio.mix(id);
+      const mix = await (call ? api.radio.mix(id, call) : api.radio.mix(id));
       return start(mix.tracks, { type: 'mix', id: mix.id, title: mix.name }, mix.name);
     }
     default: throw new IntentRefusal(intentText.notFound);
@@ -230,12 +234,24 @@ export async function search(query: string, deps: IntentDeps): Promise<IntentIte
   const params = { q, limit: searchLimit, ...api.external ? { scope: 'server' as const } : {} };
   const find = () => api.search.find(params, { signal: deps.signal });
   const first = await find().catch(() => undefined);
+  checkCurrent(deps);
   if (!first) throw new IntentRefusal(intentText.offline);
   let answer = first;
   if (first.catalogStatus === 'pending') {
-    await new Promise(resolve => setTimeout(resolve, searchPollMs));
+    await new Promise<void>(resolve => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        deps.signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, searchPollMs);
+      deps.signal?.addEventListener('abort', onAbort, { once: true });
+    });
     checkCurrent(deps);
     answer = await find().catch(() => first);
+    checkCurrent(deps);
   }
   const merged = mergeSearch(answer.library, answer.catalog, deps.viewer, { query: q });
   const items = merged.top && !merged.items.some(item => sameItem(item, merged.top!)) ? [merged.top, ...merged.items] : merged.items;
@@ -282,6 +298,7 @@ export function intentItem(item: SearchItem, serverUrl: string): IntentItem {
 async function lookup(ids: readonly string[], deps: IntentDeps): Promise<IntentItem[]> {
   if (deps.local) return deps.local.lookup(ids.slice(0, 20));
   const api = online(deps);
+  const call = deps.signal ? { signal: deps.signal } : undefined;
   const found = await Promise.all(ids.slice(0, 20).map(async (id): Promise<IntentItem | null> => {
     if (id === 'liked') return { id: 'liked', kind: 'liked', title: 'Liked Songs', subtitle: 'Playlist' };
     const colon = id.indexOf(':');
@@ -290,12 +307,12 @@ async function lookup(ids: readonly string[], deps: IntentDeps): Promise<IntentI
     const key = id.slice(colon + 1);
     try {
       switch (kind) {
-        case 'album': return intentItem({ type: 'album', album: await api.catalog.album(key) }, deps.serverUrl);
-        case 'artist': return intentItem({ type: 'artist', artist: await api.catalog.artist(key) }, deps.serverUrl);
-        case 'playlist': return intentItem({ type: 'playlist', playlist: await api.userdata.playlist(key) }, deps.serverUrl);
-        case 'track': return intentItem({ type: 'track', track: await api.catalog.track(key) }, deps.serverUrl);
+        case 'album': return intentItem({ type: 'album', album: await (call ? api.catalog.album(key, {}, call) : api.catalog.album(key)) }, deps.serverUrl);
+        case 'artist': return intentItem({ type: 'artist', artist: await (call ? api.catalog.artist(key, {}, call) : api.catalog.artist(key)) }, deps.serverUrl);
+        case 'playlist': return intentItem({ type: 'playlist', playlist: await (call ? api.userdata.playlist(key, call) : api.userdata.playlist(key)) }, deps.serverUrl);
+        case 'track': return intentItem({ type: 'track', track: await (call ? api.catalog.track(key, {}, call) : api.catalog.track(key)) }, deps.serverUrl);
         case 'mix': {
-          const mix = await api.radio.mix(key);
+          const mix = await (call ? api.radio.mix(key, call) : api.radio.mix(key));
           const url = publicArtworkUrl(deps.serverUrl, mix.artworks[0], artworkSize);
           return {
             id: `mix:${mix.id}`,
@@ -311,6 +328,7 @@ async function lookup(ids: readonly string[], deps: IntentDeps): Promise<IntentI
       return null;
     }
   }));
+  checkCurrent(deps);
   return found.filter((item): item is IntentItem => item !== null);
 }
 

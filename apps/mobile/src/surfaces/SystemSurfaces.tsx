@@ -1,4 +1,4 @@
-import { ApiError } from '@squirmy/client-core';
+import { ApiError, type CommandTracker } from '@squirmy/client-core';
 import type { HomeResponse, TrackSummary } from '@squirmy/contracts';
 import { queryKeys } from '@squirmy/contracts/runtime';
 import { useQueryClient } from '@tanstack/react-query';
@@ -229,8 +229,15 @@ function Surfaces({
     });
   };
 
+  const pendingIntentsRef = useRef(new Map<string, { account: string | null; cancel: () => void; abortAccount: () => void }>());
   useEffect(() => {
-    const pending = new Map<string, () => void>();
+    for (const entry of [...pendingIntentsRef.current.values()]) {
+      if (entry.account !== account) entry.abortAccount();
+    }
+  }, [account]);
+
+  useEffect(() => {
+    const pending = pendingIntentsRef.current;
     const answer = async ({ id, action, payload, expiresAt }: IntentRequest) => {
       const controller = new AbortController();
       const release = live.current.holdOpen();
@@ -239,18 +246,31 @@ function Surfaces({
       const lookup = action === 'search' || action === 'lookup';
       const selection = action === 'play' || action === 'playSuggestion' || action === 'playSearch' || action === 'shuffleLibrary';
       const inCar = car.connected && (lookup || selection);
+      let commands: CommandTracker | undefined;
+      let responded = false;
       // Native time includes a cold boot and time spent queued before JS attached.
       const remaining = (limit: number) => Math.max(0, Math.min(limit, expiresAt - Date.now() - 150));
       const isCurrent = () => !controller.signal.aborted && remaining(Infinity) > 0
         && live.current.account === account
         && (!inCar || (getCarPlayState().connected && getCarPlayState().generation === car.generation));
+      const respond = (result: Record<string, unknown> | null, error: string | null) => {
+        if (responded) return;
+        responded = true;
+        native.respond(id, result, error);
+      };
       const cancel = () => {
         if (!pending.delete(id)) return;
         clearTimeout(timer);
         controller.abort();
+        commands?.dispose();
         release();
       };
-      pending.set(id, cancel);
+      const abortAccount = () => {
+        if (!pending.has(id)) return;
+        respond(null, intentText.failed);
+        cancel();
+      };
+      pending.set(id, { account, cancel, abortAccount });
       const timer = setTimeout(cancel, remaining(Infinity));
       try {
         if (live.current.state.status !== 'signedIn') throw new IntentRefusal(intentText.signedOut);
@@ -263,7 +283,7 @@ function Surfaces({
         // Wait for session:hello before dispatching on a reconnecting socket. Offline CarPlay
         // requests still run against this account's files once the local indexes are ready.
         if ((!lookup || inCar) && session && !live.current.offline && session.snapshot().connection !== 'online') {
-          await waitForSessionOnline(session, () => live.current.offline, waiters, remaining(inCar ? PLAYBACK_READY_WAIT_MS : connectWaitMs));
+          await waitForSessionOnline(session, () => live.current.offline, waiters, remaining(inCar ? PLAYBACK_READY_WAIT_MS : connectWaitMs), controller.signal);
         }
         if (inCar && live.current.offline) {
           const { downloads, cache, library } = live.current;
@@ -272,8 +292,26 @@ function Surfaces({
         const cur = live.current;
         const stillCurrent = () => isCurrent() && (lookup || live.current.runtime === session);
         if (!stillCurrent()) throw new IntentRefusal(intentText.failed);
+        const track = typeof session?.trackCommands === 'function' ? session.trackCommands : null;
+        const runAction = <T,>(fn: () => T): T => {
+          if (!stillCurrent()) throw new IntentRefusal(intentText.failed);
+          if (!track) return fn();
+          commands ??= track();
+          return commands.capture(fn);
+        };
+        const trackedActions: IntentDeps['actions'] = {
+          playPause: () => runAction(() => live.current.actions.playPause()),
+          play: () => runAction(() => live.current.actions.play()),
+          pause: () => runAction(() => live.current.actions.pause()),
+          next: () => runAction(() => live.current.actions.next()),
+          previous: () => runAction(() => live.current.actions.previous()),
+          playTracks: (...args) => runAction(() => live.current.actions.playTracks(...args)),
+          playHere: (...args) => runAction(() => live.current.actions.playHere(...args)),
+          resumeHere: () => runAction(() => live.current.actions.resumeHere()),
+        };
         const deps: IntentDeps = {
           ...intentDeps(cur, session?.snapshot()),
+          actions: trackedActions,
           carPlay: inCar,
           local: inCar && cur.offline ? offlineMusic(queryClient, cur.library, cur.downloads, cur.cache, cur.canPlay) : undefined,
           signal: controller.signal,
@@ -281,10 +319,19 @@ function Surfaces({
         };
         const outcome = await runIntent(action, payload, deps);
         if (outcome.wait !== 'none' && session) {
+          if (track && (!commands || commands.count === 0)) {
+            throw new IntentRefusal(intentText.failed);
+          }
           const wait = remaining(outcome.wait === 'playback' ? playbackWaitMs : commandWaitMs);
-          if (!wait || !await session.settled(outcome.wait, wait) || !stillCurrent()) throw new IntentRefusal(intentText.failed);
-          const after = session.snapshot();
           const localPlay = action === 'resumeHere' || action === 'playSuggestion' || action === 'playSearch' || inCar;
+          if (!wait || !await session.settled(outcome.wait, wait, {
+            requireLocal: localPlay,
+            signal: controller.signal,
+            ...(commands ? { commands } : {}),
+          }) || !stillCurrent()) {
+            throw new IntentRefusal(intentText.failed);
+          }
+          const after = session.snapshot();
           if (localPlay && (!after.isActiveDevice || !after.session.playing || after.session.current?.state !== 'ready' || after.session.stalled)) {
             throw new IntentRefusal(intentText.failed);
           }
@@ -292,27 +339,27 @@ function Surfaces({
             // iOS reloads a widget once its button's intent is answered: it should find the change.
             const current = after.session.current;
             if (current && !live.current.offline) {
-              await waitForTrackSummary(live.current.tracks, current.trackId, current.albumId, remaining(trackSummaryWaitMs));
+              await waitForTrackSummary(live.current.tracks, current.trackId, current.albumId, remaining(trackSummaryWaitMs), controller.signal);
             }
             if (stillCurrent()) await writeWidgets.current(true);
           }
         }
         if (!stillCurrent()) throw new IntentRefusal(intentText.failed);
-        native.respond(id, outcome.result, null);
+        respond(outcome.result, null);
       } catch (error) {
-        if (!controller.signal.aborted) native.respond(id, null, refusal(error));
+        if (!controller.signal.aborted) respond(null, refusal(error));
       } finally {
         cancel();
       }
     };
     const subscription = native.addListener('onRequest', request => void answer(request));
-    const cancellation = native.addListener('onCancel', ({ id }) => pending.get(id)?.());
+    const cancellation = native.addListener('onCancel', ({ id }) => pending.get(id)?.cancel());
     native.setListening(true);
     return () => {
       native.setListening(false);
       subscription.remove();
       cancellation.remove();
-      for (const cancel of pending.values()) cancel();
+      for (const entry of [...pending.values()]) entry.cancel();
     };
   }, [native, queryClient, waiters]);
 
@@ -593,8 +640,9 @@ function waitForSessionOnline(
   isOffline: () => boolean,
   waiters: Waiters,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const ready = () => isOffline() || session.snapshot().connection === 'online';
+  const ready = () => Boolean(signal?.aborted) || isOffline() || session.snapshot().connection === 'online';
   if (ready()) return Promise.resolve();
   return new Promise(resolve => {
     let finished = false;
@@ -603,10 +651,12 @@ function waitForSessionOnline(
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', finish);
       stopSession?.();
       resolve();
     };
     const timer = setTimeout(finish, timeoutMs);
+    signal?.addEventListener('abort', finish);
     stopSession = session.subscribe?.(() => {
       if (ready()) finish();
     });
@@ -623,9 +673,10 @@ function waitForTrackSummary(
   trackId: string,
   albumId: string | null,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<TrackSummary | undefined> {
   const existing = tracks.get(trackId, albumId);
-  if (existing) return Promise.resolve(existing);
+  if (existing || signal?.aborted) return Promise.resolve(existing);
   const read = () => (tracks.peek ? tracks.peek(trackId, albumId) : tracks.get(trackId, albumId));
   return new Promise(resolve => {
     let finished = false;
@@ -633,10 +684,13 @@ function waitForTrackSummary(
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       stop();
       resolve(found);
     };
+    const onAbort = () => finish(undefined);
     const timer = setTimeout(() => finish(read()), timeoutMs);
+    signal?.addEventListener('abort', onAbort);
     const stop = tracks.subscribe(() => {
       const found = read();
       if (found) finish(found);
