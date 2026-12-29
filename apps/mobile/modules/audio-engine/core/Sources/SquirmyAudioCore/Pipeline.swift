@@ -141,6 +141,8 @@ final class Pipeline {
   private var wanted: Int64 = 0
   private var notifyOnDecode = false
   private var generation = 0
+  /// A later seek replaces the position, but must still apply the route's rate.
+  private var pendingRate: Double?
   private var pumping = false
   private var released = false
   private var estimated: Int64?
@@ -294,14 +296,21 @@ final class Pipeline {
     wanted = frame
     notifyOnDecode = false
     pumping = true
-    if rate != nil { estimated = nil }
+    if let rate {
+      pendingRate = rate
+      estimated = nil
+    }
     lock.unlock()
     queue.async {
       self.lock.lock()
-      let current = serial == self.generation
-      self.lock.unlock()
       // A later seek is queued behind this one and does the work.
-      guard current else { return }
+      guard serial == self.generation else {
+        self.lock.unlock()
+        return
+      }
+      let rate = self.pendingRate
+      self.pendingRate = nil
+      self.lock.unlock()
       if let rate, rate != self.engineRate {
         self.engineRate = rate
         self.resampler = nil
@@ -315,7 +324,7 @@ final class Pipeline {
         if rate != nil {
           let estimated = decoder.estimatedFrames.map { Int64((Double($0) * self.engineRate / decoder.sampleRate).rounded()) }
           self.lock.lock()
-          if serial == self.generation { self.estimated = estimated }
+          if self.pendingRate == nil { self.estimated = estimated }
           self.lock.unlock()
         }
         do {
@@ -390,7 +399,9 @@ final class Pipeline {
     if start > 0 { try seekDecoder(decoder, to: sourceFrame(start, decoder)) }
     lock.lock()
     opened = true
-    estimated = decoder.estimatedFrames.map { Int64((Double($0) * engineRate / decoder.sampleRate).rounded()) }
+    if pendingRate == nil {
+      estimated = decoder.estimatedFrames.map { Int64((Double($0) * engineRate / decoder.sampleRate).rounded()) }
+    }
     lock.unlock()
     log("\(item.entryId) decoding at \(Int(decoder.sampleRate)) Hz\(resampler == nil ? "" : ", resampled to \(Int(engineRate)) Hz")")
   }
