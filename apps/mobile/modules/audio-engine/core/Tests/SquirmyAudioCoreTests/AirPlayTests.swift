@@ -375,6 +375,29 @@ final class AirPlayTests: XCTestCase {
     XCTAssertEqual(harness.output.rate, 1)
   }
 
+  func testSeekWhileOpeningKeepsTheNewRouteSampleRate() throws {
+    let file = try makeFile("a", seconds: 3)
+    let harness = Harness(rate: rate)
+    let gate = try GatedSource(url: file, allowed: 0)
+    harness.factory.gates[file] = gate
+    harness.engine.load(harness.item("a", file), autoplay: false)
+
+    // Queue both seeks before the decoder can open. Only the last seek will run.
+    harness.engine.routeChanged(airPlay: true, sampleRate: 16_000)
+    harness.engine.seek(toMs: 1_000)
+    harness.engine.tickNow()
+    gate.allow(.max)
+    harness.settle()
+    harness.engine.play()
+    harness.settle()
+    harness.run(seconds: 2)
+
+    XCTAssertEqual(harness.output.heard.count / 2, 32_000)
+    XCTAssertEqual(harness.status.positionMs, 3_000)
+    XCTAssertEqual(harness.ended, ["a"])
+    XCTAssertEqual(harness.output.starved, 0)
+  }
+
   func testAirPlayWaitsForPrerollWhileLocalPlaybackStartsImmediately() throws {
     for airPlay in [false, true] {
       let harness = try start(airPlay: airPlay, ready: false)
