@@ -6,10 +6,11 @@ import { AppError } from '../../lib/errors.js'
 import { libraryItemOrders } from '../catalog/library-items.js'
 import { albumIsMember, artistIsMember } from '../catalog/library.js'
 import { syncAlbumDetails } from '../catalog/pages.js'
+import { resolveMerged } from '../catalog/redirects.js'
 import { uuidArray } from '../catalog/sql.js'
-import { alignedTrackSummaries, artistSummaries } from '../catalog/summaries.js'
+import { albumForTrackNoContext, alignedTrackSummaries, artistSummaries } from '../catalog/summaries.js'
 import { storedMixDetails } from '../radio/index.js'
-import { getPlaylist, getPlaylists } from '../userdata/playlists.js'
+import { getPlaylist, getPlaylistBatch, getPlaylists } from '../userdata/playlists.js'
 
 const partHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('base64url').slice(0, 11)
 
@@ -92,6 +93,64 @@ export async function syncPlaylists(userId: string, ids: readonly string[]) {
       playlist: { ...detail, items: items.map(({ track, ...item }) => ({ ...item, key: syncTrackKey(track) })) },
       tracks: items.map(({ track }) => track),
     })
+  }
+  return byId
+}
+
+/**
+ * Resolves each `(recordingId, albumId)` pair to the `syncTrackKey` that `alignedTrackSummaries`
+ * would produce, or `null` when the recording does not exist (or has a broken redirect chain),
+ * without hydrating full `TrackSummary` rows.
+ */
+async function alignedSyncTrackKeys(refs: readonly { recordingId: string; albumId: string | null }[]): Promise<(string | null)[]> {
+  if (refs.length === 0) return []
+  const [recordingIds, albumIds] = await Promise.all([
+    resolveMerged('recordings', refs.map((ref) => ref.recordingId)),
+    resolveMerged('albums', refs.flatMap((ref) => ref.albumId ? [ref.albumId] : [])),
+  ])
+  const resolved = refs.map((ref) => {
+    const id = recordingIds.get(ref.recordingId)
+    return id ? { id, albumId: ref.albumId ? albumIds.get(ref.albumId) ?? null : null } : null
+  })
+  const missingAlbumIds = [...new Set(resolved.flatMap((ref) => ref && ref.albumId === null ? [ref.id] : []))]
+  const fallbackAlbums = new Map<string, string | null>()
+  if (missingAlbumIds.length > 0) {
+    const rows = await db.execute<{ id: string; albumId: string | null }>(sql`
+      select r.id, al.id as "albumId"
+      from recordings r
+      left join lateral (${albumForTrackNoContext}) chosen on true
+      left join albums al on al.id = chosen.album_id
+      where r.id = any(${uuidArray(missingAlbumIds)})`)
+    for (const row of rows) fallbackAlbums.set(row.id, row.albumId)
+  }
+  return resolved.map((ref) => {
+    if (!ref) return null
+    if (ref.albumId !== null) return `${ref.id}|${ref.albumId}`
+    if (!fallbackAlbums.has(ref.id)) return null
+    return `${ref.id}|${fallbackAlbums.get(ref.id) ?? ''}`
+  })
+}
+
+/**
+ * Sync playlist rows without hydrating `TrackSummary` objects. Used by `GET /sync/changes`,
+ * which returns `SyncPlaylist` rows with track keys and omits playlist track summaries.
+ */
+export async function syncPlaylistsWithoutTracks(userId: string, ids: readonly string[]): Promise<Map<string, SyncPlaylist>> {
+  const byId = new Map<string, SyncPlaylist>()
+  const { headers, items } = await getPlaylistBatch(userId, ids)
+  if (headers.length === 0) return byId
+  const keys = await alignedSyncTrackKeys(items)
+  const itemsByPlaylist = new Map<string, SyncPlaylist['items']>()
+  for (const [index, item] of items.entries()) {
+    const key = keys[index]
+    if (!key) continue
+    const list = itemsByPlaylist.get(item.playlistId)
+    const entry = { itemId: item.id, addedAt: item.addedAt, addedByName: item.addedByName, key }
+    if (list) list.push(entry)
+    else itemsByPlaylist.set(item.playlistId, [entry])
+  }
+  for (const header of headers) {
+    byId.set(header.id, { ...header, items: itemsByPlaylist.get(header.id) ?? [] })
   }
   return byId
 }
