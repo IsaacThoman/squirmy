@@ -3,7 +3,11 @@ import { useEffect, useRef } from 'react'
 import type { PlayerControls, PositionClock } from './player-context'
 
 const SEEK_STEP_MS = 5000
-const VOLUME_STEP = 0.05
+
+/** Round off floating point drift so stepping down from 20% four times reaches exact mute. */
+export function steppedVolume(volume: number, direction: 1 | -1) {
+  return Math.max(0, Math.min(1, Math.round((volume + direction * 0.05) * 10_000) / 10_000))
+}
 
 /**
  * Elements that use these keys themselves: typing, sliders, menus, listboxes, grids and tabs,
@@ -52,16 +56,16 @@ export function keyIsTaken(event: Pick<KeyboardEvent, 'key' | 'target' | 'altKey
  * itself or is inside something that does (`keyIsTaken`). The shell has the letter keys.
  */
 export function useShortcuts(
-  controls: Pick<PlayerControls, 'togglePlay' | 'previous' | 'next' | 'seek' | 'setVolume'>,
-  clock: PositionClock, current: QueueEntry | null, volume: number,
+  controls: Pick<PlayerControls, 'togglePlay' | 'previous' | 'next' | 'seek' | 'stepVolume'>,
+  clock: PositionClock, current: QueueEntry | null,
 ) {
-  const latest = useRef({ current, volume })
-  useEffect(() => { latest.current = { current, volume } })
+  const latest = useRef(current)
+  useEffect(() => { latest.current = current })
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', ' '].includes(event.key) || keyIsTaken(event)) return
-      const { current, volume } = latest.current
+      const current = latest.current
       const volumeKey = event.key === 'ArrowUp' || event.key === 'ArrowDown'
       if (!volumeKey && !current) return
       event.preventDefault()
@@ -71,8 +75,8 @@ export function useShortcuts(
         case ' ': return controls.togglePlay()
         case 'ArrowLeft': return event.shiftKey ? controls.previous() : controls.seek(clock.get() - SEEK_STEP_MS)
         case 'ArrowRight': return event.shiftKey ? controls.next() : controls.seek(Math.min(clock.get() + SEEK_STEP_MS, current!.durationMs || Infinity))
-        case 'ArrowUp': return controls.setVolume(volume + VOLUME_STEP)
-        case 'ArrowDown': return controls.setVolume(volume - VOLUME_STEP)
+        case 'ArrowUp': return controls.stepVolume(1)
+        case 'ArrowDown': return controls.stepVolume(-1)
       }
     }
     window.addEventListener('keydown', onKeyDown)

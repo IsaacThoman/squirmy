@@ -28,8 +28,8 @@ export function DesktopPlayback({ clock, repeat }: { clock: PositionClock; repea
   const previous = useRef('')
   const command = useEventCallback((action: DesktopCommand) => {
     switch (action) {
-      case 'volume-up': return controls.setVolume(volume + 0.05)
-      case 'volume-down': return controls.setVolume(volume - 0.05)
+      case 'volume-up': return controls.stepVolume(1)
+      case 'volume-down': return controls.stepVolume(-1)
       case 'toggle-mute': return toggleMute(volume, state.activeDeviceId ?? state.thisDeviceId, controls.setVolume)
       case 'toggle-shuffle': return controls.setShuffle(!shuffle)
       case 'repeat-all': return repeat('all')

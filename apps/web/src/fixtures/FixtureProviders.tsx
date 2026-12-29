@@ -4,6 +4,7 @@ import { LibraryCommandsContext, LibraryContext, type LibraryActions } from '@/p
 import { OnDemandContext, type OnDemand } from '@/player/on-demand-context'
 import { NowPlayingContext, PlayerContext, PlayerControlsContext, PositionClock, PositionContext, useNowPlayingStore, type Player, type PlayerControls, type PlayerState, type QueueItem, type StatusMessage } from '@/player/player-context'
 import { ArtUrlContext } from '@/lib/artwork'
+import { steppedVolume } from '@/player/shortcuts'
 import { STILL_LOADING_MS } from '@/player/use-still-loading'
 import { STATUS_ERROR_MS, STATUS_EVENT_MS } from '@/player/status'
 import { fixtureArtUrl, lyricsFor, playlistSummaries, track } from './catalog'
@@ -52,12 +53,20 @@ export function FixtureProviders({ children, initial }: { children: ReactNode; i
 
   const controls = useMemo<PlayerControls>(() => {
     const restart = (action: Action) => dispatch({ type: 'restart', action })
+    const changeVolume = (update: (current: number) => number) => dispatch({
+      type: 'patch',
+      patch: state => {
+        const volume = update(state.volume)
+        return { volume, volumes: { ...state.volumes, [state.activeDeviceId ?? state.thisDeviceId]: volume } }
+      },
+    })
     return {
       togglePlay: () => dispatch({ type: 'patch', patch: state => ({ playing: !state.playing }) }),
       next: () => restart({ type: 'next' }),
       previous: () => dispatch({ type: 'previous' }),
       seek: positionMs => dispatch({ type: 'seek', positionMs }),
-      setVolume: volume => dispatch({ type: 'patch', patch: state => ({ volume, volumes: { ...state.volumes, [state.activeDeviceId ?? state.thisDeviceId]: volume } }) }),
+      setVolume: volume => changeVolume(() => volume),
+      stepVolume: direction => changeVolume(volume => steppedVolume(volume, direction)),
       setShuffle: shuffle => dispatch({ type: 'patch', patch: () => ({ shuffle }) }),
       cycleRepeat: () => dispatch({ type: 'patch', patch: state => ({ repeat: state.repeat === 'off' ? 'all' : state.repeat === 'all' ? 'one' : 'off' }) }),
       setAutoplay: autoplay => dispatch({ type: 'patch', patch: () => ({ autoplay }) }),

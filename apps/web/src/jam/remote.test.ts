@@ -147,6 +147,19 @@ describe('jam exitReason and token cleanup', () => {
 })
 
 describe('JamRemote optimistic preview and appliedCommandId reconciliation', () => {
+  it('steps from the latest guest volume while earlier commands await confirmation', () => {
+    const ctx = setupRemote()
+    try {
+      ctx.remote.controls.stepVolume(-1)
+      ctx.remote.controls.stepVolume(-1)
+      expect(ctx.remote.getSnapshot().volume).toBe(0.4)
+      ctx.remote.controls.stepVolume(1)
+      expect(ctx.remote.getSnapshot().volume).toBe(0.45)
+    } finally {
+      ctx.stop()
+    }
+  })
+
   it('optimistically sets and clears timed, track, and queue sleep timers and rolls back rejected commands', async () => {
     const ctx = setupRemote()
     try {
