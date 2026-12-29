@@ -121,6 +121,21 @@ jobs:
       - name: Build
         run: node scripts/run-workspaces.mjs build
 
+      - name: Upload prebuilt app artifacts for main releases
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: server-app-dist
+          path: |
+            packages/contracts/dist
+            packages/client-core/dist
+            apps/server/dist
+            apps/web/dist
+            adapters/*/dist
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 1
+
   docs:
     # VitePress fails on links to missing pages; docs:check catches missing #anchors.
     name: Docs
@@ -557,8 +572,13 @@ jobs:
           # once its own checks pass.
           ref: ${{ github.sha }}
 
-      - name: Set up Node.js and install dependencies
+      - name: Set up Node.js
         uses: ./.github/actions/setup-node
+        with:
+          install: 'false'
+
+      - name: Install release dependencies
+        run: npm clean-install --ignore-scripts
 
       - name: Release
         id: release
@@ -655,9 +675,11 @@ jobs:
           node-version: 24.23.0
           cache: npm
 
-      - name: Install dependencies (macOS)
+      - name: Install desktop dependencies (macOS)
         if: matrix.platform == 'macOS'
-        run: npm clean-install
+        run: |
+          npm ci --ignore-scripts -w @squirmy/contracts -w @squirmy/client-core -w @squirmy/web -w @squirmy/desktop
+          npm rebuild electron esbuild macos-alias fs-xattr
 
       - name: Install desktop dependencies (Windows)
         if: matrix.platform == 'Windows'
@@ -665,7 +687,16 @@ jobs:
           npm ci --ignore-scripts -w @squirmy/contracts -w @squirmy/client-core -w @squirmy/web -w @squirmy/desktop
           npm rebuild electron esbuild electron-winstaller
 
-      - name: Build shared packages
+      - name: Download prebuilt shared packages
+        id: prebuilt_packages
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: server-app-dist
+          path: .
+
+      - name: Build shared packages (fallback)
+        if: steps.prebuilt_packages.outcome != 'success'
         run: npm run build:packages
 
       - name: Validate release credentials
@@ -742,6 +773,7 @@ jobs:
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           SQUIRMY_DESKTOP_RELEASE: 1
+          SQUIRMY_SKIP_DESKTOP_PREBUILD: 1
           RELEASE_VERSION: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
@@ -749,7 +781,7 @@ jobs:
             echo "Semantic-release produced an invalid version: ${RELEASE_VERSION}" >&2
             exit 1
           fi
-          npm version "${RELEASE_VERSION}" --workspace @squirmy/desktop --no-git-tag-version
+          npm version "${RELEASE_VERSION}" --workspace @squirmy/desktop --no-git-tag-version --no-workspaces-update
           npm run make -w @squirmy/desktop -- --arch=${{ matrix.arch }}
 
       - name: Verify signed application
@@ -811,6 +843,7 @@ jobs:
             apps/desktop/out/make/**/*.dmg
           if-no-files-found: error
           retention-days: 7
+          compression-level: 0
 
       - name: Clean up signing credentials
         if: always() && matrix.platform == 'macOS'
@@ -904,12 +937,13 @@ jobs:
         shell: pwsh
         env:
           SQUIRMY_DESKTOP_RELEASE: 1
+          SQUIRMY_SKIP_DESKTOP_PREBUILD: 1
           RELEASE_VERSION: ${{ needs.release.outputs.version }}
         run: |
           if ($env:RELEASE_VERSION -notmatch '^\d+\.\d+\.\d+$') {
             throw "Semantic-release produced an invalid version: $env:RELEASE_VERSION"
           }
-          npm version $env:RELEASE_VERSION --workspace @squirmy/desktop --no-git-tag-version
+          npm version $env:RELEASE_VERSION --workspace @squirmy/desktop --no-git-tag-version --no-workspaces-update
           npm run make -w @squirmy/desktop -- --platform=win32 --arch=${{ matrix.arch }}
 
       - name: Verify signed Windows application and installer
@@ -986,6 +1020,7 @@ jobs:
             apps/desktop/out/release/windows/${{ matrix.arch }}/RELEASES*
           if-no-files-found: error
           retention-days: 7
+          compression-level: 0
 
       # Each matrix leg publishes only its own verified assets. A failed sibling
       # must not withhold successful platforms from the GitHub release.
@@ -1009,6 +1044,7 @@ jobs:
     with:
       version: ${{ needs.release.outputs.version }}
       publish_release: true
+      prebuilt_app_artifact: server-app-dist
     secrets: inherit
 
   testflight:
