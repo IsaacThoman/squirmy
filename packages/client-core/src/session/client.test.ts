@@ -1262,6 +1262,24 @@ describe('SessionClient engine', () => {
     expect(engine.getStatus()).toMatchObject({ state: 'playing', positionMs: 0 })
   })
 
+  it('stops again after replaying the last song under the same entry id', async () => {
+    const { client, engine, server, settle } = await playingHere(1)
+    client.dispatch({ type: 'setAutoplay', value: false })
+    await settle()
+    engine.finish()
+    await settle()
+    expect(server.session.playing).toBe(false)
+    client.dispatch({ type: 'play' })
+    await settle()
+    engine.finish()
+    await settle()
+    const ends = server.commands.filter(({ command }) => command.type === 'trackEnded')
+    expect(ends).toHaveLength(2)
+    expect(ends[1]!.commandId).not.toBe(ends[0]!.commandId)
+    expect(server.session).toMatchObject({ playing: false, positionMs: 200_000 })
+    expect(engine.getStatus().state).toBe('ended')
+  })
+
   it('retries a failed entry when asked to play again or to seek, not on its own', async () => {
     const { client, engine, resolvePlayback, calls, settle } = await playingHere()
     engine.fail('unreachable')
@@ -2308,6 +2326,27 @@ describe('SessionClient engine', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(trackOf(client.getSnapshot().session.current)).toBe(2)
     expect(client.getSnapshot().session.positionMs).toBe(0)
+    expect(client.getPositionMs()).toBe(0)
+  })
+
+  it('hears a remote restart early in the song even after a local command', async () => {
+    const { client, server, engine, settle } = await playingHere()
+    await vi.advanceTimersByTimeAsync(5000)
+    client.dispatch({ type: 'setVolume', deviceId: PHONE, value: 0.4 })
+    await settle()
+    server.apply({ type: 'previous' }, WEB)
+    await settle()
+    expect(server.session.positionMs).toBe(0)
+    expect(engine.getStatus().positionMs).toBe(0)
+  })
+
+  it('restarts immediately within the drift threshold when there is no earlier song', async () => {
+    const { client, engine, calls } = await playingHere()
+    await vi.advanceTimersByTimeAsync(700)
+    client.dispatch({ type: 'previous', restart: false })
+    expect(calls('seek')).toEqual([])
+    client.dispatch({ type: 'previous' })
+    expect(engine.getStatus().positionMs).toBe(0)
   })
 
   it('keeps the gain of what plays when descriptors are forgotten', async () => {

@@ -243,11 +243,6 @@ const CLOCK_STEP_MS = 1000
 const RETRY_MS = 3000
 /** How many of its own reports a device recognises when the server's state comes back anchored at one. */
 const REPORTS_KEPT = 4
-/**
- * How long after this device's own command, or its hello, a later anchor of the same position is
- * taken for the server hearing it late rather than for another device seeking there.
- */
-const RETIME_WINDOW_MS = 30_000
 /** How long playback resolution may wait before stalling the session clock so other devices do not tick through silence. */
 const DESCRIBE_STALL_MS = 500
 /** Signed URLs are refreshed this long before they expire. */
@@ -442,8 +437,6 @@ export class SessionClient {
    * the engine said it was (`syncPosition`), and seeing that come back is no reason to seek.
    */
   private readonly reported: { entryId: string; positionMs: number; stalled: boolean; at: number }[] = []
-  /** When (`now()`) this device last sent a command or said hello: what the server may anchor late. */
-  private ownTimingAt = -Infinity
   /** Command id the next `trackEnded` of this entry will use, fixed in advance so the preload predicts its entry ids. */
   private endCommand: { entryId: string; commandId: string } | null = null
   private readonly descriptors = new Map<string, ResolvedPlayback>()
@@ -576,7 +569,8 @@ export class SessionClient {
     if ((parsed.type === 'playTracks' || parsed.type === 'continueFrom') && parsed.context) {
       pending.settled = this.onCollectionPlay?.(parsed.context)
     }
-    this.recompute(parsed.type === 'seek', appended)
+    const seek = parsed.type === 'seek' || (parsed.type === 'previous' && parsed.restart !== false)
+    this.recompute({ seek, appended })
     this.flush()
     return commandId
   }
@@ -948,7 +942,7 @@ export class SessionClient {
         this.replayPause(lastPlayback, current, status.positionMs, previous, reply)
       } else if (!lastPlayback?.pausedEntry && (reclaimed || (wasPlayingHere && lastPlayback))) this.sendEnginePosition()
     }
-    this.recompute()
+    this.recompute({ allowRetime: true })
     this.flush()
     this.notifyCommandSettled()
     if (!moved && active === this.device.id && !lastPlayback && this.isActive()) {
@@ -1009,7 +1003,6 @@ export class SessionClient {
     this.setDevices(reply.devices)
     this.detached = snapshot.scope.type === 'device'
     this.greeted = true
-    this.ownTimingAt = this.now()
     this.remoteSignal = reply.signal ?? null
     // The server may have restarted, or this device moved session: it hears it again.
     this.sentSignal = null
@@ -1230,8 +1223,10 @@ export class SessionClient {
       this.heldQueue = null
     }
     this.server = { version: update.version, session: this.serverSession(update.state, queue) }
+    // The server acknowledges our command before publishing the matching state.
+    const allowRetime = this.pending.some(item => item.ackVersion === update.version && PLAYBACK_COMMANDS.has(item.command.type))
     this.prune(previous)
-    this.recompute()
+    this.recompute({ allowRetime })
   }
 
   private enqueue(command: SessionCommand, commandId: string): Pending {
@@ -1250,7 +1245,6 @@ export class SessionClient {
           || (this.connection === 'online' && item.sentEpoch === this.epoch))
       }
     }
-    this.ownTimingAt = this.now()
     const pending = { commandId, command, at: this.serverNow(), ackVersion: null, sentEpoch: null }
     this.pending.push(pending)
     return pending
@@ -1402,7 +1396,7 @@ export class SessionClient {
     })
   }
 
-  private recompute(seek = false, appended?: Pending): void {
+  private recompute({ seek = false, appended, allowRetime = false }: { seek?: boolean; appended?: Pending; allowRetime?: boolean } = {}): void {
     const previous = this.local
     const first = this.pending[0]
     const held = this.server?.session
@@ -1440,7 +1434,7 @@ export class SessionClient {
       this.player?.onEntryReady?.(becameReady)
     }
     this.publish()
-    this.syncEngine(previous, seek)
+    this.syncEngine(previous, seek, allowRetime)
     if (resetRate || (first && first.sentEpoch !== this.epoch)) this.flush()
   }
 
@@ -1623,7 +1617,7 @@ export class SessionClient {
 
   // Engine
 
-  private syncEngine(previous: Session, forceSeek: boolean): void {
+  private syncEngine(previous: Session, forceSeek: boolean, allowRetime = false): void {
     if (!this.player) return
     const { engine } = this.player
     const session = this.local
@@ -1679,10 +1673,9 @@ export class SessionClient {
       // The same position, anchored later: the server heard this device's own seek or play (or
       // its return after the connection dropped) a while after the engine acted on it, and
       // anchors it on arrival. The engine is ahead of that anchor by the time it took, not off.
-      // Only shortly after such a command or hello: another device seeking to the same position
-      // (a restart while the clock is still anchored at 0) is a seek.
-      const retimed = !forceSeek
-        && this.now() - this.ownTimingAt <= RETIME_WINDOW_MS
+      // Only the matching acknowledgement or hello qualifies. Another device can
+      // restart the song from that same position immediately afterwards.
+      const retimed = !forceSeek && allowRetime
         && previous.current?.id === current.id
         && previous.activeDeviceId === this.device.id
         && previous.playing && session.playing
@@ -2066,6 +2059,9 @@ export class SessionClient {
             this.loadedTrack = { entryId: this.preloadTarget, trackId: this.preloadTrackId }
           }
           this.enqueue({ type: 'trackEnded', entryId: event.entryId }, this.endCommandId(event.entryId))
+          // The last entry keeps its id when restarted. Its next end is a new
+          // command, while a retry of this one keeps the id stored in pending.
+          this.endCommand = null
           this.followStart(event.entryId)
           this.recompute()
           this.flush()
