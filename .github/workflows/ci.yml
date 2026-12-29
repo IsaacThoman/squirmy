@@ -43,6 +43,7 @@ jobs:
             /*/*/package.json
             /scripts/ci-test-lanes.mjs
             /scripts/ci-changes.mjs
+            /scripts/run-workspaces.mjs
             /.github/actions/ci-changes/
           sparse-checkout-cone-mode: false
 
@@ -119,6 +120,21 @@ jobs:
 
       - name: Build
         run: node scripts/run-workspaces.mjs build
+
+      - name: Upload prebuilt app artifacts for main releases
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: server-app-dist
+          path: |
+            packages/contracts/dist
+            packages/client-core/dist
+            apps/server/dist
+            apps/web/dist
+            adapters/*/dist
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 1
 
   docs:
     # VitePress fails on links to missing pages; docs:check catches missing #anchors.
@@ -437,6 +453,21 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Start PostgreSQL database in background
+        run: |
+          docker network create squirmy-ci
+          (
+            set +e
+            docker run -d --name postgres --network squirmy-ci \
+              -e POSTGRES_PASSWORD=squirmy \
+              -e POSTGRES_USER=squirmy \
+              -e POSTGRES_DB=squirmy \
+              postgres:17
+            rc=$?
+            printf '%s\n' "$rc" > "$RUNNER_TEMP/postgres.status.tmp"
+            mv "$RUNNER_TEMP/postgres.status.tmp" "$RUNNER_TEMP/postgres.status"
+          ) > "$RUNNER_TEMP/postgres.log" 2>&1 < /dev/null &
+
       - name: Set up Buildx
         uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
 
@@ -446,18 +477,36 @@ jobs:
           context: .
           load: true
           tags: squirmy:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=ci-image
+          # Write BuildKit cache only on branch pushes so PR runs never evict the shared base cache.
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=ci-image' || '' }}
 
       - name: Start it with a database and wait for /ready
         run: |
-          docker network create squirmy-ci
-          docker run -d --name postgres --network squirmy-ci -e POSTGRES_PASSWORD=squirmy -e POSTGRES_USER=squirmy -e POSTGRES_DB=squirmy postgres:17
-          for attempt in $(seq 1 30); do docker exec postgres pg_isready -U squirmy -d squirmy && break; sleep 1; done
+          for attempt in $(seq 1 120); do
+            if [ -s "$RUNNER_TEMP/postgres.status" ]; then break; fi
+            sleep 0.5
+          done
+          if [ ! -s "$RUNNER_TEMP/postgres.status" ] || [ "$(cat "$RUNNER_TEMP/postgres.status")" != "0" ]; then
+            cat "$RUNNER_TEMP/postgres.log" || true
+            exit 1
+          fi
+          pg_ready=0
+          for attempt in $(seq 1 150); do
+            if docker exec postgres pg_isready -U squirmy -d squirmy; then
+              pg_ready=1
+              break
+            fi
+            sleep 0.2
+          done
+          if [ "$pg_ready" != "1" ]; then
+            docker logs postgres || true
+            exit 1
+          fi
           docker run -d --name squirmy --network squirmy-ci -p 4747:4747 -e DATABASE_URL=postgres://squirmy:squirmy@postgres:5432/squirmy squirmy:ci
-          for attempt in $(seq 1 60); do
+          for attempt in $(seq 1 300); do
             if curl --silent --fail http://127.0.0.1:4747/ready; then exit 0; fi
-            sleep 1
+            sleep 0.2
           done
           docker logs squirmy
           exit 1
@@ -472,32 +521,27 @@ jobs:
 
       - name: Wait for the health check
         run: |
-          for attempt in $(seq 1 60); do
+          for attempt in $(seq 1 120); do
             status=$(docker inspect --format '{{.State.Health.Status}}' squirmy)
             if [ "$status" = healthy ]; then exit 0; fi
-            sleep 1
+            sleep 0.5
           done
           echo "Health status: $status"
           docker inspect --format '{{json .State.Health}}' squirmy
           exit 1
 
       # A source build such as Coolify's passes the commit it was built from.
+      # Reuse the local BuildKit cache populated moments ago without another GHA cache round trip.
       - name: Build the image with the source commit
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
-        with:
-          context: .
-          load: true
-          tags: squirmy:ci-commit
-          build-args: SOURCE_COMMIT=${{ github.sha }}
-          cache-from: type=gha
+        run: docker buildx build --load --build-arg "SOURCE_COMMIT=${GITHUB_SHA}" -t squirmy:ci-commit .
 
       - name: Check that it reports the commit
         run: |
           docker rm -f squirmy
           docker run -d --name squirmy --network squirmy-ci -p 4747:4747 -e DATABASE_URL=postgres://squirmy:squirmy@postgres:5432/squirmy squirmy:ci-commit
-          for attempt in $(seq 1 60); do
+          for attempt in $(seq 1 300); do
             if curl --silent --fail http://127.0.0.1:4747/ready; then break; fi
-            sleep 1
+            sleep 0.2
           done
           curl --silent --fail http://127.0.0.1:4747/api/v1/setup/status | tee /dev/stderr | grep -q "\"version\":\"dev+${GITHUB_SHA::7}\""
 
@@ -528,8 +572,13 @@ jobs:
           # once its own checks pass.
           ref: ${{ github.sha }}
 
-      - name: Set up Node.js and install dependencies
+      - name: Set up Node.js
         uses: ./.github/actions/setup-node
+        with:
+          install: 'false'
+
+      - name: Install release dependencies
+        run: npm clean-install --ignore-scripts
 
       - name: Release
         id: release
@@ -581,7 +630,9 @@ jobs:
           tags: |
             ghcr.io/isaacthoman/squirmy:${{ needs.release.outputs.version }}
             ghcr.io/isaacthoman/squirmy:latest
-          cache-from: type=gha
+          cache-from: |
+            type=gha
+            type=gha,scope=ci-image
           cache-to: type=gha,mode=max
 
   desktop-release:
@@ -624,9 +675,11 @@ jobs:
           node-version: 24.23.0
           cache: npm
 
-      - name: Install dependencies (macOS)
+      - name: Install desktop dependencies (macOS)
         if: matrix.platform == 'macOS'
-        run: npm clean-install
+        run: |
+          npm ci --ignore-scripts -w @squirmy/contracts -w @squirmy/client-core -w @squirmy/web -w @squirmy/desktop
+          npm rebuild electron esbuild macos-alias fs-xattr
 
       - name: Install desktop dependencies (Windows)
         if: matrix.platform == 'Windows'
@@ -634,7 +687,16 @@ jobs:
           npm ci --ignore-scripts -w @squirmy/contracts -w @squirmy/client-core -w @squirmy/web -w @squirmy/desktop
           npm rebuild electron esbuild electron-winstaller
 
-      - name: Build shared packages
+      - name: Download prebuilt shared packages
+        id: prebuilt_packages
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: server-app-dist
+          path: .
+
+      - name: Build shared packages (fallback)
+        if: steps.prebuilt_packages.outcome != 'success'
         run: npm run build:packages
 
       - name: Validate release credentials
@@ -711,6 +773,7 @@ jobs:
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           SQUIRMY_DESKTOP_RELEASE: 1
+          SQUIRMY_SKIP_DESKTOP_PREBUILD: 1
           RELEASE_VERSION: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
@@ -718,7 +781,7 @@ jobs:
             echo "Semantic-release produced an invalid version: ${RELEASE_VERSION}" >&2
             exit 1
           fi
-          npm version "${RELEASE_VERSION}" --workspace @squirmy/desktop --no-git-tag-version
+          npm version "${RELEASE_VERSION}" --workspace @squirmy/desktop --no-git-tag-version --no-workspaces-update
           npm run make -w @squirmy/desktop -- --arch=${{ matrix.arch }}
 
       - name: Verify signed application
@@ -780,6 +843,7 @@ jobs:
             apps/desktop/out/make/**/*.dmg
           if-no-files-found: error
           retention-days: 7
+          compression-level: 0
 
       - name: Clean up signing credentials
         if: always() && matrix.platform == 'macOS'
@@ -873,12 +937,13 @@ jobs:
         shell: pwsh
         env:
           SQUIRMY_DESKTOP_RELEASE: 1
+          SQUIRMY_SKIP_DESKTOP_PREBUILD: 1
           RELEASE_VERSION: ${{ needs.release.outputs.version }}
         run: |
           if ($env:RELEASE_VERSION -notmatch '^\d+\.\d+\.\d+$') {
             throw "Semantic-release produced an invalid version: $env:RELEASE_VERSION"
           }
-          npm version $env:RELEASE_VERSION --workspace @squirmy/desktop --no-git-tag-version
+          npm version $env:RELEASE_VERSION --workspace @squirmy/desktop --no-git-tag-version --no-workspaces-update
           npm run make -w @squirmy/desktop -- --platform=win32 --arch=${{ matrix.arch }}
 
       - name: Verify signed Windows application and installer
@@ -955,6 +1020,7 @@ jobs:
             apps/desktop/out/release/windows/${{ matrix.arch }}/RELEASES*
           if-no-files-found: error
           retention-days: 7
+          compression-level: 0
 
       # Each matrix leg publishes only its own verified assets. A failed sibling
       # must not withhold successful platforms from the GitHub release.
@@ -978,6 +1044,7 @@ jobs:
     with:
       version: ${{ needs.release.outputs.version }}
       publish_release: true
+      prebuilt_app_artifact: server-app-dist
     secrets: inherit
 
   testflight:
@@ -1020,6 +1087,9 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          skip-electron-download: 'true'
+          install-args: '--prefer-offline'
 
       - name: Build shared packages
         run: npm run build:packages
@@ -1037,9 +1107,77 @@ jobs:
             echo "SQUIRMY_IOS_BUILD_NUMBER=$(date -u +%s)"
           } >> "$GITHUB_ENV"
 
+      # Exact-only dependency cache self-contained on refs/heads/main (does not assume dev
+      # caches exist, and omits restore-keys so stale pod tarballs never accumulate).
+      - name: Restore CocoaPods and React Native cache
+        id: pods_cache
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/Library/Caches/ReactNative
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: testflight-pods-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json', 'apps/mobile/modules/**/*.podspec') }}
+
+      - name: Clean partial CocoaPods cache on restore error
+        if: steps.pods_cache.outcome != 'success'
+        run: rm -rf "$HOME/Library/Caches/ReactNative" "$HOME/Library/Caches/CocoaPods" "$HOME/.cocoapods/repos"
+
       - name: Generate the native ${{ matrix.name }} project
         working-directory: apps/mobile
-        run: npx expo prebuild --platform ios --clean
+        run: |
+          set -euo pipefail
+          start=$SECONDS
+          npx expo prebuild --platform ios --clean
+          echo "TestFlight prebuild timing (${{ matrix.name }}): prebuild=$((SECONDS - start))s pods_cache_hit=${{ steps.pods_cache.outputs.cache-hit || 'false' }}"
+
+      # Save immediately after successful prebuild (before signing secrets enter the job),
+      # using iOS as single writer to avoid duplicate saves across the matrix.
+      - name: Check CocoaPods and React Native cache size
+        id: pods_size
+        continue-on-error: true
+        if: >-
+          matrix.platform == 'ios' &&
+          steps.pods_cache.outcome == 'success' &&
+          steps.pods_cache.outputs.cache-hit != 'true' &&
+          steps.pods_cache.outputs.cache-primary-key != ''
+        run: |
+          pods_kb=0
+          for dir in "$HOME/Library/Caches/ReactNative" "$HOME/Library/Caches/CocoaPods" "$HOME/.cocoapods/repos"; do
+            if [ -d "$dir" ]; then
+              dir_kb=$(du -sk "$dir" 2>/dev/null | awk '{print $1}' || true)
+              pods_kb=$((pods_kb + ${dir_kb:-0}))
+            fi
+          done
+          pods_mb=$((pods_kb / 1024))
+          max_kb=${PODS_CACHE_MAX_KB:-1258291}
+          max_mb=$((max_kb / 1024))
+          echo "TestFlight CocoaPods+RN cache size: ${pods_mb} MB (${pods_kb} KB; limit: ${max_mb} MB)"
+          if [ "$pods_kb" -gt 0 ] && [ "$pods_kb" -le "$max_kb" ]; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Skipping TestFlight CocoaPods+RN cache save: measured ${pods_mb} MB (${pods_kb} KB; allowed: 1 KB..${max_mb} MB)."
+            echo "save=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save CocoaPods and React Native cache
+        if: >-
+          matrix.platform == 'ios' &&
+          steps.pods_cache.outcome == 'success' &&
+          steps.pods_cache.outputs.cache-hit != 'true' &&
+          steps.pods_cache.outputs.cache-primary-key != '' &&
+          steps.pods_size.outputs.save == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/Library/Caches/ReactNative
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: ${{ steps.pods_cache.outputs.cache-primary-key }}
 
       # Keep signing credentials out of npm, Expo prebuild and CocoaPods.
       - name: Archive and upload to TestFlight
