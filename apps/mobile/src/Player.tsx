@@ -14,6 +14,7 @@ import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-
 import { scheduleOnRN } from 'react-native-worklets';
 import { formatDuration, formatRemaining, playingFromLabel, streamFormat } from '@squirmy/client-core';
 import { useArtworkPreview } from './data/artworkPreview';
+import { useOverridesBackdrop } from './backgroundColor';
 import { heartColor } from './library/heart';
 import { layerAccess } from './material/layerAccess';
 import { OfflineMark } from './library/MaterialTab';
@@ -208,19 +209,26 @@ function NowPlaying() {
   const currentId = useCurrentEntryId();
   const track = useCurrentTrack();
   const slowLoading = useSlowLoading();
+  const overrideBackdrop = useOverridesBackdrop();
   const artwork = useArtworkPreview(track?.album?.artwork);
-  const pageColors = useArtworkScheme(artwork) ?? appColors;
-  // Sheets opened from Now Playing (a song's details, its credits) take its colours.
-  useShowPlayerScheme(artwork, usePlayerShown());
+  const artworkScheme = useArtworkScheme(overrideBackdrop ? null : artwork);
+  const pageColors = artworkScheme ?? appColors;
+  // Sheets opened from Now Playing (a song's details, its credits) take its colours unless overridden.
+  useShowPlayerScheme(overrideBackdrop ? null : artwork, usePlayerShown());
   const { dark } = useM3Scheme();
   // Compute only the backdrop needed for the active page so switching tracks on Lyrics or Queue
   // never builds a second unused glow bitmap. The queue sits on a quieter field (no glows, and in
   // dark less chroma); lyrics fade into the gradient under the transport (`glows: 'art'`).
-  const shownBackdrop = useMemo(() => {
+  // When Use solid backgrounds is on, Now Playing sits on the user's app background colour.
+  const shownBackdrop = useMemo<BackdropColors>(() => {
+    if (overrideBackdrop) {
+      const flat = appColors.surface;
+      return { colors: [flat, flat, flat, flat], locations: [0, 0.38, 0.72, 1], glow: null };
+    }
     if (page === 'queue') return coverBackdrop(artwork, pageColors, dark, { chroma: dark ? queueChroma : 1, glows: false });
     if (page === 'lyrics') return coverBackdrop(artwork, pageColors, dark, { glows: 'art' });
     return coverBackdrop(artwork, pageColors, dark);
-  }, [artwork, dark, page, pageColors]);
+  }, [appColors.surface, artwork, dark, overrideBackdrop, page, pageColors]);
   const detail = useSharedValue(0);
   // Where the title and artist sit on the page (with the artwork, and compact with the lyrics or
   // queue), for the one title and artist that fly between the mini-player and the page.
@@ -507,8 +515,8 @@ function NowPlaying() {
   // `wash` only reads the gradient stops (never the glow bitmap), and in light mode or on the
   // player/lyrics pages `shownBackdrop` already carries the full-chroma gradient.
   const washBackdrop = useMemo(
-    () => (!docked && page === 'queue' && dark ? coverBackdrop(artwork, pageColors, dark, { glows: false }) : shownBackdrop),
-    [artwork, dark, docked, page, pageColors, shownBackdrop],
+    () => (!overrideBackdrop && !docked && page === 'queue' && dark ? coverBackdrop(artwork, pageColors, dark, { glows: false }) : shownBackdrop),
+    [artwork, dark, docked, overrideBackdrop, page, pageColors, shownBackdrop],
   );
   const washStyle = useAnimatedStyle(() => ({ opacity: transportShown.value }));
   const washHeight = transportHeight + bottom + washFade;
@@ -557,8 +565,8 @@ function NowPlaying() {
       <PrefetchAhead size={artSize} imageSize={imageSize} />
       <Animated.View style={[styles.panel, panelStyle]}>
         <Animated.View ref={pageRef} style={[styles.page, { width, height }, pageStyle]}>
-          {/* Everything on the page takes the cover's scheme; the mini-player it grows out of keeps the app's. */}
-          <ContentScheme artwork={artwork}><BackdropContext value={shownBackdrop}>
+          {/* Everything on the page takes the cover's scheme (or the app's when overridden); the mini-player it grows out of keeps the app's. */}
+          <ContentScheme artwork={overrideBackdrop ? null : artwork}><BackdropContext value={shownBackdrop}>
             <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
               <Backdrop backdrop={shownBackdrop} />
               <PhoneVisualizer open={visualizer} close={closeVisualizer} covered={sheet !== null} light={!dark} />

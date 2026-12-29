@@ -11,6 +11,8 @@ import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
 import { formatDuration, formatPlaybackPosition, formatRemaining } from '@squirmy/client-core';
 import { ArtworkBackdrop } from './ArtworkBackdrop';
+import { useOverridesBackdrop } from './backgroundColor';
+import { isDarkColor } from './backgroundShades';
 import { heartColor } from './library/heart';
 import { useListId } from './native/nativeList';
 import { OfflineBadge } from './library/shared';
@@ -129,6 +131,7 @@ function fill(lead: number) {
  */
 export default function Player() {
   const { motion } = usePlayerTransition();
+  const overrideBackdrop = useOverridesBackdrop();
   const [mounted, setMounted] = useState(false);
   useAnimatedReaction(
     () => motion.active.value || motion.layout.value === 'mounting',
@@ -137,14 +140,20 @@ export default function Player() {
     },
   );
   if (!mounted) return null;
-  return <ArtworkSurface dark><NowPlaying /></ArtworkSurface>;
+  return overrideBackdrop
+    ? <ArtworkSurface on={false}><NowPlaying /></ArtworkSurface>
+    : <ArtworkSurface dark><NowPlaying /></ArtworkSurface>;
 }
 
 /** Holds the native views it wraps to the dark appearance; a plain view in a build without it. */
 const Stage = DarkStage ?? View;
 
 function NowPlaying() {
+  const colors = useColors();
   const styles = useStyles();
+  const overrideBackdrop = useOverridesBackdrop();
+  const darkStage = !overrideBackdrop || isDarkColor(colors.background);
+  const StageView = darkStage ? Stage : View;
   const router = useRouter();
   const { motion, close } = usePlayerTransition();
   const [page, setPage] = useState<PlayerPage>('player');
@@ -565,19 +574,21 @@ function NowPlaying() {
   </Animated.View>;
 
   return (
-    <Overlay>
+    <Overlay darkStage={darkStage}>
       {/* Outside the panel, which is laid out again on every frame of the morph. */}
       <PrefetchAhead size={artSize} />
       <ArtworkPause scale={artScale} />
       <Animated.View style={[styles.panel, panelStyle]}>
         <Glass tint="systemThinMaterial" animatedProps={glassProps} style={[StyleSheet.absoluteFill, glassStyle]} />
         <Animated.View style={[styles.page, { width, height }, pageStyle]}>
-          <Stage style={styles.stage}>
-          {/* The cover's colours, as behind its album's page and following the same Appearance settings, always
-            * as in Dark: the text over them takes the dark artwork palette. */}
+          <StageView style={styles.stage}>
+          {/* The cover's colours, as behind its album's page and following the same Appearance settings, or
+            * the user's app background colour when Use Solid Backgrounds is on. */}
           <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
-            <ArtworkBackdrop artwork={artwork} dark />
-            <PhoneVisualizer open={visualizer} close={closeVisualizer} />
+            {overrideBackdrop
+              ? <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]} />
+              : <ArtworkBackdrop artwork={artwork} dark />}
+            <PhoneVisualizer open={visualizer} close={closeVisualizer} light={!darkStage} />
           </Animated.View>
           {/* The footer reaches a little into the home indicator's margin, as Apple Music's does. */}
           <Animated.View style={[styles.safe, { paddingTop: top, paddingBottom: Math.max(0, bottom - 14), paddingLeft: insets.left,
@@ -643,7 +654,7 @@ function NowPlaying() {
               </GestureDetector>}
             </View>
           </Animated.View>
-          </Stage>
+          </StageView>
         </Animated.View>
         {/* The mini-player as it grows, over the glass rather than the backdrop: in the mini-player's colours. */}
         <ArtworkSurface on={false}>
@@ -737,7 +748,7 @@ function NoArtwork({ base, frame, motion, detail, pane, pause }: {
  * own thread, and React hears about the player only once it has settled, so nothing re-renders
  * while it is moving.
  */
-function Overlay({ children }: PropsWithChildren) {
+function Overlay({ darkStage, children }: PropsWithChildren<{ darkStage: boolean }>) {
   const { motion, close } = usePlayerTransition();
   const [expanded, setExpanded] = useState(false);
 
@@ -751,22 +762,25 @@ function Overlay({ children }: PropsWithChildren) {
     },
   );
 
-  // The stage is dark in either appearance, so the clock and battery are drawn light while it covers
-  // the screen, and go back to the screen's own as soon as it starts to close or a finger drags it,
-  // as the screen under it shows from then. Pushed onto React Native's stack of status bar styles
-  // rather than rendered, so opening and closing mount nothing.
+  // The stage is dark while showing artwork or a dark custom background, so the clock and battery
+  // are drawn light while it covers the screen, and go back to the screen's own as soon as it
+  // starts to close or a finger drags it.
   const lightBar = useRef<ReturnType<typeof StatusBar.pushStackEntry> | null>(null);
   const setLightBar = useCallback((on: boolean) => {
-    if (on && !lightBar.current) lightBar.current = StatusBar.pushStackEntry({ barStyle: 'light-content', animated: true });
-    if (!on && lightBar.current) {
+    const want = on && darkStage;
+    if (want && !lightBar.current) lightBar.current = StatusBar.pushStackEntry({ barStyle: 'light-content', animated: true });
+    if (!want && lightBar.current) {
       StatusBar.popStackEntry(lightBar.current);
       lightBar.current = null;
     }
-  }, []);
-  useEffect(() => () => setLightBar(false), [setLightBar]);
+  }, [darkStage]);
+  useEffect(() => {
+    if (!darkStage) setLightBar(false);
+    return () => setLightBar(false);
+  }, [darkStage, setLightBar]);
   useAnimatedReaction(() => coversScreen(motion), (now, before) => {
     if (now !== before) scheduleOnRN(setLightBar, now);
-  });
+  }, [setLightBar]);
 
   const style = useAnimatedStyle(() => ({
     // Collapsed, the overlay draws exactly what the mini-player does. Linger a few frames so the

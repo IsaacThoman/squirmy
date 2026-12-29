@@ -3,6 +3,7 @@ import { BookmarkCheck, BookmarkPlus, ChevronDown } from 'lucide-react'
 import type { ComponentProps, CSSProperties, ReactNode } from 'react'
 import { IconButton } from '@/components/ui/icon-button'
 import { usePageBackdrop } from '@/components/layout/page-backdrop'
+import { useAppearance } from '@/lib/appearance'
 import { headerTints } from '@/lib/color-themes'
 import { cn } from '@/lib/utils'
 import { useLibraryFailure } from '@/player/library-context'
@@ -41,8 +42,9 @@ type CollectionHeaderProps = {
  * on the cover's colors, with text in white (black in light appearance) as on iOS.
  */
 export function CollectionHeader({ kind, title, art, byline, meta, metaAction, details, description, tint, backdrop, actions }: CollectionHeaderProps) {
+  const { overrideBackdrop } = useAppearance()
   usePageBackdrop(backdrop)
-  const tints = !backdrop && tint ? headerTints(tint) : null
+  const tints = !backdrop && !overrideBackdrop && tint ? headerTints(tint) : null
   // Secondary words are a little nearer the text than muted text: over a strong tint, muted text drops under 4.5:1.
   const secondary = tints ? 'text-tint-muted-foreground' : 'text-muted-foreground'
   const style = tints ? { '--tint': tints.light, '--tint-dark': tints.dark } as CSSProperties : undefined
