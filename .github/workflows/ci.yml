@@ -216,8 +216,8 @@ jobs:
           cache-scope: all
           save-cache: 'false'
 
-      - name: Verify test lane coverage and audio tools script
-        run: node --test scripts/ci-test-lanes.test.mjs scripts/setup-audio-tools.test.mjs
+      - name: Verify test lane coverage and CI scripts
+        run: node --test scripts/ci-test-lanes.test.mjs scripts/ci-node-modules-key.test.mjs scripts/setup-audio-tools.test.mjs
 
       - name: Test mobile and packages
         run: node scripts/ci-test-lanes.mjs client
