@@ -150,6 +150,8 @@ export type SessionPlayer = {
    * quality and codecs), with the stream's cache key when the app keeps what the engine streams.
    */
   resolvePlayback: (entry: QueueEntry) => Promise<ResolvedPlayback>
+  /** During a refresh, may the engine still play its buffered copy before the new lookup returns? */
+  canKeepPreload?: (trackId: string) => boolean
   /** Server root the descriptor's `url` is relative to; see `streamUrl`. */
   baseUrl: string
   /** Initial normalization mode (the user's setting). Defaults to `auto`. */
@@ -2203,7 +2205,7 @@ export class SessionClient {
 
   /** Preloads the entry `trackEnded` would start, so the engine can continue without a gap. */
   private preloadNext(): void {
-    const { engine, baseUrl } = this.player!
+    const { engine, baseUrl, canKeepPreload } = this.player!
     const session = this.local
     const current = session.current
     if (!current) return
@@ -2219,9 +2221,12 @@ export class SessionClient {
     // A gapless engine can advance before the replacement resolves, even if it never
     // resolves. A preload promoted to current has already left the engine's next slot.
     const obsolete = changed && this.preloadTarget !== null && this.preloadTarget !== current.id
+    // A restriction can arrive before the queue flag. Keep a usable buffer through
+    // an ordinary refresh, but disarm a forbidden one even if the lookup fails.
+    const restricted = !changed && next && canKeepPreload?.(next.trackId) === false
     this.refreshPreload = false
     const token = ++this.preloadToken
-    if (!next || obsolete) {
+    if (!next || obsolete || restricted) {
       // An engine already over the boundary can synchronously report the old
       // preload as playing. Keep its identity until that callback has run.
       engine.preload(null)

@@ -425,10 +425,11 @@ class FadingEngine extends FakeEngine {
   }
 }
 
-function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, onLoadError, onEntryReady, onCollectionPlay, systemVolume, canBoost, limiter, fading, clock, engine: given, prepareHandoffPaused, onEngineError }: {
+function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, onLoadError, onEntryReady, onCollectionPlay, systemVolume, canBoost, limiter, fading, clock, engine: given, prepareHandoffPaused, onEngineError, canKeepPreload }: {
   canPlay?: boolean; connect?: boolean; restore?: SavedSession; server?: FakeServer; id?: string
   prepareHandoffPaused?: boolean
   onEngineError?: SessionPlayer['onEngineError']
+  canKeepPreload?: SessionPlayer['canKeepPreload']
   onLoadError?: SessionPlayer['onLoadError']; onEntryReady?: SessionPlayer['onEntryReady']; systemVolume?: boolean; canBoost?: boolean; limiter?: boolean; fading?: boolean
   clock?: { now: () => number; steadyNow: () => number }
   engine?: FakeEngine
@@ -444,7 +445,7 @@ function setup({ canPlay = true, connect = true, restore, server = new FakeServe
     device: { id, name: 'Phone', kind: 'ios' },
     player: canPlay ? {
       engine, resolvePlayback, baseUrl: 'https://music.test', normalization: 'off', onLoadError, onEntryReady, systemVolume, canBoost, limiter,
-      prepareHandoffPaused, onEngineError,
+      prepareHandoffPaused, onEngineError, canKeepPreload,
     } : undefined,
     restore,
     onDetachedEnded: ended,
@@ -2911,6 +2912,35 @@ describe('SessionClient engine', () => {
     expect(server.session.current?.trackId).toBe(track(4))
     expect(engine.loaded).toMatchObject({ entryId: second, url: expect.stringContaining(track(4)) })
     expect(engine.preloaded?.url).toContain(track(3))
+  })
+
+  it('disarms a restricted preload immediately and ignores its previous lookup when it resolves late', async () => {
+    let restricted: string | null = null
+    const { client, engine, resolvePlayback, settle } = setup({ canKeepPreload: id => id !== restricted })
+    await settle()
+    client.dispatch({ type: 'playTracks', tracks: seeds(1, 2), seed: 1 })
+    await settle()
+    const first = engine.loaded
+    const second = engine.preloaded
+    expect(second?.url).toContain(track(2))
+    let finish!: () => void
+    resolvePlayback.mockImplementationOnce(entry => new Promise(resolve => {
+      finish = () => resolve(descriptor(entry))
+    }))
+    client.forgetPlayback(track(2))
+    expect(engine.preloaded).toBe(second)
+    restricted = track(2)
+    resolvePlayback.mockRejectedValueOnce(new Error('Offline'))
+    client.forgetPlayback(restricted)
+    expect(engine.preloaded).toBeNull()
+    finish()
+    await settle()
+    expect(engine.preloaded).toBeNull()
+    expect(engine.loaded).toBe(first)
+    restricted = null
+    client.forgetPlayback(track(2))
+    await settle()
+    expect(engine.preloaded?.url).toContain(track(2))
   })
 
   it('keeps a usable preload through a same-entry refresh, then clears it if the queue changes', async () => {

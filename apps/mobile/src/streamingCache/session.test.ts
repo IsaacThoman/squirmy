@@ -325,7 +325,7 @@ async function mount(initial: Session, cacheOptions?: Parameters<typeof makeCach
 }
 
 describe('followSession', () => {
-  it('rechecks a preloaded file when a song was blocked while out of the queue', async () => {
+  it.each([true, false])('rechecks a preloaded file when a song is blocked (removed first: %s)', async removed => {
     const original = initialPlaying(seeds(1, 2, 3));
     const transport = new TestTransport(original);
     const { cache } = makeCache({ rows: [cachedRow(1), cachedRow(2), cachedRow(3)] });
@@ -338,7 +338,7 @@ describe('followSession', () => {
     });
     const client = new SessionClient({
       transport, device: { id: PHONE, name: 'Phone', kind: 'ios' },
-      player: { engine, resolvePlayback, baseUrl: 'https://music.test' },
+      player: { engine, resolvePlayback, baseUrl: 'https://music.test', canKeepPreload: id => !cache.isBlocked(id) },
       now: () => BASE_NOW,
     });
     const stop = followSession(cache, client);
@@ -346,13 +346,14 @@ describe('followSession', () => {
     client.start();
     transport.connect();
     await vi.waitFor(() => expect(engine.preloaded?.url).toBe('file:///cache/seed-2.flac'));
-    transport.apply({ type: 'removeFromQueue', entryId: original.queue[0]!.id }, PHONE);
-    await vi.waitFor(() => expect(engine.preloaded?.url).toBe('file:///cache/seed-3.flac'));
-
-    cache.setBlocked(id(2), true);
+    if (removed) {
+      transport.apply({ type: 'removeFromQueue', entryId: original.queue[0]!.id }, PHONE);
+      await vi.waitFor(() => expect(engine.preloaded?.url).toBe('file:///cache/seed-3.flac'));
+    }
     resolvePlayback.mockClear();
+    cache.setBlocked(id(2), true);
     // Undo can bring back a queue snapshot from before the block.
-    transport.pushSession(original);
+    if (removed) transport.pushSession(original);
     await vi.waitFor(() => expect(resolvePlayback).toHaveBeenCalledExactlyOnceWith(original.queue[0]));
     expect(engine.preloaded).toBeNull();
     expect(engine.loaded?.url).toBe('file:///cache/seed-1.flac');

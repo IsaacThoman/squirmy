@@ -325,6 +325,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
             live.current.cache?.forget(trackIds);
             live.current.downloads?.recheck(trackIds);
           },
+          canKeepPreload: id => playable.current?.fileAllowed(id) ?? false,
           resolvePlayback: async entry => {
             const connecting = client.getSnapshot().connection !== 'online';
             // Downloads and the streaming cache read their indexes off the JavaScript thread at
@@ -716,6 +717,17 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       setRuntime(null);
     };
   }, [account, external, queryClient, serverUrl, setPlayingHere, socket, warmRuntime]);
+
+  // Artist blocks and explicit settings can change without a download or queue update.
+  // DownloadsProvider keeps the viewer stable until its playback permissions change.
+  const viewer = availability?.viewer;
+  const previousViewer = useRef(viewer);
+  useEffect(() => {
+    if (viewer !== previousViewer.current) {
+      previousViewer.current = viewer;
+      runtime?.client.forgetPlayback();
+    }
+  }, [runtime, viewer]);
 
   // Where a track plays from changed: resolve entries again.
   useEffect(() => {
