@@ -306,8 +306,16 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
           if (this@Deck !== deck || reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
           val promoted = next ?: return
           if (mediaItem?.mediaId == promoted.item.entryId) {
-            cancelOverlap()
-            promote(promoted)
+            val prepared = standby
+            // If the overlap is already audible, promote standby instead of replaying primary's fallback from 0:00.
+            if (fade != null && prepared != null &&
+              prepared.player.playbackState == Player.STATE_READY &&
+              prepared.player.playerError == null) {
+              finishOverlap(prepared, promoted)
+            } else {
+              cancelOverlap()
+              promote(promoted)
+            }
           }
         }
 
@@ -847,14 +855,20 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
 
   private fun finishOverlap(prepared: Deck, incoming: PlaybackSource) {
     val outgoing = deck
+    val keepPlaying = outgoing?.player?.let {
+      it.playWhenReady && !focusInterrupted &&
+        it.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+    } == true
     deck = prepared
     standby = null
     fade = null
     service?.refreshPlayer()
     outgoing?.player?.release()
+    if (!keepPlaying && prepared.player.playWhenReady) prepared.player.pause()
     prepared.player.setAudioAttributes(attributes, true)
     prepared.player.setHandleAudioBecomingNoisy(true)
     prepared.player.volume = sleepLevel
+    if (keepPlaying && !prepared.player.playWhenReady) prepared.player.play()
     promote(incoming)
   }
 
