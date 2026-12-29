@@ -27,6 +27,7 @@ jobs:
         with:
           install-args: --include=dev --workspaces=false
           ignore-scripts: 'true'
+          rebuild-packages: esbuild
           cache-node-modules: 'true'
           cache-scope: root
           save-cache: 'false'
