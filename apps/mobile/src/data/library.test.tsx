@@ -47,7 +47,7 @@ vi.mock('../dialog', () => ({
 vi.mock('expo-router', () => ({ useRouter: () => ({}), useNavigationContainerRef: () => ({}) }));
 vi.mock('../downloads/DownloadsProvider', () => ({ useViewer: () => null }));
 vi.mock('../library/collectionActions', () => ({
-  useAlbumPlayer: () => ({}), useCollectionPlayer: () => ({}), usePinCollection: () => vi.fn(),
+  useAlbumPlayer: () => ({}), useCollectionPlayer: () => ({}), usePinCollection: () => vi.fn(), useMixSnapshot: () => vi.fn(),
 }));
 vi.mock('../library/capabilities', () => ({ useCapabilities: () => ({ playlists: true }) }));
 vi.mock('../library/trackActions', () => ({}));
