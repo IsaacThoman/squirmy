@@ -661,10 +661,18 @@ jobs:
         include:
           - name: iOS
             platform: ios
+            sdk: iphoneos
+            cas_limit: 1024M
+            cas_max_kb: 1258291
           - name: tvOS
             platform: tvos
+            sdk: appletvos
+            cas_limit: 768M
+            cas_max_kb: 943718
     env:
       EXPO_TV: ${{ matrix.platform == 'tvos' && '1' || '0' }}
+      # apps/desktop is in the workspace lockfile, but Apple mobile builds do not use Electron.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       # The widget extension needs its App ID and App Group registered in the Apple Developer
       # portal (docs/architecture.md, "TestFlight"), so releases leave it out until the repository
       # variable SQUIRMY_IOS_WIDGETS is set to 1.
@@ -686,11 +694,79 @@ jobs:
           ref: v${{ needs.release.outputs.version }}
           persist-credentials: false
 
-      - name: Set up Node.js and install dependencies
-        uses: ./.github/actions/setup-node
+      - name: Resolve Xcode and SDK cache keys
+        id: toolchain
+        run: |
+          set -euo pipefail
+          xcode=$(xcodebuild -version | awk 'NR==1{v=$2} NR==2{b=$3} END{print v "-" b}')
+          sdk=$(xcrun --sdk "${{ matrix.sdk }}" --show-sdk-build-version)
+          clip_flag=0
+          if [[ -n "${SQUIRMY_IOS_APP_CLIP_DOMAINS:-}" ]]; then
+            clip_flag=1
+          fi
+          flags="w${SQUIRMY_IOS_WIDGETS}-c${SQUIRMY_IOS_CARPLAY}-s${SQUIRMY_IOS_SIRI}-wa${SQUIRMY_IOS_WATCH}-cl${clip_flag}"
+          {
+            echo "xcode=$xcode"
+            echo "sdk=$sdk"
+            echo "flags=$flags"
+          } >> "$GITHUB_OUTPUT"
+          echo "TestFlight toolchain (${{ matrix.name }}): Xcode=$xcode SDK=${{ matrix.sdk }}($sdk) arch=$RUNNER_ARCH flags=$flags"
 
-      - name: Build shared packages
-        run: npm run build:packages
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.23.0
+          cache: npm
+
+      - name: Install dependencies and build shared packages
+        run: |
+          set -euo pipefail
+          start=$SECONDS
+          npm clean-install --no-audit --no-fund --prefer-offline
+          install_sec=$((SECONDS - start))
+          pkg_start=$SECONDS
+          npm run build:packages
+          pkg_sec=$((SECONDS - pkg_start))
+          echo "TestFlight setup timing (${{ matrix.name }}): npm_ci=${install_sec}s build_packages=${pkg_sec}s"
+
+      # Self-contained on refs/heads/main (does not assume dev caches exist). Only caches
+      # reproducible public CocoaPods/React Native downloads; fail-open on miss or cache error.
+      - name: Restore CocoaPods and React Native cache
+        id: pods_cache
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/Library/Caches/ReactNative
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: testflight-pods-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json') }}
+          restore-keys: |
+            testflight-pods-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Clean partial CocoaPods cache on restore error
+        if: steps.pods_cache.outcome != 'success'
+        run: rm -rf "$HOME/Library/Caches/ReactNative" "$HOME/Library/Caches/CocoaPods" "$HOME/.cocoapods/repos"
+
+      # Device-archive LLVM CAS cache, strictly scoped to platform, OS, arch, Xcode build,
+      # SDK build, feature flags, dependency hash, and native sources (never crosses branches
+      # or PRs). Fail-open on miss or restore error; JS-only releases hit and skip saving.
+      - name: Restore Xcode compilation cache
+        id: cas_cache
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/Library/Caches/squirmy-testflight-cas
+          key: testflight-cas-v1-${{ matrix.platform }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ steps.toolchain.outputs.sdk }}-${{ steps.toolchain.outputs.flags }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json') }}-${{ hashFiles('apps/mobile/modules/**', 'apps/watch/**', 'apps/clip/**', 'apps/mobile/scripts/upload-testflight.sh') }}
+          restore-keys: |
+            testflight-cas-v1-${{ matrix.platform }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ steps.toolchain.outputs.sdk }}-${{ steps.toolchain.outputs.flags }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json') }}-
+            testflight-cas-v1-${{ matrix.platform }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ steps.toolchain.outputs.sdk }}-${{ steps.toolchain.outputs.flags }}-
+
+      - name: Clean partial Xcode compilation cache on restore error
+        if: steps.cas_cache.outcome != 'success'
+        run: rm -rf "$HOME/Library/Caches/squirmy-testflight-cas"
 
       - name: Set Apple app version
         env:
@@ -707,9 +783,15 @@ jobs:
 
       - name: Generate the native ${{ matrix.name }} project
         working-directory: apps/mobile
-        run: npx expo prebuild --platform ios --clean
+        run: |
+          set -euo pipefail
+          start=$SECONDS
+          npx expo prebuild --platform ios --clean
+          echo "TestFlight prebuild timing (${{ matrix.name }}): prebuild=$((SECONDS - start))s pods_cache_hit=${{ steps.pods_cache.outputs.cache-hit || 'false' }}"
 
-      # Keep signing credentials out of npm, Expo prebuild and CocoaPods.
+      # Keep signing credentials out of npm, Expo prebuild, CocoaPods, and cache steps.
+      # upload-testflight.sh cleans its temporary keychain and signing files on EXIT before
+      # any post-build cache save step runs.
       - name: Archive and upload to TestFlight
         working-directory: apps/mobile
         env:
@@ -719,4 +801,79 @@ jobs:
           APP_STORE_CONNECT_API_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY }}
           IOS_DEVELOPMENT_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_DEVELOPMENT_CERTIFICATE_P12_BASE64 }}
           IOS_DEVELOPMENT_CERTIFICATE_PASSWORD: ${{ secrets.IOS_DEVELOPMENT_CERTIFICATE_PASSWORD }}
-        run: bash scripts/upload-testflight.sh "${{ matrix.platform }}"
+          SQUIRMY_XCODE_CAS_LIMIT_SIZE: ${{ matrix.cas_limit }}
+        run: |
+          SQUIRMY_XCODE_CAS_PATH="$HOME/Library/Caches/squirmy-testflight-cas" \
+            bash scripts/upload-testflight.sh "${{ matrix.platform }}"
+
+      - name: Check CocoaPods and React Native cache size
+        id: pods_size
+        if: >-
+          matrix.platform == 'ios' &&
+          steps.pods_cache.outcome == 'success' &&
+          steps.pods_cache.outputs.cache-hit != 'true' &&
+          steps.pods_cache.outputs.cache-primary-key != ''
+        run: |
+          pods_kb=0
+          for dir in "$HOME/Library/Caches/ReactNative" "$HOME/Library/Caches/CocoaPods" "$HOME/.cocoapods/repos"; do
+            if [ -d "$dir" ]; then
+              dir_kb=$(du -sk "$dir" 2>/dev/null | awk '{print $1}' || true)
+              pods_kb=$((pods_kb + ${dir_kb:-0}))
+            fi
+          done
+          echo "TestFlight CocoaPods+RN cache size: $((pods_kb / 1024)) MB (guard: 1228 MB)"
+          if [ "$pods_kb" -gt 0 ] && [ "$pods_kb" -le 1258291 ]; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "save=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save CocoaPods and React Native cache
+        if: >-
+          matrix.platform == 'ios' &&
+          steps.pods_cache.outcome == 'success' &&
+          steps.pods_cache.outputs.cache-hit != 'true' &&
+          steps.pods_cache.outputs.cache-primary-key != '' &&
+          steps.pods_size.outputs.save == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/Library/Caches/ReactNative
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: ${{ steps.pods_cache.outputs.cache-primary-key }}
+
+      - name: Check Xcode compilation cache size
+        id: cas_size
+        if: >-
+          steps.cas_cache.outcome == 'success' &&
+          steps.cas_cache.outputs.cache-hit != 'true' &&
+          steps.cas_cache.outputs.cache-primary-key != ''
+        run: |
+          cas_kb=0
+          if [ -d "$HOME/Library/Caches/squirmy-testflight-cas" ]; then
+            cas_kb=$(du -sk "$HOME/Library/Caches/squirmy-testflight-cas" 2>/dev/null | awk '{print $1}' || true)
+            cas_kb=${cas_kb:-0}
+          fi
+          max_kb=${{ matrix.cas_max_kb }}
+          echo "TestFlight Xcode CAS size (${{ matrix.name }}): $((cas_kb / 1024)) MB (guard: $((max_kb / 1024)) MB)"
+          if [ "$cas_kb" -gt 0 ] && [ "$cas_kb" -le "$max_kb" ]; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "save=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Xcode compilation cache
+        if: >-
+          steps.cas_cache.outcome == 'success' &&
+          steps.cas_cache.outputs.cache-hit != 'true' &&
+          steps.cas_cache.outputs.cache-primary-key != '' &&
+          steps.cas_size.outputs.save == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/Library/Caches/squirmy-testflight-cas
+          key: ${{ steps.cas_cache.outputs.cache-primary-key }}

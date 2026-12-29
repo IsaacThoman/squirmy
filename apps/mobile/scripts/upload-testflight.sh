@@ -31,11 +31,43 @@ if [[ "$prebuilt" != "$platform" ]]; then
   exit 1
 fi
 
+cas_mode=disabled
+cas_args=()
+if [[ -n "${SQUIRMY_XCODE_CAS_PATH:-}" ]]; then
+  cas_mode=enabled
+  cas_args=(
+    COMPILATION_CACHE_ENABLE_CACHING=YES
+    "COMPILATION_CACHE_CAS_PATH=${SQUIRMY_XCODE_CAS_PATH}"
+    SWIFT_ENABLE_PREFIX_MAPPING=YES
+    SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES
+    CLANG_ENABLE_PREFIX_MAPPING=YES
+    CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES
+  )
+  if [[ -n "${SQUIRMY_XCODE_CAS_LIMIT_SIZE:-}" ]]; then
+    if [[ ! "${SQUIRMY_XCODE_CAS_LIMIT_SIZE}" =~ ^[0-9]+[KMGkmg]?$ ]]; then
+      echo "Invalid SQUIRMY_XCODE_CAS_LIMIT_SIZE: ${SQUIRMY_XCODE_CAS_LIMIT_SIZE}" >&2
+      exit 1
+    fi
+    cas_args+=("COMPILATION_CACHE_LIMIT_SIZE=${SQUIRMY_XCODE_CAS_LIMIT_SIZE}")
+  fi
+fi
+
 signing_dir="$(mktemp -d "${RUNNER_TEMP:?}/squirmy-testflight.XXXXXX")"
 key_path="$signing_dir/AuthKey.p8"
 certificate_path="$signing_dir/signing.p12"
 keychain_path="$signing_dir/signing.keychain-db"
 trap 'security delete-keychain "$keychain_path" >/dev/null 2>&1 || true; rm -rf "$signing_dir"' EXIT
+
+if [[ "$cas_mode" == enabled ]]; then
+  case "${SQUIRMY_XCODE_CAS_PATH}" in
+    "$RUNNER_TEMP"|"$RUNNER_TEMP"/*|"$signing_dir"|"$signing_dir"/*)
+      echo "SQUIRMY_XCODE_CAS_PATH must not be inside RUNNER_TEMP or the temporary signing directory." >&2
+      exit 1
+      ;;
+  esac
+  mkdir -p "${SQUIRMY_XCODE_CAS_PATH}"
+fi
+
 keychain_password="$(openssl rand -base64 32)"
 
 printf '%s' "$APP_STORE_CONNECT_API_PRIVATE_KEY" > "$key_path"
@@ -66,11 +98,33 @@ authentication=(
 )
 archive_path="$RUNNER_TEMP/Squirmy-$platform.xcarchive"
 export_options_path="$signing_dir/ExportOptions.plist"
+plistbuddy="${PLISTBUDDY:-/usr/libexec/PlistBuddy}"
 
 archive_log="$signing_dir/archive.log"
 profile_folder="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 started="$signing_dir/started"
 touch "$started"
+
+script_start=$SECONDS
+archive_sec=0
+profile_fetch_sec=""
+archive_retry_sec=""
+export_sec=""
+
+log_timing() {
+  local status=$1 total_sec=$((SECONDS - script_start))
+  local line="TestFlight timing ($platform, $status): cas=$cas_mode archive=${archive_sec}s"
+  if [[ -n "$profile_fetch_sec" ]]; then
+    line="$line profile_fetch=${profile_fetch_sec}s"
+  fi
+  if [[ -n "$archive_retry_sec" ]]; then
+    line="$line retry=${archive_retry_sec}s"
+  fi
+  if [[ -n "$export_sec" ]]; then
+    line="$line export=${export_sec}s"
+  fi
+  echo "$line total=${total_sec}s"
+}
 
 archive() {
   xcodebuild \
@@ -84,6 +138,7 @@ archive() {
     CODE_SIGN_STYLE=Automatic \
     MARKETING_VERSION="$SQUIRMY_IOS_VERSION" \
     CURRENT_PROJECT_VERSION="$SQUIRMY_IOS_BUILD_NUMBER" \
+    ${cas_args[@]+"${cas_args[@]}"} \
     archive 2>&1 | tee "$archive_log"
 }
 
@@ -98,36 +153,57 @@ describe_profiles() {
   done < <(find "$HOME/Library" -name '*.mobileprovision' -newer "$started" -not -path '*/DerivedData/*' 2>/dev/null)
 }
 
-echo "Archiving Squirmy for $platform $SQUIRMY_IOS_VERSION ($SQUIRMY_IOS_BUILD_NUMBER)."
+echo "Archiving Squirmy for $platform $SQUIRMY_IOS_VERSION ($SQUIRMY_IOS_BUILD_NUMBER, cas=$cas_mode)."
+archive_start=$SECONDS
 if ! archive; then
+  archive_sec=$((SECONDS - archive_start))
   describe_profiles
   # Automatic signing can name a profile for the watch targets that it never writes to disk
   # ("Build input file cannot be found: …/<uuid>.mobileprovision"). Fetch those and try once more.
   missing=()
   while IFS= read -r uuid; do missing+=("$uuid"); done < <(grep -oE "Build input file cannot be found: '[^']*\.mobileprovision'" "$archive_log" | grep -oE '[0-9A-Fa-f]{8}-[0-9A-Fa-f-]{27}' | sort -u)
-  if [[ ${#missing[@]} -eq 0 ]]; then exit 1; fi
+  if [[ ${#missing[@]} -eq 0 ]]; then
+    log_timing archive-failed
+    exit 1
+  fi
   echo "Xcode did not save profile(s) ${missing[*]}; fetching them from App Store Connect."
+  fetch_start=$SECONDS
   APP_STORE_CONNECT_API_KEY_PATH="$key_path" \
     APP_STORE_CONNECT_API_KEY_ID="$APP_STORE_CONNECT_API_KEY_ID" \
     APP_STORE_CONNECT_API_ISSUER_ID="$APP_STORE_CONNECT_API_ISSUER_ID" \
     node scripts/fetch-profiles.mjs "$profile_folder" "${missing[@]}" || true
+  profile_fetch_sec=$((SECONDS - fetch_start))
   describe_profiles
   echo "Archiving again."
-  archive || { describe_profiles; exit 1; }
+  retry_start=$SECONDS
+  if ! archive; then
+    archive_retry_sec=$((SECONDS - retry_start))
+    describe_profiles
+    log_timing archive-retry-failed
+    exit 1
+  fi
+  archive_retry_sec=$((SECONDS - retry_start))
+else
+  archive_sec=$((SECONDS - archive_start))
 fi
 describe_profiles
 
-/usr/libexec/PlistBuddy -c 'Add :method string app-store-connect' "$export_options_path"
-/usr/libexec/PlistBuddy -c 'Add :destination string upload' "$export_options_path"
-/usr/libexec/PlistBuddy -c 'Add :signingStyle string automatic' "$export_options_path"
-/usr/libexec/PlistBuddy -c "Add :teamID string $APPLE_TEAM_ID" "$export_options_path"
-/usr/libexec/PlistBuddy -c 'Add :manageAppVersionAndBuildNumber bool false' "$export_options_path"
+"$plistbuddy" -c 'Add :method string app-store-connect' "$export_options_path"
+"$plistbuddy" -c 'Add :destination string upload' "$export_options_path"
+"$plistbuddy" -c 'Add :signingStyle string automatic' "$export_options_path"
+"$plistbuddy" -c "Add :teamID string $APPLE_TEAM_ID" "$export_options_path"
+"$plistbuddy" -c 'Add :manageAppVersionAndBuildNumber bool false' "$export_options_path"
 
+export_start=$SECONDS
 if ! xcodebuild \
   -exportArchive \
   -archivePath "$archive_path" \
   -exportOptionsPlist "$export_options_path" \
   "${authentication[@]}"; then
+  export_sec=$((SECONDS - export_start))
   describe_profiles
+  log_timing export-failed
   exit 1
 fi
+export_sec=$((SECONDS - export_start))
+log_timing success
