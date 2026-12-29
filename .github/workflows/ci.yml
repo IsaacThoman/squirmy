@@ -68,9 +68,13 @@ jobs:
       - name: Docs
         run: npm run docs:build && npm run docs:check
 
-  test:
-    name: Tests
+  test-server:
+    name: Tests (server ${{ matrix.shard }}/2)
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     services:
       postgres:
         image: postgres:17
@@ -122,8 +126,55 @@ jobs:
           test -s "$RUNNER_TEMP/audio-tools.status" || { echo "::error::setup-audio-tools.sh did not finish in 280s"; exit 1; }
           exit "$(cat "$RUNNER_TEMP/audio-tools.status")"
 
-      - name: Test
-        run: npm test
+      - name: Test server shard ${{ matrix.shard }}/2
+        run: node scripts/ci-test-lanes.mjs server --shard ${{ matrix.shard }}/2
+
+  test-web:
+    name: Tests (web)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js and install dependencies
+        uses: ./.github/actions/setup-node
+
+      - name: Test web
+        run: node scripts/ci-test-lanes.mjs web
+
+  test-client:
+    name: Tests (mobile & packages)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js and install dependencies
+        uses: ./.github/actions/setup-node
+
+      - name: Verify test lane coverage
+        run: node --test scripts/ci-test-lanes.test.mjs
+
+      - name: Test mobile and packages
+        run: node scripts/ci-test-lanes.mjs client
+
+  test:
+    # Preserves the `Tests` check identity and the `release` job dependency.
+    # Runs with `always()` so cancelled or failed upstream lanes still fail closed.
+    name: Tests
+    if: ${{ always() }}
+    needs:
+      - test-server
+      - test-web
+      - test-client
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all test lanes to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e 'length == 3 and all(to_entries[]; .value.result == "success")' > /dev/null
 
   image:
     name: Docker image
