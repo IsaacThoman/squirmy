@@ -101,6 +101,17 @@ public struct PhoneInbox: Codable, Sendable, Equatable {
   }
 }
 
+extension AuthResponse {
+  /// A phone may have approved the code with another account. Only discard the newly issued token.
+  func checkedPairingSession(on server: URL, phoneAccountKey: String?, discard: (String) -> Void) -> AuthResponse? {
+    if let phoneAccountKey, accountKey(serverURL: server, userId: user.id) != phoneAccountKey {
+      discard(token)
+      return nil
+    }
+    return self
+  }
+}
+
 /**
  * The account's name in the WatchConnectivity protocol, written as the iPhone app writes it
  * (`accountKey` of its server address and user id): the server's root without a trailing slash,

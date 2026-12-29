@@ -176,17 +176,6 @@ public struct Pairing: Codable, Sendable, Hashable {
   }
 }
 
-extension AuthResponse {
-  /// A phone may have approved the code with another account. Only discard the newly issued token.
-  func checkedPairingSession(on server: URL, phoneAccountKey: String?, discard: (String) -> Void) -> AuthResponse? {
-    if let phoneAccountKey, accountKey(serverURL: server, userId: user.id) != phoneAccountKey {
-      discard(token)
-      return nil
-    }
-    return self
-  }
-}
-
 /// `POST /auth/tv-pairing/poll`.
 public enum PairingPoll: Decodable, Sendable {
   case pending(intervalSeconds: Int)
