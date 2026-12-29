@@ -11,7 +11,7 @@ import { FakeSink, ffmpegDecoder, outputFormat, PcmEngine, startSpeaker, type Sp
 import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { io as connect } from 'socket.io-client'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
 import { mediaFiles, recordings } from '../../database/schema.js'
@@ -187,6 +187,37 @@ describe('a Squirmy speaker', () => {
       expect(sink.opens).toEqual([{ sampleRate: 44_100, channels: 2, encoding: 's32le' }])
     })
   }
+
+  it('keeps a remote mute through a gapless transition after preloading at full volume', async () => {
+    const { album, whole } = await splitAlbum('flac')
+    const { token } = await signIn('speaker')
+    const id = 'speaker-muted-test'
+    const { speaker: living, sink } = speaker(token, id)
+    const preload = vi.spyOn(PcmEngine.prototype, 'preload')
+    onTestFinished(() => { preload.mockRestore() })
+    const remote = phone(token)
+    await eventually(() => expect(remote.getSnapshot().devices.some((device) => device.id === id)).toBe(true))
+    remote.dispatch({ type: 'setAutoplay', value: false })
+    remote.dispatch({
+      type: 'playTracks', tracks: album.tracks.map((track) => ({ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 })),
+      seed: 1, context: { type: 'album', id: album.albumId, title: album.title },
+    })
+    remote.dispatch({ type: 'transfer', deviceId: id, play: true })
+    await eventually(() => expect(sink.isOpen).toBe(true))
+    await eventually(() => expect(preload).toHaveBeenCalledWith(expect.objectContaining({ gain: 1 })))
+    await play(500)
+    expect(sink.heard().some(byte => byte !== 0)).toBe(true)
+
+    remote.dispatch({ type: 'setVolume', deviceId: id, value: 0 })
+    await eventually(() => expect(living.client.getSnapshot().session.volumes[id]).toBe(0))
+    await play(5000)
+    const heard = sink.heard()
+    expect(heard.length).toBe(whole.length)
+    // Disregard the first second, including the 300 ms already written when the phone muted.
+    const firstAudibleByte = heard.findIndex((byte, offset) => offset >= 44_100 * 8 && byte !== 0)
+    expect(firstAudibleByte).toBe(-1)
+    expect(sink.opens).toHaveLength(1)
+  })
 
   it('pauses and seeks when the phone says so', async () => {
     const { album } = await splitAlbum('flac')

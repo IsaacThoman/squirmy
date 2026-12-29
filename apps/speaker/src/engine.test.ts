@@ -186,6 +186,19 @@ describe('PcmEngine', () => {
     expect(frames[88_533 + 1000]).toEqual([1, 250])
   })
 
+  it('combines the current output volume with each entry’s own gain', async () => {
+    engine.load({ entryId: 'b', url: 'b', startMs: 0, autoplay: true, gain: 0.5 })
+    engine.preload({ entryId: 'c', url: 'c', gain: 0.25 })
+    await advance(500)
+    engine.setVolume(0.5)
+    await advance(1700)
+    const frames = heard()
+    expect(frames[1000]).toEqual([1, 500])
+    expect(frames[44_100]).toEqual([1, 11_025])
+    expect(frames[88_533 + 1000]).toEqual([0, 125])
+    expect(sink.opens).toHaveLength(1)
+  })
+
   it('goes on after the sound card comes back', async () => {
     await play('a')
     await advance(1000)
