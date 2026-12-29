@@ -3,9 +3,8 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { contrastRatio, flattenHex, lightness, mixHex, normalizeHex } from './color'
 import {
-  BACKGROUND_PRESETS, COLOR_THEMES, colorThemeStylesheet, CONTROL_SURFACES, DEFAULT_COLOR_THEME_ID, findColorTheme, headerTints,
-  NON_TEXT_CONTRAST, normalizeBackgroundChoice, paletteVariables, resolveBackgroundHex, resolvePalette, THEME_APPEARANCES, THEME_ROLES,
-  themeColorsWithBackground, type ColorTheme, type ThemeColors, type ThemePalette, type ThemeRole,
+  COLOR_THEMES, colorThemeStylesheet, CONTROL_SURFACES, DEFAULT_COLOR_THEME_ID, findColorTheme, headerTints, NON_TEXT_CONTRAST, paletteVariables,
+  resolvePalette, THEME_APPEARANCES, THEME_ROLES, type ColorTheme, type ThemeColors, type ThemePalette, type ThemeRole,
 } from './color-themes'
 
 const indexCss = readFileSync(join(import.meta.dirname, '../index.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
@@ -292,59 +291,4 @@ describe('contrast of the player, the queue and Settings', () => {
     const panel = fill(palette, 'raisedSurface', 0.3, palette.surface)
     expect(contrastRatio(palette.action, flattenHex(palette.hover, panel))).toBeGreaterThanOrEqual(NON_TEXT_CONTRAST)
   })
-})
-
-describe('custom background colors', () => {
-  it('normalizes preset ids and 3- or 6-digit hex colors, rejecting translucent or invalid values', () => {
-    expect(normalizeBackgroundChoice('midnight')).toBe('midnight')
-    expect(normalizeBackgroundChoice('  PLUM ')).toBe('plum')
-    expect(normalizeBackgroundChoice('#abc')).toBe('#aabbcc')
-    expect(normalizeBackgroundChoice('0d1526')).toBe('#0d1526')
-    expect(normalizeBackgroundChoice('#12345680')).toBe('default')
-    expect(normalizeBackgroundChoice('invalid')).toBe('default')
-  })
-
-  it('produces a stylesheet for the default theme when a custom background is chosen', () => {
-    expect(colorThemeStylesheet(defaultTheme, 'default')).toBe('')
-    const sheet = colorThemeStylesheet(defaultTheme, 'midnight')
-    expect(sheet).toContain('--background:#eff4fb;')
-    expect(sheet).toContain('--background:#0d1526;')
-  })
-
-  it('sets color-scheme when a custom hex flips polarity from the appearance slot', () => {
-    const darkHex = colorThemeStylesheet(defaultTheme, '#0d1526')
-    expect(darkHex).toMatch(/^:root:not\(\.dark\)\{color-scheme:dark;/)
-    expect(darkHex).toMatch(/:root\.dark\{--background:#0d1526;/)
-  })
-
-  const presetCases = COLOR_THEMES.flatMap(theme =>
-    BACKGROUND_PRESETS.flatMap(preset =>
-      THEME_APPEARANCES.map(appearance => [`${theme.name} + ${preset.name} (${appearance})`, theme, preset.id, appearance] as const),
-    ),
-  )
-
-  it.each(presetCases)('%s keeps readable text, muted text, action text and controls', (_label, theme, preset, appearance) => {
-    const palette = resolvePalette(themeColorsWithBackground(theme, appearance, preset))
-    expect(palette.background).toBe(resolveBackgroundHex(theme, appearance, preset))
-    expect(contrastRatio(palette.text, palette.background)).toBeGreaterThanOrEqual(READABLE)
-    expect(contrastRatio(palette.text, palette.surface)).toBeGreaterThanOrEqual(READABLE)
-    expect(contrastRatio(palette.text, palette.sidebar)).toBeGreaterThanOrEqual(READABLE)
-    expect(contrastRatio(flattenHex(palette.mutedText, palette.background), palette.background)).toBeGreaterThanOrEqual(READABLE)
-    expect(contrastRatio(flattenHex(palette.mutedText, palette.sidebarSelection), palette.sidebarSelection)).toBeGreaterThanOrEqual(READABLE)
-    expect(contrastRatio(palette.actionText, palette.action)).toBeGreaterThanOrEqual(READABLE)
-    expect(contrastRatio(palette.action, palette.background)).toBeGreaterThanOrEqual(NON_TEXT_CONTRAST)
-  })
-
-  it.each(['#000000', '#ffffff', '#1a0b2e', '#fdf6e3', '#6b7280', '#4fb0ee'] as const)(
-    'keeps readable text and controls for arbitrary custom hex %s',
-    hex => {
-      for (const appearance of THEME_APPEARANCES) {
-        const palette = resolvePalette(themeColorsWithBackground(findColorTheme('ocean'), appearance, hex))
-        expect(palette.background).toBe(hex)
-        expect(contrastRatio(palette.text, palette.background)).toBeGreaterThanOrEqual(READABLE)
-        expect(contrastRatio(flattenHex(palette.mutedText, palette.background), palette.background)).toBeGreaterThanOrEqual(READABLE)
-        expect(contrastRatio(palette.action, palette.background)).toBeGreaterThanOrEqual(NON_TEXT_CONTRAST)
-      }
-    },
-  )
 })

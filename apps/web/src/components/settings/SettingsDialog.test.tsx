@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { accountSecurity, appPasswords, authSessions, currentUser, historyImport, shareLinks, userSettings, users } from '@/fixtures/server'
-import { APPEARANCE_STORAGE_KEY, setAppearanceMode, setBackgroundColor, setColorTheme, setOverrideBackdrop } from '@/lib/appearance'
+import { APPEARANCE_STORAGE_KEY, setAppearanceMode, setColorTheme, setOverrideBackdrop } from '@/lib/appearance'
 import { colorThemeStylesheet, findColorTheme } from '@/lib/color-themes'
 import { modKey } from '@/lib/platform'
 import { AUDIO_STORAGE_KEY, readOutputKey, reloadAudioSettings, type AudioSettings } from '@/player/audio-settings'
@@ -99,7 +99,6 @@ const panelTitles = () => within(settings()).getAllByRole('heading', { level: 2 
 afterEach(() => {
   setAppearanceMode('system')
   setColorTheme('pulpo')
-  setBackgroundColor('default')
   setOverrideBackdrop(false)
   localStorage.clear()
   reloadAudioSettings()
@@ -509,29 +508,13 @@ describe('SettingsDialog', () => {
       expect(saved()).toMatchObject({ mode: 'dark', theme: 'ember' })
     })
 
-    it('customizes the app background color with presets or hex and toggles blur overrides', async () => {
+    it('toggles overriding artwork background blurs', async () => {
       renderSettings({ section: 'appearance' })
-      const bgGroup = within(screen.getByRole('group', { name: 'Background color' }))
-      expect(bgGroup.getByRole('button', { name: 'Default' })).toHaveAttribute('aria-pressed', 'true')
-
-      await userEvent.click(bgGroup.getByRole('button', { name: 'Midnight' }))
-      expect(bgGroup.getByRole('button', { name: 'Midnight' })).toHaveAttribute('aria-pressed', 'true')
-      expect(themeStyle()).toHaveTextContent(colorThemeStylesheet(findColorTheme('pulpo'), 'midnight'), { normalizeWhitespace: false })
-      expect(saved()).toMatchObject({ background: 'midnight' })
-
-      const hexField = screen.getByLabelText('Custom background hex')
-      await userEvent.clear(hexField)
-      await userEvent.type(hexField, '#1a1026')
-      expect(saved()).toMatchObject({ background: '#1a1026' })
-
       const override = screen.getByRole('switch', { name: 'Override background blurs' })
       expect(override).not.toBeChecked()
       await userEvent.click(override)
       expect(override).toBeChecked()
-      expect(saved()).toMatchObject({ background: '#1a1026', overrideBackdrop: true })
-
-      await userEvent.click(screen.getByRole('button', { name: 'Reset' }))
-      expect(bgGroup.getByRole('button', { name: 'Default' })).toHaveAttribute('aria-pressed', 'true')
+      expect(saved()).toMatchObject({ overrideBackdrop: true })
     })
   })
 

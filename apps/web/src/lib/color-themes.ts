@@ -1,4 +1,4 @@
-import { clampLightness, contrastRatio, flattenHex, lightness, mixHex, mostReadable, normalizeHex, solidHex } from './color'
+import { clampLightness, contrastRatio, flattenHex, lightness, mixHex, mostReadable, solidHex } from './color'
 
 /**
  * Color themes. A theme gives each appearance (light and dark) a few colors; every color it
@@ -30,59 +30,6 @@ export type ColorTheme = {
 }
 
 export const DEFAULT_COLOR_THEME_ID = 'pulpo'
-
-export const BACKGROUND_PRESET_IDS = ['default', 'black', 'slate', 'midnight', 'plum', 'forest', 'warm'] as const
-export type BackgroundPresetId = (typeof BACKGROUND_PRESET_IDS)[number]
-export type BackgroundChoice = BackgroundPresetId | `#${string}`
-
-export type BackgroundPreset = {
-  id: Exclude<BackgroundPresetId, 'default'>
-  name: string
-  light: string
-  dark: string
-}
-
-/** Curated app background presets; each adapts cleanly to light and dark appearances. */
-export const BACKGROUND_PRESETS: readonly BackgroundPreset[] = [
-  { id: 'black', name: 'Pure black', light: '#ffffff', dark: '#000000' },
-  { id: 'slate', name: 'Slate', light: '#f4f4f6', dark: '#16161a' },
-  { id: 'midnight', name: 'Midnight', light: '#eff4fb', dark: '#0d1526' },
-  { id: 'plum', name: 'Plum', light: '#f6f2fc', dark: '#191126' },
-  { id: 'forest', name: 'Forest', light: '#f0f7f2', dark: '#0e1a14' },
-  { id: 'warm', name: 'Warm', light: '#fbf5ee', dark: '#1c1510' },
-]
-
-export function isBackgroundPresetId(value: unknown): value is BackgroundPresetId {
-  return typeof value === 'string' && (BACKGROUND_PRESET_IDS as readonly string[]).includes(value)
-}
-
-export function isCustomBackgroundHex(choice: BackgroundChoice): choice is `#${string}` {
-  return choice.startsWith('#')
-}
-
-/** Parses a stored or user-entered background choice, falling back to `'default'`. */
-export function normalizeBackgroundChoice(value: unknown): BackgroundChoice {
-  if (typeof value !== 'string') return 'default'
-  const trimmed = value.trim().toLowerCase()
-  if (isBackgroundPresetId(trimmed)) return trimmed
-  const hex = normalizeHex(trimmed)
-  if (hex && hex.length === 7) return hex as `#${string}`
-  return 'default'
-}
-
-/** The resolved `#rrggbb` background for `theme`, `appearance` and `choice`. */
-export function resolveBackgroundHex(theme: ColorTheme, appearance: ThemeAppearance, choice: BackgroundChoice): string {
-  if (choice === 'default') return solidHex(theme[appearance].background)
-  const preset = BACKGROUND_PRESETS.find(item => item.id === choice)
-  if (preset) return preset[appearance]
-  return solidHex(choice)
-}
-
-/** True when white text has at least as much contrast on `background` as black text. */
-export function isDarkBackground(background: string): boolean {
-  const solid = solidHex(background)
-  return contrastRatio('#ffffff', solid) >= contrastRatio('#000000', solid)
-}
 
 /** Names are product names, so they stay as they are in every language. */
 export const COLOR_THEMES: readonly ColorTheme[] = [
@@ -257,74 +204,16 @@ export function paletteVariables(palette: ThemePalette): Record<string, string> 
   }
 }
 
-/** Largest mix toward `background` (up to `maxAmount`) where every surface keeps `ratio`:1 contrast. */
-function readableMuted(text: string, background: string, surfaces: readonly string[], ratio: number, maxAmount = 0.35): string {
-  const passes = (amount: number) => {
-    const candidate = mixHex(text, background, amount)
-    return surfaces.every(surface => contrastRatio(candidate, surface) >= ratio)
-  }
-  if (passes(maxAmount)) return mixHex(text, background, maxAmount)
-  if (!passes(0)) return text
-  let low = 0
-  let high = maxAmount
-  for (let step = 0; step < 20; step++) {
-    const mid = (low + high) / 2
-    if (passes(mid)) low = mid
-    else high = mid
-  }
-  return mixHex(text, background, low)
+function declarations(colors: ThemeColors): string {
+  return Object.entries(paletteVariables(resolvePalette(colors))).map(([name, value]) => `${name}:${value};`).join('')
 }
 
 /**
- * Resolves `theme`'s base colors for `appearance` with `choice` as the background.
- * When a custom background is active, derived surfaces, sidebar, borders, muted text and action
- * contrast follow the chosen background so every control stays legible.
+ * The stylesheet that applies a theme: its colors for each appearance. The default theme yields
+ * nothing, so `index.css` applies untouched.
  */
-export function themeColorsWithBackground(theme: ColorTheme, appearance: ThemeAppearance, choice: BackgroundChoice = 'default'): ThemeColors {
-  if (choice === 'default') return theme[appearance]
-  const background = resolveBackgroundHex(theme, appearance, choice)
-  const dark = isDarkBackground(background)
-  const source = theme[dark ? 'dark' : 'light']
-  const rawText = flattenHex(source.text, background)
-  const text = contrastRatio(rawText, background) >= 7
-    ? rawText
-    : mostReadable(background, [dark ? '#fafafa' : '#09090b', '#ffffff', '#000000'])
-  const rawAction = flattenHex(source.action, background)
-  // First pass to compute derived surfaces, then enforce readability for muted text and action.
-  const initial = resolvePalette({ background, text, action: rawAction })
-  const surfaces = [
-    initial.background,
-    initial.surface,
-    initial.raisedSurface,
-    flattenHex(initial.hover, initial.background),
-    initial.sidebar,
-    flattenHex(initial.sidebarSelection, initial.sidebar),
-  ]
-  const actionAgainst = [initial.background, initial.surface, flattenHex(initial.sidebarSelection, initial.sidebar)]
-  const action = actionAgainst.every(surface => contrastRatio(rawAction, surface) >= NON_TEXT_CONTRAST + 0.1)
-    ? rawAction
-    : leastMix(rawAction, text, actionAgainst, NON_TEXT_CONTRAST + 0.1)
-  const mutedText = readableMuted(text, background, surfaces, 4.55)
-  const actionText = mostReadable(action, ['#ffffff', '#000000', background, text])
-  return { background, text, action, actionText, mutedText }
-}
-
-function declarations(colors: ThemeColors, appearance?: ThemeAppearance): string {
-  const palette = resolvePalette(colors)
-  const vars = Object.entries(paletteVariables(palette)).map(([name, value]) => `${name}:${value};`).join('')
-  if (!appearance) return vars
-  const dark = isDarkBackground(palette.background)
-  return dark === (appearance === 'dark') ? vars : `color-scheme:${dark ? 'dark' : 'light'};${vars}`
-}
-
-/**
- * The stylesheet that applies a theme and optional background color: its colors for each
- * appearance. The default theme with the default background yields nothing, so `index.css` applies untouched.
- */
-export function colorThemeStylesheet(theme: ColorTheme, background: BackgroundChoice = 'default'): string {
-  if (theme.id === DEFAULT_COLOR_THEME_ID && background === 'default') return ''
-  const light = themeColorsWithBackground(theme, 'light', background)
-  const dark = themeColorsWithBackground(theme, 'dark', background)
+export function colorThemeStylesheet(theme: ColorTheme): string {
+  if (theme.id === DEFAULT_COLOR_THEME_ID) return ''
   // :root plus a class outranks the `:root` and `.dark` blocks of index.css whatever the load order.
-  return `:root:not(.dark){${declarations(light, background === 'default' ? undefined : 'light')}}:root.dark{${declarations(dark, background === 'default' ? undefined : 'dark')}}`
+  return `:root:not(.dark){${declarations(theme.light)}}:root.dark{${declarations(theme.dark)}}`
 }

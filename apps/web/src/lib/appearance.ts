@@ -1,28 +1,20 @@
 import { desktopBridge } from '@/lib/desktop'
 import { useSyncExternalStore } from 'react'
-import {
-  colorThemeStylesheet, DEFAULT_COLOR_THEME_ID, findColorTheme, normalizeBackgroundChoice,
-  type BackgroundChoice, type ThemeAppearance,
-} from './color-themes'
+import { colorThemeStylesheet, DEFAULT_COLOR_THEME_ID, findColorTheme, type ThemeAppearance } from './color-themes'
 
 /**
- * How this browser shows the app: light, dark or the system's choice, a color theme, an optional
- * custom background color and whether it replaces artwork backdrop blurs. It is kept in
- * localStorage, per browser, and applied to <html>. `public/appearance.js` applies the saved
- * value before the app loads, so a reload never flashes the wrong colors; keep the two in step.
+ * How this browser shows the app: light, dark or the system's choice, a color theme, and whether
+ * it replaces artwork backdrop blurs. It is kept in localStorage, per browser, and applied to
+ * <html>. `public/appearance.js` applies the saved value before the app loads, so a reload never
+ * flashes the wrong colors; keep the two in step.
  */
 export type AppearanceMode = 'light' | 'dark' | 'system'
-export type Appearance = {
-  mode: AppearanceMode
-  theme: string
-  background: BackgroundChoice
-  overrideBackdrop: boolean
-}
+export type Appearance = { mode: AppearanceMode; theme: string; overrideBackdrop: boolean }
 
 export const APPEARANCE_STORAGE_KEY = 'squirmy.appearance'
 const STYLE_ELEMENT_ID = 'squirmy-color-theme'
 const MODES: readonly AppearanceMode[] = ['light', 'dark', 'system']
-const fallback: Appearance = { mode: 'system', theme: DEFAULT_COLOR_THEME_ID, background: 'default', overrideBackdrop: false }
+const fallback: Appearance = { mode: 'system', theme: DEFAULT_COLOR_THEME_ID, overrideBackdrop: false }
 
 function read(): Appearance {
   try {
@@ -30,7 +22,6 @@ function read(): Appearance {
     return {
       mode: MODES.includes(saved.mode as AppearanceMode) ? saved.mode as AppearanceMode : fallback.mode,
       theme: findColorTheme(saved.theme).id,
-      background: normalizeBackgroundChoice(saved.background),
       overrideBackdrop: saved.overrideBackdrop === true,
     }
   } catch {
@@ -74,7 +65,7 @@ function withoutTransitions(change: () => void) {
 function apply(appearance: Appearance) {
   const root = document.documentElement
   const dark = resolvedAppearance(appearance) === 'dark'
-  const stylesheet = colorThemeStylesheet(findColorTheme(appearance.theme), appearance.background)
+  const stylesheet = colorThemeStylesheet(findColorTheme(appearance.theme))
   const existing = document.getElementById(STYLE_ELEMENT_ID)
   if (root.classList.contains('dark') === dark && (existing?.textContent ?? '') === stylesheet) return syncThemeColor()
   withoutTransitions(() => {
@@ -93,11 +84,10 @@ function apply(appearance: Appearance) {
 
 /** The choice as it is kept: with its stylesheet, so public/appearance.js can apply it without this module. */
 function stored(appearance: Appearance): string {
-  const css = colorThemeStylesheet(findColorTheme(appearance.theme), appearance.background)
+  const css = colorThemeStylesheet(findColorTheme(appearance.theme))
   return JSON.stringify({
     mode: appearance.mode,
     theme: appearance.theme,
-    ...(appearance.background !== 'default' ? { background: appearance.background } : {}),
     ...(appearance.overrideBackdrop ? { overrideBackdrop: true } : {}),
     css,
   })
@@ -154,10 +144,6 @@ export function setAppearanceMode(mode: AppearanceMode) {
 
 export function setColorTheme(theme: string) {
   set({ ...current, theme: findColorTheme(theme).id })
-}
-
-export function setBackgroundColor(background: BackgroundChoice) {
-  set({ ...current, background: normalizeBackgroundChoice(background) })
 }
 
 export function setOverrideBackdrop(overrideBackdrop: boolean) {
