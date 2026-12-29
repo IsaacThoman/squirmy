@@ -219,17 +219,76 @@ describe('disabled queries', () => {
 describe('useUpdateSettings', () => {
   beforeEach(() => vi.resetAllMocks());
 
-  it('invalidates all explicit-affected queries even when combined with libraryIncludesServerMusic', async () => {
-    const client = new QueryClient();
-    const invalidate = vi.spyOn(client, 'invalidateQueries');
-    fake.userdata.updateSettings.mockResolvedValue({ allowExplicit: false, libraryIncludesServerMusic: true });
+  function renderUpdate(client: QueryClient) {
     let mutateAsync!: ReturnType<typeof useUpdateSettings>['mutateAsync'];
     function Probe() {
       mutateAsync = useUpdateSettings().mutateAsync;
       return null;
     }
     renderToString(createElement(QueryClientProvider, { client }, createElement(Probe)));
-    await mutateAsync({ libraryIncludesServerMusic: true, allowExplicit: false });
+    return mutateAsync;
+  }
+
+  it.each(['success', 'failure'])('ignores a late %s after switching profiles', async outcome => {
+    const client = new QueryClient();
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    const response = Promise.withResolvers<unknown>();
+    fake.userdata.updateSettings.mockReturnValue(response.promise);
+    const first = { shareActivity: true, libraryIncludesServerMusic: false };
+    const next = { shareActivity: false, libraryIncludesServerMusic: false };
+    client.setQueryData(queryKeys.settings(), first);
+    const pending = renderUpdate(client)({ libraryIncludesServerMusic: true });
+    await vi.waitFor(() => expect(fake.userdata.updateSettings).toHaveBeenCalledOnce());
+    const updated = { ...first, libraryIncludesServerMusic: true };
+    expect(client.getQueryData(queryKeys.settings())).toEqual(updated);
+
+    client.clear();
+    client.setQueryData(queryKeys.settings(), next);
+    if (outcome === 'success') {
+      response.resolve(updated);
+      await pending;
+    } else {
+      response.reject(new Error('refused'));
+      await expect(pending).rejects.toThrow('refused');
+    }
+    expect(client.getQueryData(queryKeys.settings())).toEqual(next);
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it('leaves an empty cache empty after signing out before the first settings response', async () => {
+    const client = new QueryClient();
+    const response = Promise.withResolvers<unknown>();
+    fake.userdata.updateSettings.mockReturnValue(response.promise);
+    const pending = renderUpdate(client)({ showRatings: true });
+    await vi.waitFor(() => expect(fake.userdata.updateSettings).toHaveBeenCalledOnce());
+    client.clear();
+    response.resolve({ showRatings: true });
+    await pending;
+    expect(client.getQueryData(queryKeys.settings())).toBeUndefined();
+  });
+
+  it('skips the optimistic change if the profile switches during query cancellation', async () => {
+    const client = new QueryClient();
+    const response = Promise.withResolvers<unknown>();
+    fake.userdata.updateSettings.mockReturnValue(response.promise);
+    const pending = renderUpdate(client)({ shareActivity: true });
+    client.clear();
+    const next = { shareActivity: false };
+    client.setQueryData(queryKeys.settings(), next);
+    await vi.waitFor(() => expect(fake.userdata.updateSettings).toHaveBeenCalledOnce());
+    expect(client.getQueryData(queryKeys.settings())).toEqual(next);
+    response.resolve({ shareActivity: true });
+    await pending;
+    expect(client.getQueryData(queryKeys.settings())).toEqual(next);
+  });
+
+  it('invalidates all explicit-affected queries even when combined with libraryIncludesServerMusic', async () => {
+    const client = new QueryClient();
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    const updated = { allowExplicit: false, libraryIncludesServerMusic: true };
+    fake.userdata.updateSettings.mockResolvedValue(updated);
+    await renderUpdate(client)(updated);
+    expect(client.getQueryData(queryKeys.settings())).toEqual(updated);
 
     const invalidated = invalidate.mock.calls.map(([arg]) => arg?.queryKey);
     expect(invalidated).toContainEqual(queryKeys.me());

@@ -851,15 +851,21 @@ export function useUpdateSettings() {
     mutationKey: settingsMutationKey,
     mutationFn: (change: UpdateUserSettings) => api!.userdata.updateSettings(change),
     onMutate: async change => {
-      await queryClient.cancelQueries({ queryKey: queryKeys.settings() });
-      const previous = queryClient.getQueryData<UserSettings>(queryKeys.settings());
-      if (previous) queryClient.setQueryData(queryKeys.settings(), { ...previous, ...change });
-      return { previous };
+      // Switching profiles clears the client, but pending mutations still finish. Keep the
+      // original query's identity even when its first settings response hasn't arrived yet.
+      const cache = queryClient.getQueryCache();
+      const query = cache.build<UserSettings>(queryClient, { queryKey: queryKeys.settings() });
+      const isCurrent = () => cache.get(query.queryHash) === query;
+      await queryClient.cancelQueries({ queryKey: query.queryKey });
+      const previous = query.state.data;
+      if (previous && isCurrent()) queryClient.setQueryData(query.queryKey, { ...previous, ...change });
+      return { previous, isCurrent };
     },
     onError: (_error, _change, context) => {
-      if (context?.previous) queryClient.setQueryData(queryKeys.settings(), context.previous);
+      if (context?.previous && context.isCurrent()) queryClient.setQueryData(queryKeys.settings(), context.previous);
     },
-    onSuccess: (settings, change) => {
+    onSuccess: (settings, change, context) => {
+      if (!context.isCurrent()) return;
       // Changes made in quick succession (formats moved one place, then another) each show at
       // once; an answer to an earlier one would put the list back until the last answer came.
       if (queryClient.isMutating({ mutationKey: settingsMutationKey }) <= 1) queryClient.setQueryData(queryKeys.settings(), settings);
