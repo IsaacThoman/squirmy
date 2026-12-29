@@ -13,6 +13,7 @@ import { DesktopProvider } from '@/desktop/DesktopContext'
 import { DesktopEntry } from '@/desktop/DesktopEntry'
 import { useDesktop, type DesktopChromeState } from '@/desktop/context'
 import { runtimeServerUrl, runtimeSessionToken, runtimeTransportUrl, type DesktopProbeResult } from '@/lib/desktop'
+import { claimTabDevice } from '@/lib/device'
 import { installBridge, saved, song } from '@/test/desktop'
 import { fakeServices } from '@/test/fake-services'
 import { DesktopFrame } from './DesktopFrame'
@@ -335,6 +336,47 @@ it('drains cold-start URLs once and routes signed-in pairing links with their qu
   expect(await screen.findByLabelText('Code')).toHaveValue('FIRST')
   act(() => protocol.send('squirmy://pair?code=TEST'))
   expect(await screen.findByLabelText('Code')).toHaveValue('TEST')
+})
+
+it('keeps local playback and the Mini Player alive through a pairing link and approval', async () => {
+  const { bridge, protocol, command } = installBridge()
+  const { services: fake, socket } = fakeServices()
+  vi.mocked(bridge.session.getActiveServerUrl).mockResolvedValue(saved.baseUrl)
+  vi.mocked(bridge.session.load).mockResolvedValue({ serverUrl: saved.baseUrl, token: 'original', savedAt: saved.lastUsedAt })
+  vi.spyOn(services, 'createServices').mockResolvedValue(fake)
+  const item = track('night-swimming')
+  const format = { codec: 'flac', lossless: true, bitrate: null, sampleRate: 44100, bitDepth: 16, bytes: null }
+  vi.mocked(fake.api.streaming.playback).mockResolvedValue({
+    ...format, trackId: item.id, albumId: null, fileId: '00000000-0000-4000-8000-000000000001',
+    url: '/api/v1/stream/test', expiresAt: new Date(Date.now() + 3600000).toISOString(),
+    profile: 'original', transcoded: false, mime: 'audio/flac', durationMs: item.durationMs,
+    source: { ...format, channels: 2, versionId: null }, normalization: null, transcodeReason: null, timing: null,
+  })
+  render(<MemoryRouter useTransitions={false}><DesktopEntry /></MemoryRouter>)
+  await screen.findByRole('heading', { name: 'Listen now' })
+  const { device } = await claimTabDevice()
+  act(() => {
+    socket.serverApply({ type: 'playTracks', seed: 1, tracks: [{ trackId: item.id, durationMs: item.durationMs }] })
+    socket.serverApply({ type: 'transfer', deviceId: device.id, play: true })
+  })
+  const entryId = socket.session.current!.id
+  const engine = window.squirmyPageEngine!
+  await waitFor(() => expect(engine.getStatus().entryId).toBe(entryId))
+  await waitFor(() => expect(bridge.playback.publishState).toHaveBeenCalledWith(expect.objectContaining({ title: item.title, playingLocally: true })))
+  const stop = vi.spyOn(engine, 'stop')
+
+  await act(async () => protocol.send('squirmy://pair?code=ABCD-2345'))
+  await screen.findByRole('heading', { name: 'Sign in Living Room Apple TV?' })
+  expect(engine.getStatus().entryId).toBe(entryId)
+  act(() => command.send('toggle-like'))
+  await waitFor(() => expect(item.liked ? fake.api.userdata.unlike : fake.api.userdata.like).toHaveBeenCalledExactlyOnceWith('track', item.id))
+  click('Approve TV')
+  fireEvent.click(await screen.findByRole('link', { name: 'Done' }))
+  await screen.findByRole('heading', { name: 'Listen now' })
+  await waitFor(() => expect(bridge.playback.publishState).toHaveBeenLastCalledWith(expect.objectContaining({ canLike: true })))
+  expect(stop).not.toHaveBeenCalled()
+  expect(fake.api.streaming.playback).toHaveBeenCalledOnce()
+  expect(bridge.playback.publishState).not.toHaveBeenCalledWith(expect.objectContaining({ signedIn: false }))
 })
 
 describe('MiniPlayerWindow', () => {
