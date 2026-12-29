@@ -7,7 +7,7 @@ import SwiftUI
  */
 struct LikedSongsView: View {
   @Environment(AppModel.self) private var app
-  @State private var liked = PagedLoader<TrackSummary> { .likedTracks(limit: 100, cursor: $0) }
+  @State private var liked = PagedLoader<TrackSummary> { .likedTracks(cursor: $0) }
 
   var body: some View {
     Group {

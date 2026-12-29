@@ -81,6 +81,20 @@ struct OfflineIndexTests {
     #expect(index.orderedCollections.isEmpty)
   }
 
+  @Test func restoresLikedSongsInLikeOrderBeyondThePinnedPage() throws {
+    var index = OfflineIndex()
+    index.put(album("other", [1, 999]), summaries: [summary(1), summary(999)])
+    index.finished(file(999))
+    index.finished(file(1))
+    #expect(index.downloadedLikedSongs == nil)
+    let ids = (1...250).reversed()
+    let liked = DownloadCollection(kind: .liked, entityId: likedSongsId, title: "Liked Songs", tracks: ids.map { ref($0) })
+    index.put(liked, summaries: ids.map(summary))
+    index.finished(file(250))
+    let restored = try JSONDecoder().decode(OfflineIndex.self, from: JSONEncoder().encode(index))
+    #expect(restored.downloadedLikedSongs?.map(\.id) == ["t250", "t1"])
+  }
+
   @Test func syncDropsSongsLeftOutAndQueuesNewOnes() {
     var index = OfflineIndex()
     index.put(DownloadCollection(kind: .liked, entityId: likedSongsId, title: "Liked Songs", tracks: [ref(1), ref(2)]))

@@ -62,6 +62,13 @@ struct EndpointTests {
     #expect(download.absoluteString == "https://music.test/root/api/v1/tracks/t1/playback?codecs=flac,alac,aac,mp3,wav,aiff&containers=fmp4&download=true&engine=native&intent=download&quality=high")
   }
 
+  @Test func likedSongsPlaybackUsesTheDownloadedPageWithinTheServerLimit() {
+    let downloaded = Endpoint<Page<TrackSummary>>.likedTracks(limit: 200)
+    #expect(Endpoint<Page<TrackSummary>>.likedTracks().cacheKey == downloaded.cacheKey)
+    #expect(api.url(.likedTracks(limit: 500)) == api.url(downloaded))
+    #expect(api.url(.likedTracks(limit: 500, cursor: "opaque")).absoluteString == "https://music.test/root/api/v1/me/likes/track?cursor=opaque&limit=200")
+  }
+
   @Test func namesCacheEntriesWithoutTheToken() {
     #expect(Endpoint<Page<TrackSummary>>.likedTracks(limit: 50).cacheKey == "/me/likes/track?limit=50")
     #expect(Endpoint<Ok>.like(.track, "x").isCacheable == false)

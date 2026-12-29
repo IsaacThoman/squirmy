@@ -120,7 +120,7 @@ struct SongsPage: View {
   }
 
   /// Shuffles the whole list: a paged one reads its other pages first (up to 500 songs, as the
-  /// iPhone's Liked Songs shuffle does), so the mix is not only the first hundred.
+  /// iPhone's Liked Songs shuffle does), so the mix includes more than the first page.
   private func shuffle(_ shown: [TrackSummary]) {
     guard let paged, paged.hasMore, !app.isOffline else {
       app.play(shown, context: context, shuffle: true)
@@ -130,7 +130,7 @@ struct SongsPage: View {
     Task {
       await paged.loadAll(app, upTo: 500)
       shuffling = false
-      app.play(paged.items, context: context, shuffle: true)
+      app.play(Array(paged.items.prefix(500)), context: context, shuffle: true)
     }
   }
 }

@@ -346,6 +346,26 @@ extension AppModel {
     return nil
   }
 
+  /// Now Playing and the collection menu offer the same 500-song selection as Shuffle.
+  func fetchLikedSongs() async -> [TrackSummary]? {
+    let generation = accountGeneration
+    guard let cache else { return nil }
+    do {
+      if isOffline {
+        await downloads.waitForRestore()
+        guard generation == accountGeneration, !Task.isCancelled else { return nil }
+        guard let songs = downloads.index.downloadedLikedSongs, !songs.isEmpty else { throw APIError.offline }
+        return Array(songs.prefix(500))
+      }
+      let songs = try await cache.likedSongsForPlayback()
+      return generation == accountGeneration ? songs : nil
+    } catch {
+      guard generation == accountGeneration, error.asAPIError != .cancelled else { return nil }
+      notice = Notice(error.asAPIError.userMessage, kind: .error)
+      return nil
+    }
+  }
+
   /// Adds songs to a playlist the user may edit.
   @discardableResult
   func addToPlaylist(_ playlistId: String, _ tracks: [TrackSummary], forAccountGeneration expected: Int? = nil) async -> Bool {

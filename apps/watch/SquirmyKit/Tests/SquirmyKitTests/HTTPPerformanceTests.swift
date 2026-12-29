@@ -90,6 +90,27 @@ private final class HTTPFixture: @unchecked Sendable {
 @MainActor
 @Suite("HTTP refresh and socket lifecycle")
 struct HTTPPerformanceTests {
+  @Test func likedSongsPlaybackFollowsCursorsAndStopsAt500DistinctSongs() async throws {
+    let http = HTTPFixture()
+    defer { http.close() }
+    let result = Task { try await http.cache.likedSongsForPlayback() }
+    defer { result.cancel() }
+    for i in 0..<3 {
+      let request = try await http.request(i)
+      let query = i == 0 ? "limit=200" : "cursor=page\(i)&limit=200"
+      #expect(request.request.url?.query == query)
+      #expect(request.request.url?.path == "/api/v1/me/likes/track")
+      // The last song from one response is also the first of the next.
+      let songs = (0..<200).map { n in
+        TrackSummary(id: "t\(199 * i + n)", title: "Song", artistCredit: "Artist", durationMs: 1000)
+      }
+      request.respond(200, try JSONEncoder().encode(Page(items: songs, nextCursor: "page\(i + 1)")))
+    }
+    let songs = try await result.value
+    #expect(songs.map(\.id) == (0..<500).map { "t\($0)" })
+    #expect(http.requestCount == 3)
+  }
+
   @Test func conditionalGETSurvivesRelaunchAndRenewsTheSameBodyFile() async throws {
     let http = HTTPFixture()
     defer { http.close() }
