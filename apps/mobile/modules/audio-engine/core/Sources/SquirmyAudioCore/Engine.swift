@@ -483,6 +483,7 @@ final class Engine {
   /// The media services were reset: a new output, carrying on where it was.
   func mediaServicesReset() {
     perform(ordered: true) {
+      self.rebuilds = 0
       self.log("media services reset")
       self.rebuildOutput()
     }
