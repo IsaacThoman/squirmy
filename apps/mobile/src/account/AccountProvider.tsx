@@ -129,11 +129,14 @@ async function restore(queryClient: QueryClient, store: AccountStore): Promise<A
       cachePromise = restoreCache(queryClient, key);
     },
   });
-  if (stored.token) {
-    const key = accountKey(stored.server.url, stored.user.id);
-    if (cachePromise && cacheKey === key) await cachePromise;
-    else await restoreCache(queryClient, key);
+  const key = stored.token ? accountKey(stored.server.url, stored.user.id) : null;
+  if (cachePromise) {
+    // A missing token opens sign-in, where another saved profile can be chosen. Finish
+    // the speculative read before clearing its lists so they cannot arrive after a switch.
+    await cachePromise;
+    if (cacheKey !== key) queryClient.clear();
   }
+  if (key && key !== cacheKey) await restoreCache(queryClient, key);
   return { type: 'restored', ...stored };
 }
 

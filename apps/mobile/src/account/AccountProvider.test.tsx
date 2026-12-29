@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+import { useQueryClient } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { recentSearchesStorageKey } from '@squirmy/client-core';
 import type { User } from '@squirmy/contracts';
 import { getCarPlayState, publishCarPlayState } from '../carplay/state';
+import { restoreCache } from '../data/cache';
 import { recentSearchesJson, saveRecentSearches } from '../data/recentSearches';
 import { track } from '../library-store/testRows';
 import { accountKey, type AccountChoice } from './accounts';
@@ -36,7 +38,7 @@ const mocks = vi.hoisted(() => ({
   createUnvalidated: vi.fn(),
   accounts: [] as AccountChoice[],
   tokens: new Map<string, string | null>(),
-  initial: null as { server: Server | null; token: string | null; user: typeof userA | null } | null,
+  initial: null as { server: Server | null; token: string | null; user: typeof userA | null; currentKey?: string } | null,
 }));
 
 vi.mock('react-native', () => ({
@@ -99,7 +101,11 @@ vi.mock('./storage', () => ({
     subscribe: () => () => undefined,
     getSnapshot: () => mocks.accounts,
     follow: vi.fn(),
-    load: async () => mocks.initial!,
+    load: async ({ onCurrent }: { onCurrent?: (key: string) => void }) => {
+      const { currentKey, ...stored } = mocks.initial!;
+      if (currentKey) onCurrent?.(currentKey);
+      return stored;
+    },
     account: (key: string) => mocks.accounts.find(a => a.key === key),
     token: (key: string) => mocks.tokens.get(key) ?? null,
     signOut: (key: string) => { mocks.tokens.set(key, null); },
@@ -142,6 +148,47 @@ afterEach(() => {
 });
 
 describe('AccountProvider', () => {
+  it.each(['before', 'after'])('discards lists loaded %s Keychain reports a missing token', async timing => {
+    mocks.initial = { currentKey: keyA, server: serverA, token: null, user: null };
+    mocks.tokens.delete(keyA);
+    const read = Promise.withResolvers<void>();
+    vi.mocked(restoreCache).mockImplementationOnce(async (client, key) => {
+      if (timing === 'after') await read.promise;
+      client.setQueryData(['home'], { profile: key });
+    });
+    const view = renderHook(() => ({ account: useAccount(), client: useQueryClient() }), { wrapper: AccountProvider });
+    try {
+      if (timing === 'after') {
+        await act(async () => {});
+        expect(view.result.current.account.state.status).toBe('restoring');
+        await act(async () => read.resolve());
+      }
+      await waitFor(() => expect(view.result.current.account.state.status).toBe('signIn'));
+      act(() => view.result.current.account.addAccount());
+      await act(async () => { await view.result.current.account.switchTo(keyB); });
+      expect(view.result.current.account.state).toMatchObject({ status: 'signedIn', user: userB });
+      expect(view.result.current.client.getQueryData(['home'])).toBeUndefined();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('keeps the lists read alongside a valid Keychain token without loading them twice', async () => {
+    mocks.initial = { currentKey: keyA, server: serverA, token: 'token-a', user: userA };
+    vi.mocked(restoreCache).mockClear().mockImplementationOnce(async (client, key) => {
+      client.setQueryData(['home'], { profile: key });
+    });
+    const view = renderHook(() => ({ account: useAccount(), client: useQueryClient() }), { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.account.state.status).toBe('signedIn'));
+      expect(restoreCache).toHaveBeenCalledOnce();
+      expect(view.result.current.client.getQueryData(['home'])).toEqual({ profile: keyA });
+    } finally {
+      view.result.current.client.clear();
+      view.unmount();
+    }
+  });
+
   it.each(['plex', 'jellyfin', 'emby', 'subsonic'] as const)('shortens stalled %s reads only in CarPlay and preserves edits', async kind => {
     const server: Server = { ...serverA, protocol: kind, external: {
       kind, serverId: 'srv', userId: 'listener', username: 'alice', deviceId: 'd1', extensions: ['formPost'],
