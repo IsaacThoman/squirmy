@@ -41,7 +41,15 @@ class SquirmyMediaService : MediaLibraryService() {
     private set
 
   private val main = Handler(Looper.getMainLooper())
-  private val cancelResume = Runnable { if (engine.resuming) stopResumeRoot() }
+  private val resumeTimeout = ResumeTimeout(
+    { main.postDelayed(it, 30_000) }, { main.removeCallbacks(it) }, ::stopResumeRoot,
+  )
+
+  internal fun updateResumeTimeout() {
+    if (!hasResumeRoot) return
+    val deck = engine.existingPlayer
+    resumeTimeout.update(engine.resuming, deck?.playWhenReady == true, deck?.playbackState ?: Player.STATE_IDLE)
+  }
 
   // The Activity mounts its own session client. Preserve the user's active Play request
   // across that handoff only; opening the app after a pause must stay paused.
@@ -56,7 +64,7 @@ class SquirmyMediaService : MediaLibraryService() {
   }
 
   internal fun stopResumeRoot() {
-    main.removeCallbacks(cancelResume)
+    resumeTimeout.clear()
     engine.resuming = false
     hasResumeRoot = false
     resumeRoot?.stop()
@@ -162,7 +170,7 @@ class SquirmyMediaService : MediaLibraryService() {
         engine.resuming = true
         hasResumeRoot = true
         player.refresh()
-        main.postDelayed(cancelResume, 30_000)
+        updateResumeTimeout()
         resumeRoot = host.createSurface(this@SquirmyMediaService, "SquirmyMediaResume", request).also { it.start() }
       }
       return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(listOf(item), 0, engine.recent.positionMs))
@@ -295,10 +303,7 @@ private class SessionPlayer(private val engine: AndroidAudioEngine) :
 
   override fun handlePrepare(): ListenableFuture<*> = Futures.immediateVoidFuture()
 
-  override fun handleStop(): ListenableFuture<*> {
-    engine.remote("pause")
-    return Futures.immediateVoidFuture()
-  }
+  override fun handleStop(): ListenableFuture<*> = handleSetPlayWhenReady(false)
 
   override fun handleSetMediaItems(mediaItems: List<MediaItem>, startIndex: Int,
     startPositionMs: Long): ListenableFuture<*> {

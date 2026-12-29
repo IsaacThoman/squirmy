@@ -37,9 +37,9 @@ export { AppError as ErrorBoundary } from '../src/ScreenError';
 // Held until the stored session and the saved lists are read, so launch never flashes the wrong screen.
 void SplashScreen.preventAutoHideAsync();
 
-const ActivityResume: ComponentType | null = Platform.OS === 'android'
+const AppPlaybackProvider = Platform.OS === 'android'
   ? (require('../src/player/MediaResumeRoot.android') as typeof import('../src/player/MediaResumeRoot.android')).ActivityResume
-  : null;
+  : PlaybackProvider;
 
 // Bench builds (EXPO_PUBLIC_SQUIRMY_BENCH=1, src/dev/bench) run scenarios named in the launch
 // environment. The condition is inlined when bundling, so other builds leave the runner out.
@@ -80,8 +80,7 @@ function Root() {
                     <DownloadsProvider>
                       <StreamingCacheProvider>
                         <KeptArtworkProvider>
-                          <PlaybackProvider>
-                            {ActivityResume && <ActivityResume />}
+                          <AppPlaybackProvider>
                             <CarPlayController />
                             <StatusBar style={darkBackground ? 'light' : 'dark'} />
                             <SystemSurfaces />
@@ -89,7 +88,7 @@ function Root() {
                             {BenchRunner && <BenchRunner />}
                             <Routes />
                             <DialogHost />
-                          </PlaybackProvider>
+                          </AppPlaybackProvider>
                         </KeptArtworkProvider>
                       </StreamingCacheProvider>
                     </DownloadsProvider>
