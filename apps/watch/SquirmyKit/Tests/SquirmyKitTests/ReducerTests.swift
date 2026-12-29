@@ -629,6 +629,117 @@ struct ReduceSessionTests {
       #expect(session.manual == manual)
       #expect(trackNumbers(session.upcoming) == range(2, 8))
     }
+
+    @Test("shuffle on does not bring back songs heard past the 50-entry history cap")
+    func shufflePastHistoryCap() {
+      var session = playing(56)
+      for _ in 0..<51 { session = run(session, .trackEnded(entryId: session.current!.id)) }
+      #expect(currentTrack(session) == 52)
+      #expect(session.history.count == historyLimit)
+      #expect(session.playedInCycle.count == 51)
+      #expect(session.playedInCycle.allSatisfy { $0.skipped == nil })
+
+      let shuffled = run(session, .setShuffle(true, seed: 7))
+      #expect(currentTrack(shuffled) == 52)
+      #expect(trackNumbers(shuffled.upcoming).sorted() == [53, 54, 55, 56])
+      #expect(shuffled.playedInCycle.count == 51)
+      #expect(shuffled.upcoming.allSatisfy { $0.skipped == nil })
+    }
+
+    @Test("shuffle on does not bring back heard songs after clearHistory, manual queue, or repeat-one eviction")
+    func shuffleAfterHistoryClearedOrEvicted() {
+      var cleared = playing(10)
+      for _ in 0..<3 { cleared = run(cleared, .trackEnded(entryId: cleared.current!.id)) }
+      cleared = run(cleared, .clearHistory)
+      let clearedShuf = run(cleared, .setShuffle(true, seed: 3))
+      #expect(trackNumbers(clearedShuf.upcoming).sorted() == [5, 6, 7, 8, 9, 10])
+      #expect(trackNumbers(clearedShuf.playedInCycle) == [1, 2, 3])
+
+      var manual = playing(10)
+      manual = run(manual, .trackEnded(entryId: manual.current!.id))
+      manual = run(manual, .enqueue(tracks: (0..<historyLimit).map { seed(100 + $0) }, placement: .last))
+      for _ in 0..<historyLimit { manual = run(manual, .trackEnded(entryId: manual.current!.id)) }
+      let manualShuf = run(manual, .setShuffle(true, seed: 4))
+      #expect(trackNumbers(manualShuf.upcoming).sorted() == [3, 4, 5, 6, 7, 8, 9, 10])
+      #expect(trackNumbers(manualShuf.playedInCycle) == [1, 2])
+
+      var repeated = playing(10)
+      repeated = run(repeated, .trackEnded(entryId: repeated.current!.id))
+      repeated = run(repeated, .setRepeat(.one))
+      for _ in 0..<historyLimit { repeated = run(repeated, .trackEnded(entryId: repeated.current!.id)) }
+      let repeatedShuf = run(repeated, .setShuffle(true, seed: 5))
+      #expect(trackNumbers(repeatedShuf.upcoming).sorted() == [3, 4, 5, 6, 7, 8, 9, 10])
+      #expect(trackNumbers(repeatedShuf.playedInCycle) == [1])
+    }
+
+    @Test("tracks genuinely bypassed entries across startIndex, continueFrom, forward jump, unshuffle/reshuffle, rewind and repeat-all without leaking skipped")
+    func skippedLifecycleAndParity() throws {
+      // startIndex + 51 natural endings
+      var started = playing(58, startIndex: 2)
+      #expect(started.playedInCycle.map(\.skipped) == [true, true])
+      for _ in 0..<51 { started = run(started, .trackEnded(entryId: started.current!.id)) }
+      let startedShuf = run(started, .setShuffle(true, seed: 9))
+      #expect(trackNumbers(startedShuf.upcoming).sorted() == [1, 2, 55, 56, 57, 58])
+      #expect(startedShuf.upcoming.allSatisfy { $0.skipped == nil })
+
+      // continueFrom
+      var cont = playing(3)
+      cont = run(cont, .continueFrom(tracks: seeds(20, 21, 1, 22, 23), index: 2, seed: 1, context: PlaybackContext(type: .album, id: "b", title: "B")))
+      #expect(cont.playedInCycle.map(\.skipped) == [true, true])
+      let contShuf = run(run(cont, .clearHistory), .setShuffle(true, seed: 6))
+      #expect(trackNumbers(contShuf.upcoming).sorted() == [20, 21, 22, 23])
+      #expect(contShuf.upcoming.allSatisfy { $0.skipped == nil })
+
+      // forward jump
+      let jumpBase = playing(8)
+      let jumped = run(jumpBase, .playQueueEntry(entryId: jumpBase.upcoming[3].id))
+      #expect(jumped.playedInCycle.map(\.skipped) == [nil, true, true, true])
+      let jumpedShuf = run(run(jumped, .clearHistory), .setShuffle(true, seed: 8))
+      #expect(trackNumbers(jumpedShuf.playedInCycle) == [1])
+      #expect(trackNumbers(jumpedShuf.upcoming).sorted() == [2, 3, 4, 6, 7, 8])
+      #expect(jumpedShuf.upcoming.allSatisfy { $0.skipped == nil })
+
+      // unshuffle -> reshuffle preserves earlier-rank heard entries past history cap
+      var session = playing(60, shuffle: true, seed: 17)
+      for _ in 0..<52 { session = run(session, .trackEnded(entryId: session.current!.id)) }
+      let at = currentTrack(session)!
+      let heardBefore = Set(trackNumbers(session.playedInCycle))
+      let unheardBefore = Set(trackNumbers(session.upcoming))
+      let unshuffled = run(session, .setShuffle(false, seed: 0))
+      #expect(unshuffled.upcoming.allSatisfy { $0.skipped == nil })
+      let reshuffled = run(run(unshuffled, .clearHistory), .setShuffle(true, seed: 23))
+      #expect(trackNumbers(reshuffled.playedInCycle).sorted() == heardBefore.filter { $0 < at }.sorted())
+      #expect(trackNumbers(reshuffled.upcoming).sorted() == (unheardBefore.filter { $0 < at } + range(at + 1, 60)).sorted())
+
+      // previous, rewind, repeat-all never leak skipped
+      let withSkipped = playing(6, startIndex: 3)
+      let prev = run(withSkipped, .previous(restart: false))
+      #expect(prev.current?.skipped == nil)
+      #expect(prev.upcoming.allSatisfy { $0.skipped == nil })
+      let rewound = run(withSkipped, .playQueueEntry(entryId: withSkipped.playedInCycle[0].id))
+      #expect(rewound.current?.skipped == nil)
+      #expect(rewound.upcoming.allSatisfy { $0.skipped == nil })
+      var wrapped = run(playing(4, startIndex: 2), .setRepeat(.all))
+      wrapped = run(wrapped, .trackEnded(entryId: wrapped.current!.id))
+      wrapped = run(wrapped, .trackEnded(entryId: wrapped.current!.id))
+      #expect(currentTrack(wrapped) == 1)
+      #expect(wrapped.current?.skipped == nil)
+      #expect(wrapped.upcoming.allSatisfy { $0.skipped == nil })
+
+      // pre-upgrade conservative behavior
+      var legacy = playing(6, startIndex: 2)
+      legacy.history = []
+      legacy.playedInCycle = legacy.playedInCycle.map { var e = $0; e.skipped = nil; return e }
+      let legacyShuf = run(legacy, .setShuffle(true, seed: 12))
+      #expect(trackNumbers(legacyShuf.playedInCycle) == [1, 2])
+      #expect(trackNumbers(legacyShuf.upcoming).sorted() == [4, 5, 6])
+
+      // QueueEntry JSON encoding omits skipped when nil/false and writes true when true
+      let encodedSkipped = try String(decoding: JSONEncoder().encode(withSkipped.playedInCycle[0]), as: UTF8.self)
+      #expect(encodedSkipped.contains("\"skipped\":true"))
+      let encodedHeard = try String(decoding: JSONEncoder().encode(withSkipped.current!), as: UTF8.self)
+      #expect(!encodedHeard.contains("\"skipped\""))
+    }
   }
 
   @Suite("updateTracks")
@@ -1450,6 +1561,13 @@ struct RandomCommandTests {
     if session.history.count > historyLimit { problems.append("history too long") }
     if session.playedInCycle.count > cycleLimit { problems.append("cycle too long") }
     if let current = session.current, session.playedInCycle.contains(where: { $0.id == current.id }) { problems.append("current entry behind itself") }
+    if session.current?.skipped != nil { problems.append("skipped leaked onto current") }
+    if session.manual.contains(where: { $0.skipped != nil }) { problems.append("skipped leaked onto manual") }
+    if session.upcoming.contains(where: { $0.skipped != nil }) { problems.append("skipped leaked onto queue") }
+    if session.history.contains(where: { $0.skipped != nil }) { problems.append("skipped leaked onto history") }
+    if session.autoplayQueue.contains(where: { $0.skipped != nil }) { problems.append("skipped leaked onto autoplayQueue") }
+    let historyIds = Set(session.history.map(\.id))
+    if session.playedInCycle.contains(where: { $0.skipped == true && historyIds.contains($0.id) }) { problems.append("skipped entry also in history") }
     return problems
   }
 

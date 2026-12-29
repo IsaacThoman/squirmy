@@ -99,7 +99,8 @@ export function applyUndo(session: Session, step: UndoStep, now: number, command
       let inserted = false
       let restoredInOrder = false
       for (const { list, after } of step.placements) {
-        const next = insertAfter(session[list], after, step.entry, entry => entry.id)
+        const item = list === 'playedInCycle' ? step.entry : clearSkipped(step.entry)
+        const next = insertAfter(session[list], after, item, entry => entry.id)
         const capped = list === 'history' ? next.slice(-HISTORY_LIMIT) : list === 'playedInCycle' ? next.slice(-CYCLE_LIMIT) : next
         if (!capped.some(entry => entry.id === step.entry.id)) continue
         restored[list] = capped
@@ -179,4 +180,10 @@ function holds(session: Session, id: string): boolean {
 function insertAfter<T>(list: readonly T[], after: string | null, item: T, key: (item: T) => string): T[] {
   const index = after === null ? -1 : list.findIndex(other => key(other) === after)
   return [...list.slice(0, index + 1), item, ...list.slice(index + 1)]
+}
+
+function clearSkipped(entry: QueueEntry): QueueEntry {
+  if (!entry.skipped) return entry
+  const { skipped: _skipped, ...rest } = entry
+  return rest
 }
