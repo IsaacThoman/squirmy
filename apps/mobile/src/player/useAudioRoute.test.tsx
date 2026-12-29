@@ -68,6 +68,62 @@ afterEach(() => {
 });
 
 describe('useAudioRoute', () => {
+  it.each(['resolved', 'rejected'])('reads the final CarPlay port after a burst during a %s request', async result => {
+    const { followOutputPort, useAudioRoute } = await import('./useAudioRoute');
+    const first = Promise.withResolvers<typeof fake.outputs>();
+    const car = [{ type: 'CarAudio', name: 'Stereo', uid: 'car' }];
+    const read = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(car);
+    fake.outputsAsync = read;
+    const apply = vi.fn();
+    const stop = followOutputPort(apply);
+    let route: ReturnType<typeof useAudioRoute> = null;
+    function Consumer() {
+      route = useAudioRoute();
+      return null;
+    }
+    const root = createRoot(document.createElement('div'));
+    try {
+      await act(async () => root.render(<Consumer />));
+      for (const listener of fake.routeListeners) {
+        listener();
+        listener();
+      }
+      expect(read).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        if (result === 'rejected') first.reject(new Error('route unavailable'));
+        else first.resolve([{ type: 'BluetoothA2DPOutput', name: 'Stereo', uid: 'bt' }]);
+      });
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(apply).toHaveBeenCalledTimes(1);
+      expect(apply).toHaveBeenCalledWith({ uid: 'car', name: 'Stereo', icon: 'car.fill' });
+      expect(route).toEqual({ name: 'Stereo', icon: 'car.fill' });
+    } finally {
+      act(() => root.unmount());
+      stop();
+    }
+  });
+
+  it('ignores a late route from an old subscription and delivers an unchanged port on resubscribe', async () => {
+    const { followOutputPort } = await import('./useAudioRoute');
+    const stale = Promise.withResolvers<typeof fake.outputs>();
+    const car = [{ type: 'CarAudio', name: 'Stereo', uid: 'car' }];
+    fake.outputsAsync = vi.fn().mockReturnValueOnce(stale.promise).mockResolvedValue(car);
+    const old = vi.fn();
+    followOutputPort(old)();
+    const apply = vi.fn();
+    const stop = followOutputPort(apply);
+    await act(async () => {});
+    await act(async () => stale.resolve(fake.outputs));
+    expect(old).not.toHaveBeenCalled();
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(apply).toHaveBeenCalledWith(expect.objectContaining({ uid: 'car' }));
+    stop();
+    const stopAgain = followOutputPort(apply);
+    await act(async () => {});
+    expect(apply).toHaveBeenCalledTimes(2);
+    stopAgain();
+  });
+
   it('switches EQ on a different Bluetooth UID even with the same name, and reads the speaker on return', async () => {
     const { followOutputPort } = await import('./useAudioRoute');
     const apply = vi.fn();
@@ -324,6 +380,39 @@ describe('useAudioRoute', () => {
     }
     expect(fake.routeListeners.size).toBe(0);
     expect(fake.appListeners.size).toBe(0);
+  });
+
+  it.each(['route change', 'app activation'])('refreshes a shared Apple TV read after %s', async event => {
+    fake.isTV = true;
+    const initial = Promise.withResolvers<typeof fake.outputs>();
+    fake.outputsAsync = vi.fn<() => Promise<typeof fake.outputs>>()
+      .mockReturnValueOnce(initial.promise)
+      .mockResolvedValue([{ type: 'AirPlay', name: 'Kitchen' }]);
+    const { useAudioRoute } = await import('./useAudioRoute');
+    function Consumer() {
+      return <span>{useAudioRoute()?.name}</span>;
+    }
+
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    const names = () => Array.from(host.children, child => child.textContent);
+    try {
+      await act(async () => root.render(<><Consumer /><Consumer /></>));
+      expect(fake.outputsAsync).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        if (event === 'route change') {
+          for (const listener of fake.routeListeners) listener();
+        } else {
+          for (const listener of fake.appListeners) listener('active');
+        }
+      });
+      expect(fake.outputsAsync).toHaveBeenCalledTimes(1);
+      await act(async () => initial.resolve([{ type: 'HDMI', name: 'TV' }]));
+      expect(fake.outputsAsync).toHaveBeenCalledTimes(2);
+      expect(names()).toEqual(['Kitchen', 'Kitchen']);
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it('resolves saved output customizations through currentOutputsAsync and ignores saved outputs on Apple TV', async () => {

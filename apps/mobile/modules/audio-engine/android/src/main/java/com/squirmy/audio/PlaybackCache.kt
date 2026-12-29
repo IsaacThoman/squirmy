@@ -26,6 +26,10 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.Executors
 
+// Without an account key Media3 caches by URL, outside the reach of account cleanup.
+internal fun shouldCachePlayback(scheme: String?, cacheKey: String?): Boolean =
+  cacheKey != null && (scheme == "http" || scheme == "https")
+
 /** Both playback and prefetch use the same cache-key and hole locks. The JS cache owns exported files. */
 @UnstableApi
 internal class PlaybackCache(private val context: Context, private val emit: AudioEventSink) {
@@ -48,13 +52,13 @@ internal class PlaybackCache(private val context: Context, private val emit: Aud
       .setUpstreamDataSourceFactory(DefaultDataSource.Factory(context))
       .setFlags(CacheDataSource.FLAG_BLOCK_ON_CACHE or CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
   }
-  private val local = DefaultDataSource.Factory(context)
-  val factory = ResolvingDataSource.Factory(DataSource.Factory { playbackFactory.createDataSource() }) {
+  private val direct = DefaultDataSource.Factory(context)
+  private val cached = ResolvingDataSource.Factory(DataSource.Factory { playbackFactory.createDataSource() }) {
     it.buildUpon().setFlags(it.flags or DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION).build()
   }
 
   fun dataSource(item: AudioItem): DataSource.Factory =
-    if (Uri.parse(item.url).scheme in listOf("http", "https")) factory else local
+    if (shouldCachePlayback(Uri.parse(item.url).scheme, item.cacheKey)) cached else direct
 
   private class Request(val key: String, var url: String) {
     var active = false

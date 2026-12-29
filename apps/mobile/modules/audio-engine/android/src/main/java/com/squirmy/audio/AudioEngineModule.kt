@@ -16,6 +16,10 @@ import expo.modules.kotlin.types.ColorCompat
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 
 internal class RemoteSync : Record {
   @Field val positionMs: Double = 0.0
@@ -73,7 +77,10 @@ internal data class NowPlayingItem(
 ) : Record
 
 /** All ExoPlayer and MediaSession access stays on the application looper. */
-class AudioEngineModule : Module() {
+class AudioEngineModule internal constructor(
+  private val nowPlayingQueueOverride: CoroutineScope?,
+) : Module() {
+  constructor() : this(null)
   private companion object {
     @Volatile private var cachedCodecs: List<String>? = null
     private val codecProbe = AtomicReference<FutureTask<List<String>>?>(null)
@@ -118,7 +125,16 @@ class AudioEngineModule : Module() {
     if (enabled) Spectrum.addVisualizer() else Spectrum.removeVisualizer()
   }
 
-  private val main = Handler(Looper.getMainLooper())
+  private val main by lazy { Handler(Looper.getMainLooper()) }
+  // Expo's Queues.MAIN uses Dispatchers.Main (async Handler messages), which bypass Android's
+  // MessageQueue sync barriers and can overtake synchronous main.post commands such as load,
+  // holdAudioSession and stop. Keep Now Playing metadata updates on this same synchronous
+  // main Handler so they stay in FIFO order behind playback commands.
+  private val nowPlayingQueue: CoroutineScope by lazy {
+    nowPlayingQueueOverride ?: CoroutineScope(
+      SupervisorJob() + main.asCoroutineDispatcher("SquirmyAudioMain")
+    )
+  }
   private val eventSink: AudioEventSink = { event, payload -> sendEvent(event, payload) }
   @Volatile private var attached: AndroidAudioEngine? = null
 
@@ -257,13 +273,14 @@ class AudioEngineModule : Module() {
 
     AsyncFunction("setNowPlayingItem") { entryId: String, item: NowPlayingItem ->
       engine().setMetadata(entryId, item)
-    }.runOnQueue(Queues.MAIN)
+    }.runOnQueue(nowPlayingQueue)
     AsyncFunction("setNowPlayingFavorite") { entryId: String, available: Boolean, active: Boolean, label: String ->
       engine().setFavorite(entryId, available, active, label)
-    }.runOnQueue(Queues.MAIN)
-    AsyncFunction("clearNowPlaying") { engine().clearMetadata() }.runOnQueue(Queues.MAIN)
+    }.runOnQueue(nowPlayingQueue)
+    AsyncFunction("clearNowPlaying") { engine().clearMetadata() }.runOnQueue(nowPlayingQueue)
 
     OnDestroy {
+      nowPlayingQueue.cancel()
       publish(false)
       RemoteVisualizer.set(null)
       RemoteVisualizer.setEnvelope(null)

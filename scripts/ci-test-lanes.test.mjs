@@ -117,4 +117,66 @@ describe('ci-test-lanes', () => {
     assert.match(vitestConfig, /include:\s*\['src\/\*\*\/\*\.test\.ts'\]/)
     assert.match(vitestConfig, /exclude:\s*\['dist\/\*\*',\s*'node_modules\/\*\*'\]/)
   })
+
+  it('keeps Tests workers read-only on Typecheck exact full node_modules cache key and runner parity', () => {
+    const workflow = readFileSync(path.join(repoRoot, '.github/workflows/ci.yml'), 'utf8')
+
+    function jobBlock(jobId) {
+      const jobMatch = new RegExp(`^  ${jobId}:\\n([\\s\\S]*?)(?=^  [a-z0-9_-]+:|$(?![\\r\\n]))`, 'm').exec(workflow)
+      assert.ok(jobMatch, `expected job ${jobId} in .github/workflows/ci.yml`)
+      return jobMatch[1]
+    }
+
+    function jobRunner(jobId) {
+      const match = /^\s+runs-on:\s*(.+?)\s*$/m.exec(jobBlock(jobId))
+      assert.ok(match, `expected runs-on in job ${jobId}`)
+      return match[1]
+    }
+
+    function setupNodeInputs(jobId) {
+      const stepMatch = /uses:\s*\.\/\.github\/actions\/setup-node\n(?:\s+with:\n((?:\s{10,}[^\n]+\n)+))?/.exec(jobBlock(jobId))
+      assert.ok(stepMatch, `expected setup-node step in job ${jobId}`)
+      const inputs = {}
+      for (const line of (stepMatch[1] ?? '').split('\n')) {
+        const kv = /^\s+([a-z0-9_-]+):\s*(.+?)\s*$/.exec(line)
+        if (kv) inputs[kv[1]] = kv[2].replace(/^'|'$/g, '')
+      }
+      return inputs
+    }
+
+    const typecheckInputs = setupNodeInputs('typecheck')
+    const typecheckRunner = jobRunner('typecheck')
+    assert.equal(typecheckInputs['cache-node-modules'], 'true')
+    assert.equal(typecheckInputs['cache-scope'], 'all')
+    assert.equal(typecheckInputs['skip-electron-download'], 'true')
+    assert.equal(
+      typecheckInputs['save-cache'],
+      '${{ github.event_name == \'push\' }}',
+      'typecheck must be the single push-only writer for cache-scope: all',
+    )
+
+    const { 'save-cache': _typecheckSave, ...expectedAllKeyInputs } = typecheckInputs
+    for (const jobId of ['build', 'test-server', 'test-web', 'test-client']) {
+      const inputs = setupNodeInputs(jobId)
+      assert.equal(jobRunner(jobId), typecheckRunner, `${jobId} must share runner OS/arch with typecheck`)
+      assert.equal(inputs['save-cache'], 'false', `${jobId} must be read-only (save-cache: 'false')`)
+      const { 'save-cache': _workerSave, ...workerKeyInputs } = inputs
+      assert.deepEqual(
+        workerKeyInputs,
+        expectedAllKeyInputs,
+        `${jobId} setup-node inputs must match typecheck exactly to share the same cache key`,
+      )
+    }
+
+    // Verify root-scope cache writer parity as well (Docs push-only writer, Lint read-only).
+    const docsInputs = setupNodeInputs('docs')
+    const lintInputs = setupNodeInputs('lint')
+    assert.equal(jobRunner('lint'), jobRunner('docs'))
+    assert.equal(docsInputs['cache-scope'], 'root')
+    assert.equal(docsInputs['save-cache'], '${{ github.event_name == \'push\' }}')
+    assert.equal(lintInputs['save-cache'], 'false')
+    const { 'save-cache': _docsSave, ...expectedRootKeyInputs } = docsInputs
+    const { 'save-cache': _lintSave, ...lintKeyInputs } = lintInputs
+    assert.deepEqual(lintKeyInputs, expectedRootKeyInputs)
+  })
 })
