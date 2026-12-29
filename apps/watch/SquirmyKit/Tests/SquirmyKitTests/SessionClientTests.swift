@@ -42,6 +42,17 @@ struct SessionClientSpeedTests {
 @MainActor
 @Suite("SessionClient sync")
 struct SessionClientSyncTests {
+  @Test("starts playback at a real epoch timestamp with a Watch-sized shuffle seed")
+  func playbackCommandWidth() throws {
+    let c = setup(canPlay: false)
+    c.clock.elapseWhileSuspended(1_800_000_000_000 - c.clock.now())
+    let seed = randomSeed()
+    #expect(seed >= 0 && seed <= Int(Int32.max))
+    let id = try #require(c.client.dispatch(.playTracks(tracks: seeds(1, 2), shuffle: true, seed: seed)))
+    #expect(id.hasPrefix(String(Int64(c.clock.now()), radix: 36) + "-"))
+    #expect(c.snapshot.session.playing)
+  }
+
   @Test("says hello, adopts the server snapshot and estimates the clock offset")
   func hello() async {
     let c = setup()
