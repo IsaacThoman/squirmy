@@ -205,6 +205,8 @@ export type SavedSession = {
   pending: Pick<Pending, 'commandId' | 'command' | 'at' | 'ackVersion' | 'pausedEntry' | 'fromEntryId' | 'engineEntry'>[]
   /** Estimated server time of the save. */
   savedAt: number
+  /** When this output stopped, before commands made during a disconnected restart. */
+  stoppedAt?: number
   /** The saved session is this device's own: it was detached. Absent in saves made before detaching existed. */
   detached?: boolean
 }
@@ -430,8 +432,8 @@ export class SessionClient {
   private readonly commandListeners = new Set<() => void>()
   private readonly cleanup: (() => void)[] = []
   private disposed = false
-  /** Freeze this output's last playing snapshot until a new hello or playback choice. */
-  private stoppedAt: number | null = null
+  /** Freeze this output's last playing snapshot until a new hello, holding the engine until a playback choice. */
+  private stopped: { at: number; holdEngine: boolean } | null = null
   private activeTracker: ((pending: Pending | null) => void) | null = null
   /** Bumped on every connect and disconnect; stale async work checks it. */
   private attempt = 0
@@ -593,10 +595,11 @@ export class SessionClient {
     // Don't resend a command we just reported as failed. Saved commands still
     // belong to the previous run, even across a StrictMode cleanup and remount.
     this.discardCommands(pending => !pending.restored)
+    if (this.stopped) this.stopped.holdEngine = true
     this.local = this.rebase()
-    if (this.isActive() && this.local.playing) {
-      this.stoppedAt = this.serverNow()
-      this.local = { ...this.local, playing: false, positionMs: positionAt(this.local, this.stoppedAt) }
+    if (!this.stopped && this.isActive() && this.local.playing) {
+      this.stopped = { at: this.serverNow(), holdEngine: true }
+      this.local = this.rebase()
     }
     this.notifyCommandSettled()
   }
@@ -684,7 +687,7 @@ export class SessionClient {
       this.transport.request('session:command', { commandId, command: parsed, ifActiveEntryId: this.failedEntryId }, REQUEST_TIMEOUT_MS, () => {})
       return commandId
     }
-    if (PLAYBACK_COMMANDS.has(parsed.type) && parsed.type !== 'seek') this.stoppedAt = null
+    if (this.stopped && PLAYBACK_COMMANDS.has(parsed.type) && parsed.type !== 'seek') this.stopped.holdEngine = false
     const beforeCount = this.pending.length
     const pending = this.enqueue(parsed, commandId)
     if (this.connection !== 'online' && (parsed.type === 'playTracks' || parsed.type === 'playQueueEntry') && parsed.playHere) {
@@ -721,8 +724,11 @@ export class SessionClient {
     if (command.type !== 'previous' || command.restart === false || !this.isActive()) return command
     const status = this.player?.engine.getStatus()
     const current = this.local.current
-    if (!status || !current || status.entryId !== current.id || status.state === 'error') return command
-    if (status.positionMs >= PREVIOUS_RESTART_MS) return command
+    if (!current) return command
+    const positionMs = status && status.entryId === current.id && status.state !== 'error'
+      ? status.positionMs
+      : (this.stopped && !this.local.playing ? this.local.positionMs : null)
+    if (positionMs === null || positionMs >= PREVIOUS_RESTART_MS) return command
     // With nothing before it, the song still starts again, as the reducer has it.
     const before = this.local.playedInCycle.some(entry => entry.state !== 'failed' && !entry.blocked)
     return before ? { ...command, restart: false } : command
@@ -859,6 +865,7 @@ export class SessionClient {
         ...(engineEntry ? { engineEntry } : {}),
       })),
       savedAt: this.serverNow(),
+      ...(this.stopped && { stoppedAt: this.stopped.at }),
       detached: this.detached,
     }
   }
@@ -1007,17 +1014,22 @@ export class SessionClient {
       if (entry?.unclaimed !== undefined && (entry.unclaimed !== true || !entry.clock || parsed?.type !== 'seek')) return []
       return parsed ? [{ ...pending, command: parsed, sentEpoch: null, restored: true }] : []
     })
+    // Reconstruct the local clock without changing the last confirmed server snapshot.
+    const stoppedAt = Number.isFinite(saved.stoppedAt) && this.player && state.activeDeviceId === this.device.id ? saved.stoppedAt : undefined
+    const savedSession = this.rebase(stoppedAt)
     // Automatic reclaims and seeks describe the previous process's live player.
-    const savedSession = this.rebase()
     const hasEngineCommands = this.pending.some(item => item.engineEntry)
     if (hasEngineCommands) this.pending = this.pending.filter(item => !item.engineEntry)
-    const session = hasEngineCommands ? this.rebase() : savedSession
-    const playingHere = session.playing && session.activeDeviceId === this.device.id
+    const session = hasEngineCommands ? this.rebase(stoppedAt) : savedSession
+    const playingHere = (session.playing || stoppedAt !== undefined) && session.activeDeviceId === this.device.id
     if (playingHere || (savedSession.playing && savedSession.activeDeviceId === this.device.id)) {
       const pause: Pending = { commandId: this.newCommandId(), command: { type: 'pause' }, at: saved.savedAt, ackVersion: null, sentEpoch: null, restored: true }
       // A dropped reclaim may have reached the server. In that case only pause if the
       // first hello confirms playback here, without seeking or claiming an idle output.
-      this.restored = { initial: new Set(this.pending), pause, version: saved.version, savedAt: saved.savedAt }
+      // Saving a stopped player later doesn't make its position newer than a remote seek.
+      const savedAt = stoppedAt !== undefined && !this.pending.some(item => PLAYBACK_COMMANDS.has(item.command.type))
+        ? stoppedAt : saved.savedAt
+      this.restored = { initial: new Set(this.pending), pause, version: saved.version, savedAt }
       if (playingHere) {
         const positionMs = positionAt(savedSession, saved.savedAt)
         const seek: Pending = { ...pause, commandId: this.newCommandId(), command: { type: 'seek', positionMs } }
@@ -1069,7 +1081,6 @@ export class SessionClient {
     const wasDetached = this.detached
     const previous = this.server?.session
     this.adopt(reply)
-    this.stoppedAt = null
     this.connection = 'online'
 
     // The server says which session this device is in. When it is not the one held here,
@@ -1209,6 +1220,7 @@ export class SessionClient {
     // alone can't protect a paused seek against a newer clock on the same entry.
     if (!this.supportsIfPlayback) this.discardCommands(item => !!item.pausedEntry && item.command.type === 'seek')
     this.server = { version: snapshot.version, session: this.serverSession(snapshot.state, snapshot.queue) }
+    this.stopped = null
     this.heldQueue = null
     this.queueVersion = snapshot.queueVersion
     this.outOfSync = false
@@ -1453,6 +1465,7 @@ export class SessionClient {
     if (!this.server || !this.holdsScope(snapshot.scope) || snapshot.version < this.server.version) return false
     const previous = this.server.session
     this.server = { version: snapshot.version, session: this.serverSession(snapshot.state, snapshot.queue) }
+    this.stopped = null
     if (this.heldQueue && this.heldQueue.version <= snapshot.version) this.heldQueue = null
     this.queueVersion = snapshot.queueVersion
     this.outOfSync = false
@@ -1637,13 +1650,13 @@ export class SessionClient {
       && (selected || current.id === entry.id) && (pending.command.type === 'pause' || current.trackId === entry.trackId)
   }
 
-  private rebase(): Session {
+  private rebase(stoppedAt = this.stopped?.at): Session {
     let session = this.withLocalFile(this.server?.session ?? createInitialSession())
+    if (stoppedAt !== undefined && this.player && session.activeDeviceId === this.device.id && session.playing) {
+      session = { ...session, playing: false, positionMs: positionAt(session, stoppedAt), anchorAt: stoppedAt }
+    }
     for (const pending of this.pending) session = this.withLocalFile(this.replay(session, pending))
     this.rebaseNeeded = false
-    if (this.stoppedAt !== null && session.playing) {
-      return { ...session, playing: false, positionMs: positionAt(session, this.stoppedAt) }
-    }
     return session
   }
 
@@ -1904,7 +1917,7 @@ export class SessionClient {
 
   private syncEngine(previous: Session, forceSeek: boolean, allowRetime = false): void {
     if (!this.player) return
-    if (this.stoppedAt !== null) return
+    if (this.stopped?.holdEngine) return
     const { engine } = this.player
     const session = this.local
     const current = session.current
