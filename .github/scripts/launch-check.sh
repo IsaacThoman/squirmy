@@ -20,11 +20,28 @@
 # to the unified log at error level, so any such line from the app also fails the run.
 set -euo pipefail
 
+reuse_hosted_simulator_allowed() {
+  # Strictly opt-in and restricted to ephemeral GitHub-hosted runners; never runs on
+  # developer machines, personal devices, or persistent self-hosted runners.
+  [ "${GITHUB_ACTIONS:-}" = "true" ] \
+    && [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ] \
+    && [ "${SQUIRMY_LAUNCH_CHECK_REUSE_HOSTED_SIM:-}" = "1" ]
+}
+
+is_ephemeral_launch_check_sim() {
+  local udid=$1 name
+  name=$(xcrun simctl list devices --json | jq -r --arg udid "$udid" \
+    '[.devices[][] | select(.udid == $udid) | .name] | first // empty')
+  [ "$name" = "Squirmy launch check" ]
+}
+
 boot() {
-  local platform=$1 runtime device_type
+  local platform=$1 runtime device_type runtimes_json
+  runtimes_json=$(xcrun simctl list runtimes --json)
   # The newest runtime for the platform, and the newest phone or TV it supports.
-  runtime=$(xcrun simctl list runtimes --json | jq -r --arg platform "$platform" \
-    '[.runtimes[] | select(.platform == $platform and .isAvailable)] | sort_by(.version | split(".") | map(tonumber)) | last | .identifier // empty')
+  runtime=$(jq -r --arg platform "$platform" \
+    '[.runtimes[] | select(.platform == $platform and .isAvailable)] | sort_by(.version | split(".") | map(tonumber)) | last | .identifier // empty' \
+    <<< "$runtimes_json")
   if [ -z "$runtime" ]; then
     echo "No $platform simulator runtime is installed." >&2
     xcrun simctl list runtimes >&2
@@ -32,15 +49,53 @@ boot() {
   fi
   local family=iPhone
   [ "$platform" = tvOS ] && family='Apple TV'
-  device_type=$(xcrun simctl list runtimes --json | jq -r --arg runtime "$runtime" --arg family "$family" \
-    '.runtimes[] | select(.identifier == $runtime) | [.supportedDeviceTypes[] | select(.productFamily == $family)] | last | .identifier // empty')
+  device_type=$(jq -r --arg runtime "$runtime" --arg family "$family" \
+    '.runtimes[] | select(.identifier == $runtime) | [.supportedDeviceTypes[] | select(.productFamily == $family)] | last | .identifier // empty' \
+    <<< "$runtimes_json")
   if [ -z "$device_type" ]; then
     echo "$runtime supports no $family." >&2
     exit 1
   fi
-  echo "Booting a $device_type on $runtime." >&2
-  local udid
-  udid=$(xcrun simctl create "Squirmy launch check" "$device_type" "$runtime")
+
+  local udid=""
+  if reuse_hosted_simulator_allowed; then
+    local devices_json supported_types
+    devices_json=$(xcrun simctl list devices available --json)
+    # Prefer an exact model match on the exact target runtime; fall back to another
+    # pre-provisioned Shutdown device of the same supported productFamily on that exact
+    # runtime only if the image does not pre-create $device_type.
+    udid=$(jq -r --arg runtime "$runtime" --arg device_type "$device_type" \
+      '[(.devices[$runtime] // [])[] | select(.isAvailable and .state == "Shutdown" and .deviceTypeIdentifier == $device_type and .name != "Squirmy launch check")] | first | .udid // empty' \
+      <<< "$devices_json")
+    if [ -z "$udid" ]; then
+      supported_types=$(jq -c --arg runtime "$runtime" --arg family "$family" \
+        '.runtimes[] | select(.identifier == $runtime) | [.supportedDeviceTypes[] | select(.productFamily == $family) | .identifier]' \
+        <<< "$runtimes_json")
+      udid=$(jq -r --arg runtime "$runtime" --argjson supported "$supported_types" \
+        '[(.devices[$runtime] // [])[]
+          | select(.isAvailable and .state == "Shutdown" and .name != "Squirmy launch check")
+          | . as $d
+          | ($supported | index($d.deviceTypeIdentifier)) as $idx
+          | select($idx != null)
+          | { udid: $d.udid, idx: $idx }]
+        | sort_by(.idx, .udid)
+        | last
+        | .udid // empty' \
+        <<< "$devices_json")
+    fi
+    if [ -n "$udid" ]; then
+      local reused_desc
+      reused_desc=$(jq -r --arg runtime "$runtime" --arg udid "$udid" \
+        '(.devices[$runtime] // [])[] | select(.udid == $udid) | "\(.name) (\(.deviceTypeIdentifier))"' \
+        <<< "$devices_json")
+      echo "Booting pre-provisioned hosted simulator $reused_desc on $runtime." >&2
+    fi
+  fi
+
+  if [ -z "$udid" ]; then
+    echo "Booting a $device_type on $runtime." >&2
+    udid=$(xcrun simctl create "Squirmy launch check" "$device_type" "$runtime")
+  fi
   xcrun simctl boot "$udid" >&2
   echo "$udid"
 }
@@ -96,7 +151,13 @@ run() {
     fi
   }
 
-  xcrun simctl bootstatus "$udid" -b
+  # Wait for full simulator boot unless the caller already waited via `bootstatus -b`
+  # for this exact UDID (e.g. `clip` immediately before `run` on iOS).
+  if [ "${SQUIRMY_LAUNCH_CHECK_BOOTED_UDID:-}" != "$udid" ]; then
+    xcrun simctl bootstatus "$udid" -b
+  fi
+  # Ensure a clean app container (no stale state or launch-check.json) before installing.
+  xcrun simctl uninstall "$udid" "$bundle" >/dev/null 2>&1 || true
   xcrun simctl install "$udid" "$app"
   launched_at=$(date '+%Y-%m-%d %H:%M:%S')
   launched=$(xcrun simctl launch "$udid" "$bundle" -SquirmyLaunchCheck) || fail "$executable failed to launch."
@@ -136,8 +197,11 @@ run() {
 
   rm -f "$since"
   xcrun simctl terminate "$udid" "$bundle" || true
+  xcrun simctl uninstall "$udid" "$bundle" >/dev/null 2>&1 || true
   xcrun simctl shutdown "$udid" || true
-  xcrun simctl delete "$udid" || true
+  if is_ephemeral_launch_check_sim "$udid"; then
+    xcrun simctl delete "$udid" || true
+  fi
 }
 
 clip() {
@@ -158,6 +222,8 @@ clip() {
   }
 
   xcrun simctl bootstatus "$udid" -b
+  # Ensure a clean app container (no stale state or launch-check.json) before installing.
+  xcrun simctl uninstall "$udid" "$bundle" >/dev/null 2>&1 || true
   xcrun simctl install "$udid" "$app"
   launched=$(SIMCTL_CHILD__XCAppClipURL="$url" xcrun simctl launch "$udid" "$bundle") \
     || fail "$executable failed to launch."
