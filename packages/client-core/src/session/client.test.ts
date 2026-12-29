@@ -20,6 +20,7 @@ import type {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type EngineEvent, FakeEngine, type ResolvedPlayback } from '../engine.js'
 import { ApiError } from '../api/client.js'
+import { LocalSessionTransport } from './local.js'
 import { type SavedSession, SessionClient, type SessionClientOptions, type SessionPlayer } from './client.js'
 import { diffQueue, queueLengths } from './queue-ops.js'
 import { createInitialSession, positionAt, queueChanged, reduceSession, splitSession } from './reducer.js'
@@ -3803,5 +3804,220 @@ describe('SessionClient command settlement notifications', () => {
     expect(client.getSnapshot().session).toEqual(rebuilt.getSnapshot().session)
     expect(client.getSnapshot().queue).toEqual(rebuilt.getSnapshot().queue)
     rebuilt.dispose()
+  })
+})
+
+describe('SessionClient per-request command tracking', () => {
+  it('composes with onCollectionPlay and notifies both on ack and on rejection', async () => {
+    const confirmations: boolean[] = []
+    const { client, server, settle } = setup({ onCollectionPlay: () => ok => confirmations.push(ok) })
+    await settle()
+
+    const accepted = client.trackCommands()
+    const acceptedListener = vi.fn()
+    accepted.subscribe(acceptedListener)
+    accepted.capture(() => {
+      client.dispatch({
+        type: 'playTracks',
+        tracks: seeds(1),
+        seed: 1,
+        context: { type: 'album', id: track(10), title: 'Album' },
+      })
+    })
+    expect(accepted.count).toBe(1)
+    expect(accepted.status()).toBe('pending')
+    await settle()
+    expect(accepted.status()).toBe('acked')
+    expect(acceptedListener).toHaveBeenCalledOnce()
+    expect(confirmations).toEqual([true])
+    accepted.dispose()
+
+    server.rejecting = true
+    const rejected = client.trackCommands()
+    const rejectedSnapshots: (string | null)[] = []
+    rejected.subscribe(() => rejectedSnapshots.push(client.getSnapshot().session.current?.trackId ?? null))
+    rejected.capture(() => {
+      client.dispatch({
+        type: 'playTracks',
+        tracks: seeds(2),
+        seed: 2,
+        context: { type: 'album', id: track(11), title: 'Album 2' },
+      })
+    })
+    expect(rejected.status()).toBe('pending')
+    await settle()
+    expect(rejected.status()).toBe('failed')
+    expect(confirmations).toEqual([true, false])
+    // Tracker subscriber runs after rollback recompute.
+    expect(rejectedSnapshots).toEqual([track(1)])
+    rejected.dispose()
+  })
+
+  it('records synchronous ack and synchronous rejection before subscribe()', () => {
+    const local = new LocalSessionTransport()
+    const client = new SessionClient({ transport: local, device: { id: PHONE, name: 'Phone', kind: 'ios' } })
+    client.start()
+
+    const accepted = client.trackCommands()
+    accepted.capture(() => {
+      client.dispatch({ type: 'setRepeat', value: 'all' })
+    })
+    expect(accepted.count).toBe(1)
+    expect(accepted.status()).toBe('acked')
+
+    const noop = client.trackCommands()
+    noop.capture(() => {
+      client.dispatch({ type: 'setRepeat', value: 'all' })
+    })
+    expect(noop.count).toBe(1)
+    expect(noop.status()).toBe('acked')
+
+    const rejected = client.trackCommands()
+    rejected.capture(() => {
+      client.dispatch({ type: 'undo', commandId: 'missing' })
+    })
+    expect(rejected.count).toBe(1)
+    expect(rejected.status()).toBe('failed')
+
+    client.dispose()
+  })
+
+  it('tracks multiple dispatches in one intent and fails if any command is rejected or times out', async () => {
+    const { client, server, settle } = setup()
+    await settle()
+
+    const both = client.trackCommands()
+    both.capture(() => {
+      client.dispatch({ type: 'playTracks', tracks: seeds(1), seed: 1, playHere: true })
+    })
+    both.capture(() => {
+      client.dispatch({ type: 'setRepeat', value: 'one' })
+    })
+    expect(both.count).toBe(2)
+    expect(both.status()).toBe('pending')
+    await settle()
+    expect(both.status()).toBe('acked')
+    both.dispose()
+
+    // First command succeeds, second command times out while online.
+    const timedOut = client.trackCommands()
+    timedOut.capture(() => {
+      client.dispatch({ type: 'playTracks', tracks: seeds(2), seed: 2, playHere: true })
+    })
+    await settle()
+    expect(timedOut.status()).toBe('acked')
+    timedOut.capture(() => {
+      client.dispatch({ type: 'setRepeat', value: 'all' })
+    })
+    expect(timedOut.status()).toBe('pending')
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(timedOut.status()).toBe('failed')
+    timedOut.dispose()
+
+    // Rejection of first command keeps tracker failed even if second command succeeds.
+    const partialReject = client.trackCommands()
+    server.rejecting = true
+    partialReject.capture(() => {
+      client.dispatch({ type: 'enqueue', tracks: seeds(3), placement: 'next' })
+    })
+    await settle()
+    expect(partialReject.status()).toBe('failed')
+    server.rejecting = false
+    partialReject.capture(() => {
+      client.dispatch({ type: 'setRepeat', value: 'off' })
+    })
+    await settle()
+    expect(partialReject.status()).toBe('failed')
+    partialReject.dispose()
+  })
+
+  it('isolates unrelated concurrent commands, re-entrant dispatches, and survives reconnect resends', async () => {
+    const { client, server, transport, settle } = setup()
+    await settle()
+
+    // An unrelated command rejected after our tracked command succeeds does not poison it,
+    // and a synchronous re-entrant dispatch from a subscriber is not captured by the outer tracker.
+    const isolated = client.trackCommands()
+    let triggeredReentrant = false
+    const stopSub = client.subscribe(() => {
+      if (triggeredReentrant) return
+      triggeredReentrant = true
+      client.dispatch({ type: 'enqueue', tracks: seeds(9), placement: 'next' })
+    })
+    isolated.capture(() => {
+      client.dispatch({ type: 'setRepeat', value: 'one' })
+    })
+    stopSub()
+    expect(isolated.count).toBe(1)
+    await settle()
+    expect(isolated.status()).toBe('acked')
+    server.rejecting = true
+    client.dispatch({ type: 'enqueue', tracks: seeds(8), placement: 'next' })
+    await settle()
+    expect(isolated.status()).toBe('acked')
+    isolated.dispose()
+
+    // Reconnect resend: disconnect before ack, reconnect, resend succeeds.
+    server.rejecting = false
+    transport.disconnect()
+    const resent = client.trackCommands()
+    resent.capture(() => {
+      client.dispatch({ type: 'enqueue', tracks: seeds(4), placement: 'next' })
+    })
+    expect(resent.status()).toBe('pending')
+    transport.connect()
+    await settle()
+    expect(resent.status()).toBe('acked')
+    resent.dispose()
+
+    // Reconnect resend where server rejects the resent command -> failed.
+    transport.disconnect()
+    const resentRejected = client.trackCommands()
+    resentRejected.capture(() => {
+      client.dispatch({ type: 'enqueue', tracks: seeds(7), placement: 'next' })
+    })
+    expect(resentRejected.status()).toBe('pending')
+    server.rejecting = true
+    transport.connect()
+    await settle()
+    expect(resentRejected.status()).toBe('failed')
+    resentRejected.dispose()
+
+    // Reconnect where another device took over later discards pending playback commands.
+    server.rejecting = false
+    transport.disconnect()
+    const takeover = client.trackCommands()
+    takeover.capture(() => {
+      client.dispatch({ type: 'playTracks', tracks: seeds(5), seed: 5, playHere: true })
+    })
+    expect(takeover.status()).toBe('pending')
+    vi.advanceTimersByTime(1000)
+    server.apply({ type: 'playTracks', tracks: seeds(6), seed: 6, playHere: true }, WEB)
+    transport.connect()
+    await settle()
+    expect(takeover.status()).toBe('failed')
+    takeover.dispose()
+  })
+
+  it('fails pending tracked commands on dispose and ignores dispatches after dispose', async () => {
+    const { client, transport, settle } = setup()
+    await settle()
+    transport.disconnect()
+
+    const tracker = client.trackCommands()
+    const notified = vi.fn()
+    tracker.subscribe(notified)
+    tracker.capture(() => {
+      client.dispatch({ type: 'enqueue', tracks: seeds(1), placement: 'next' })
+    })
+    expect(tracker.status()).toBe('pending')
+    expect(client.isDisposed()).toBe(false)
+
+    client.dispose()
+    expect(client.isDisposed()).toBe(true)
+    expect(tracker.status()).toBe('failed')
+    expect(notified).toHaveBeenCalledOnce()
+    expect(client.dispatch({ type: 'pause' })).toBeNull()
+    tracker.dispose()
   })
 })

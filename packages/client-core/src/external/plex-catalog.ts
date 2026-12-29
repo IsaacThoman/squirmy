@@ -241,7 +241,7 @@ export function createPlexCatalog(options: ExternalOptions, api: PlexApi): Pick<
     libraryAlbums, removePlaylistItems,
     catalog: {
       home, albums, artists, tracks, artist: artistDetails, album: albumDetails, trackSummaries,
-      track: async trackId => track(await pages.item(path(trackId), 'track')),
+      track: async (trackId, _query, opts) => track(await pages.item(path(trackId), 'track', opts)),
       artistReleases: (artistId, query) => pages.page(all, artistAlbums(artistId), album, query),
       genres: query => pages.page(section + '/genre', { type: kinds.album }, row => ({ name: row.title || '', albumCount: row.leafCount ?? 0 }), query),
       genreRecommendations: async ({ genre }) => ({ albums: (await pages.page(all, {

@@ -434,18 +434,18 @@ export function metadata({ id, remote }: ExternalOptions, { call, folder, suppor
       ...(credits.length ? { credits } : {}), ...(works.length ? { works } : {}),
     }
   }
-  function song(trackId: string, refresh = false): Promise<Song> {
+  function song(trackId: string, refresh = false, opts?: CallOptions): Promise<Song> {
     const cached = songs.get(trackId)
     if (cached && !refresh) return Promise.resolve(cached)
-    const pending = fetching.get(trackId)
+    const pending = !opts?.signal && fetching.get(trackId)
     if (pending) return pending
-    const request = call('getSong', { id: remote(trackId) }).then(result => {
+    const request = call('getSong', { id: remote(trackId) }, opts).then(result => {
       if (!result.song) throw new ApiError(404, 'not_found', 'This song is no longer on the server.')
       const value = read(songSchema, result.song)
       track(value)
       return value
-    }).finally(() => fetching.delete(trackId))
-    fetching.set(trackId, request)
+    }).finally(() => { if (!opts?.signal) fetching.delete(trackId) })
+    if (!opts?.signal) fetching.set(trackId, request)
     return request
   }
   async function artistSongs(artist: Artist & { album: Album[] }, count: number, options?: CallOptions): Promise<Song[]> {
