@@ -456,6 +456,110 @@ class MediaServiceHandoffTest {
     drain(player)
   }
 
+  @Test fun preservesPendingColdRequestWhenHoldFollowsPausedInitialRestore() {
+    val wav = writeQuietWav("handoff-restore-hold.wav", 3_000)
+
+    // 1. beginHeadlessResumption -> load(autoplay=false) -> hold(true) keeps current != null
+    // with playWhenReady == false until autoplay/play runs; handoff must preserve the request.
+    beginHeadlessResumption("entry-restore-hold")
+    engine.load(audioItem("entry-restore-hold", Uri.fromFile(wav).toString(), autoplay = false))
+    val player = requireNotNull(engine.existingPlayer)
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && !player.playWhenReady }
+    engine.hold(true)
+    drain(player)
+    assertFalse(player.playWhenReady)
+
+    service.handOffToActivity()
+    assertEquals(mapOf("account" to "acct-1", "entryId" to "entry-restore-hold"), engine.activityResume)
+    engine.activityResume = null
+    engine.hold(false)
+    engine.stop()
+    drain(player)
+
+    // 2. Cancelling hold(false) or explicit pause() after load(autoplay=false) -> hold(true) still vetoes.
+    beginHeadlessResumption("entry-restore-hold-cancel")
+    engine.load(audioItem("entry-restore-hold-cancel", Uri.fromFile(wav).toString(), autoplay = false))
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && !player.playWhenReady }
+    engine.hold(true)
+    engine.hold(false)
+    drain(player)
+    service.handOffToActivity()
+    assertNull(engine.activityResume)
+    engine.stop()
+    drain(player)
+
+    beginHeadlessResumption("entry-restore-hold-pause")
+    engine.load(audioItem("entry-restore-hold-pause", Uri.fromFile(wav).toString(), autoplay = false))
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && !player.playWhenReady }
+    engine.hold(true)
+    engine.pause()
+    drain(player)
+    service.handOffToActivity()
+    assertNull(engine.activityResume)
+    engine.hold(false)
+    engine.stop()
+    drain(player)
+
+    // 3. Declining by requestId after load(autoplay=false) -> hold(true) still vetoes.
+    val declinedProps = beginHeadlessResumption("entry-restore-hold-decline")
+    val declinedId = requireNotNull(declinedProps.getString("requestId"))
+    engine.load(audioItem("entry-restore-hold-decline", Uri.fromFile(wav).toString(), autoplay = false))
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && !player.playWhenReady }
+    engine.hold(true)
+    assertTrue(engine.clearPendingResume(declinedId))
+    drain(player)
+    service.handOffToActivity()
+    assertNull(engine.activityResume)
+    engine.hold(false)
+    engine.stop()
+    drain(player)
+
+    // 4. Transitioning to actual held silence via stop() still lets focus loss veto handoff,
+    // and a paused load(autoplay=false) arriving after active silence hold(true) also vetoes.
+    beginHeadlessResumption("entry-restore-hold-stop-int")
+    engine.load(audioItem("entry-restore-hold-stop-int", Uri.fromFile(wav).toString(), autoplay = false))
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && !player.playWhenReady }
+    engine.hold(true)
+    engine.stop()
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && player.isPlaying }
+    focusListener().onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+    pumpUntil(player) {
+      player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+    }
+    service.handOffToActivity()
+    assertNull(engine.activityResume)
+    engine.hold(false)
+    drain(player)
+
+    beginHeadlessResumption("entry-hold-then-paused-load")
+    engine.hold(true)
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && player.isPlaying }
+    engine.load(audioItem("entry-hold-then-paused-load", Uri.fromFile(wav).toString(), autoplay = false))
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && !player.playWhenReady }
+    service.handOffToActivity()
+    assertNull(engine.activityResume)
+    engine.hold(false)
+    engine.stop()
+    drain(player)
+  }
+
+  @Test fun preservesHeldEntryIdentityWhenSkippedDuringActiveColdHoldBeforeFirstTrackLoads() {
+    beginHeadlessResumption("entry-1", account = "acct-1")
+    engine.hold(true)
+    val player = requireNotNull(engine.existingPlayer)
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && player.isPlaying }
+    engine.setMetadata("entry-1", NowPlayingItem(title = "Song 1", durationMs = 4_000.0))
+
+    // User skips to entry-2 while still holding silence before entry-1 ever loads.
+    engine.setMetadata("entry-2", NowPlayingItem(title = "Song 2", durationMs = 4_000.0))
+    engine.recent.update("entry-2", NowPlayingItem(title = "Song 2", durationMs = 4_000.0), 0L)
+
+    service.handOffToActivity()
+    assertEquals(mapOf("account" to "acct-1", "entryId" to "entry-2"), engine.activityResume)
+    engine.hold(false)
+    drain(player)
+  }
+
   @Test fun doesNotResumeAfterUnrecoverableError() {
     beginHeadlessResumption("entry-err")
     val errors = mutableListOf<String>()

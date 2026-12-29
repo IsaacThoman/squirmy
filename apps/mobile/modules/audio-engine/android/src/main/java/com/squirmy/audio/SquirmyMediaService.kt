@@ -58,7 +58,7 @@ class SquirmyMediaService : MediaLibraryService() {
     if (engine.hasActivePlayRequest()) {
       val pending = engine.pendingResume
       val account = if (pending != null) pending.account else engine.recent.account
-      val id = pending?.entryId ?: engine.shownEntryId()
+      val id = engine.activeHeldEntryId() ?: pending?.entryId ?: engine.shownEntryId()
       if (account != null && id != null) {
         engine.activityResume = mapOf("account" to account, "entryId" to id)
       }

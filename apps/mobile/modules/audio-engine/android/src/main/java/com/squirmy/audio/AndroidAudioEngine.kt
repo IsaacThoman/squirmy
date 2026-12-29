@@ -140,8 +140,11 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   fun hasPendingActivityResume(): Boolean =
     activityResume != null || service?.hasResumeRoot == true
 
+  internal fun activeHeldEntryId(): String? = if (held && current == null) heldEntryId else null
+
   internal fun hasActivePlayRequest(): Boolean {
-    if (resuming && !held) return true
+    val holdingSilence = held && current == null
+    if (resuming && !holdingSilence) return true
     val player = existingPlayer ?: return false
     if (!player.playWhenReady || focusInterrupted ||
       player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
@@ -425,7 +428,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   }
 
   fun load(item: AudioItem) {
-    if (item.autoplay) pendingResume = null
+    if (item.autoplay || held) pendingResume = null
     cancelOverlap()
     val player = ensureDeck().player
     player.stop()
