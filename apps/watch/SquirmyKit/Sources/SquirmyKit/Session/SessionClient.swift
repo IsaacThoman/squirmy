@@ -114,6 +114,7 @@ public struct SavedSession: Codable, Sendable, Equatable {
     public var command: SessionCommand
     public var at: Double
     public var ackVersion: Int?
+    public var ifActiveEntryId: String? = nil
   }
 
   public var version: Int
@@ -156,12 +157,14 @@ private final class Pending {
   var ackVersion: Int?
   /// Connection epoch it was last sent on.
   var sentEpoch: Int?
+  let ifActiveEntryId: String?
 
-  init(commandId: String, command: SessionCommand, at: Double, ackVersion: Int? = nil) {
+  init(commandId: String, command: SessionCommand, at: Double, ackVersion: Int? = nil, ifActiveEntryId: String? = nil) {
     self.commandId = commandId
     self.command = command
     self.at = at
     self.ackVersion = ackVersion
+    self.ifActiveEntryId = ifActiveEntryId
   }
 }
 
@@ -465,7 +468,9 @@ public final class SessionClient {
     let session = server?.session ?? .initial
     return SavedSession(
       version: server?.version ?? 0, state: session.state, queue: session.queue,
-      pending: pending.map { .init(commandId: $0.commandId, command: $0.command, at: $0.at, ackVersion: $0.ackVersion) },
+      pending: pending.map {
+        .init(commandId: $0.commandId, command: $0.command, at: $0.at, ackVersion: $0.ackVersion, ifActiveEntryId: $0.ifActiveEntryId)
+      },
       savedAt: serverNow(), detached: detached
     )
   }
@@ -558,7 +563,9 @@ public final class SessionClient {
   private func restore(_ saved: SavedSession) {
     server = (saved.version, Session(state: saved.state, queue: saved.queue))
     detached = saved.detached
-    pending = saved.pending.filter { $0.command.isValid }.map { Pending(commandId: $0.commandId, command: $0.command, at: $0.at, ackVersion: $0.ackVersion) }
+    pending = saved.pending.filter { $0.command.isValid }.map {
+      Pending(commandId: $0.commandId, command: $0.command, at: $0.at, ackVersion: $0.ackVersion, ifActiveEntryId: $0.ifActiveEntryId)
+    }
     let session = rebase()
     if session.playing && session.activeDeviceId == device.id {
       let commands = [
@@ -597,7 +604,7 @@ public final class SessionClient {
     epoch += 1
     let wasPlayingHere = isActive() && engineIsPlaying()
     let wasDetached = detached
-    consumeExpiredOfflineTimer()
+    let expiredHere = consumeExpiredOfflineTimer() && isActive() && local.playing
     adopt(reply)
     connection = .online
 
@@ -626,8 +633,14 @@ public final class SessionClient {
       pending.removeAll { playbackCommands.contains($0.command.type) }
     }
     prune()
-    // After a change of session there is nothing to take back.
-    if !moved && active == nil {
+    // During the offline grace period the engine is still running at zero gain. A hello
+    // must finish the pause without reclaiming a lost output or stopping a different one.
+    if !moved && expiredHere {
+      let next = rebase()
+      if next.activeDeviceId == device.id, next.playing, let current = next.current {
+        enqueueSleepPause(current.id)
+      }
+    } else if !moved && active == nil {
       reclaim(wasPlaying: wasPlayingHere)
     } else if !moved, active == device.id, wasPlayingHere, pending.contains(where: { playbackCommands.contains($0.command.type) }) {
       sendEnginePosition()
@@ -874,7 +887,8 @@ public final class SessionClient {
   private func send(_ item: Pending) {
     let epoch = self.epoch
     item.sentEpoch = epoch
-    transport.request("session:command", CommandEnvelope(commandId: item.commandId, command: item.command), timeoutMs: options.requestTimeoutMs) { [weak self] result in
+    let envelope = CommandEnvelope(commandId: item.commandId, command: item.command, ifActiveEntryId: item.ifActiveEntryId)
+    transport.request("session:command", envelope, timeoutMs: options.requestTimeoutMs) { [weak self] result in
       guard let self, epoch == self.epoch else { return }
       if case .failure(.disconnected) = result { return }
       if case .success(let args) = result, let ack = try? args.decode(CommandAck.self) { return self.onAck(item, ack) }
@@ -1346,14 +1360,26 @@ public final class SessionClient {
 
   /// Retire the elapsed timer in both the saved base and the optimistic state. Replaying
   /// its duration would set it again, and sending a clear could cancel a newer remote timer.
-  private func consumeExpiredOfflineTimer() {
-    guard connection != .online, case .time(let endsAt, _) = local.sleepTimer, serverNow() >= endsAt else { return }
+  @discardableResult
+  private func consumeExpiredOfflineTimer() -> Bool {
+    guard connection != .online, case .time(let endsAt, _) = local.sleepTimer, serverNow() >= endsAt else { return false }
     pending.removeAll {
       if case .setSleepTimer = $0.command { return true }
       return false
     }
     server?.session.sleepTimer = nil
     local.sleepTimer = nil
+    // An earlier trackEnded may have paused only because a song or queue timer was set.
+    // Keep that stop when replaying the offline commands without their timer requests.
+    if !local.playing, isActive(), let current = local.current, rebase().playing {
+      enqueueSleepPause(current.id)
+    }
+    return true
+  }
+
+  private func enqueueSleepPause(_ entryId: String) {
+    // A different output may take over between hello and command delivery.
+    pending.append(Pending(commandId: newCommandId(), command: .pause, at: serverNow(), ifActiveEntryId: entryId))
   }
 
   private func followFade(_ on: Bool) {
@@ -1385,7 +1411,8 @@ public final class SessionClient {
       self.applyGain(current)
       if self.connection != .online, self.local.playing, case .time(let endsAt, _) = self.local.sleepTimer, self.serverNow() >= endsAt + sleepOfflineGraceMs {
         self.consumeExpiredOfflineTimer()
-        self.dispatch(.pause)
+        self.enqueueSleepPause(current.id)
+        self.recompute()
       }
     }
   }

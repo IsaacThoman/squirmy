@@ -804,6 +804,70 @@ struct SessionClientSleepTimerTests {
     #expect(c.snapshot.session.playing == playFirst)
   }
 
+  @Test("expiring a later timer preserves a previous offline song or queue stop", arguments: [true, false])
+  func preservesEarlierSleepStop(queue: Bool) async {
+    let c = await playingHere(queue ? 1 : 2)
+    if queue { c.client.dispatch(.setRepeat(.one)) }
+    await c.settle()
+    c.transport.disconnect()
+    c.client.dispatch(.setSleepTimer(queue ? .queue : .track))
+    await c.settle()
+    c.engine.finish()
+    await c.settle()
+    let stopped = c.snapshot.session.current?.id
+    #expect(!c.snapshot.session.playing)
+    #expect(trackOf(c.snapshot.session.current) == (queue ? 1 : 2))
+    c.client.dispatch(.setSleepTimer(.time(durationMs: 60_000)))
+    await c.advance(65_000)
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.current?.id == stopped)
+    #expect(!c.server.session.playing)
+    #expect(!c.snapshot.session.playing)
+    #expect(c.engine.status.state != .playing)
+    #expect(c.server.session.sleepTimer == nil)
+  }
+
+  @Test("reconnecting during the offline grace period cannot resume a faded-out song", arguments: [true, false])
+  func reconnectsDuringSleepGrace(lost: Bool) async {
+    let c = await playingHere()
+    c.transport.disconnect()
+    c.client.dispatch(.setSleepTimer(.time(durationMs: 60_000)))
+    await c.advance(61_000)
+    #expect(c.engine.loaded?.gain == 0)
+    if lost { c.server.apply(.deviceLost(deviceId: phoneId)) }
+    c.transport.connect()
+    await c.settle()
+    await c.advance(2500)
+    #expect(!c.snapshot.session.playing)
+    #expect(!c.server.session.playing)
+    #expect(c.server.session.activeDeviceId == (lost ? nil : phoneId))
+    #expect(c.engine.status.state != .playing)
+    #expect(c.snapshot.session.sleepTimer == nil)
+  }
+
+  @Test("an elapsed Watch timer cannot interrupt a different output or clear its replacement", arguments: [true, false])
+  func reconnectsToAnotherOutputDuringSleepGrace(takeoverAfterHello: Bool) async {
+    let c = await playingHere()
+    c.transport.disconnect()
+    c.client.dispatch(.setSleepTimer(.time(durationMs: 60_000)))
+    await c.advance(61_000)
+    if takeoverAfterHello {
+      c.transport.connect()
+      c.transport.flushToServer()
+    }
+    c.server.apply(.transfer(deviceId: webId), webId)
+    c.server.apply(.setSleepTimer(.track), webId)
+    if !takeoverAfterHello { c.transport.connect() }
+    await c.settle()
+    await c.advance(2500)
+    #expect(c.server.session.activeDeviceId == webId)
+    #expect(c.server.session.playing)
+    #expect(c.engine.status.state != .playing)
+    #expect(c.server.session.sleepTimer == .track)
+    #expect(c.snapshot.session.sleepTimer == .track)
+  }
+
   @Test("pauses itself past the end while offline, where the server’s pause cannot reach it")
   func pausesOffline() async {
     let c = await playingHere()
