@@ -1370,3 +1370,69 @@ it('cancels in-flight requests on account change with no stale response when a n
     expect(disposeSpy).toHaveBeenCalledTimes(6);
   });
 });
+
+it.each(['startup', 'reconnect'])('clears the %s wait when iOS cancels a shortcut', async phase => {
+  await withRealSession(async ({ send, rerender }) => {
+    if (phase === 'startup') {
+      fake.runtime = null;
+      await rerender();
+    }
+    const before = vi.getTimerCount();
+    await send('shuffleLibrary');
+    expect(fake.release).not.toHaveBeenCalled();
+    await act(async () => { fake.cancelListener?.({ id: 'req' }); });
+    expect(fake.release).toHaveBeenCalledOnce();
+    expect(fake.native.respond).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(before);
+  }, { connect: false, carPlay: true });
+});
+
+it.each(['startup', 'reconnect'])('does not open the next account’s offline files after a %s wait', async phase => {
+  await withRealSession(async ({ send, rerender }) => {
+    const runtime = fake.runtime;
+    if (phase === 'startup') {
+      fake.runtime = null;
+      await rerender();
+    }
+    await send('shuffleLibrary');
+    expect(fake.release).not.toHaveBeenCalled();
+
+    const ready = vi.fn(async () => undefined);
+    fake.accountKey = 'account-2';
+    fake.offline = true;
+    fake.runtime = runtime;
+    fake.downloads = {
+      get ready() { return ready(); },
+      collection: () => undefined,
+      summary: () => ({ collections: [] }),
+      subscribe: () => () => undefined,
+    };
+    await rerender();
+    expect(ready).not.toHaveBeenCalled();
+    expect(fake.actions.playHere).not.toHaveBeenCalled();
+    expect(fake.native.respond).toHaveBeenCalledExactlyOnceWith('req', null, expect.any(String));
+    expect(fake.release).toHaveBeenCalledOnce();
+  }, { connect: false, carPlay: true });
+});
+
+it('dispatches once on reconnect and releases the wait before its deadline', async () => {
+  fakePlayback.snapshot.connection = 'connecting';
+  fakePlayback.snapshot.session.current = { id: 'e1', trackId: 't1', albumId: null };
+  fakePlayback.snapshot.session.playing = true;
+  await withCarRequests(async send => {
+    const before = vi.getTimerCount();
+    let notify!: () => void;
+    const stop = vi.fn();
+    fake.runtime!.subscribe = listener => { notify = listener; return stop; };
+    await send('pause');
+    expect(fake.actions.pause).not.toHaveBeenCalled();
+    await act(async () => {
+      fakePlayback.snapshot.connection = 'online';
+      notify();
+    });
+    expect(fake.actions.pause).toHaveBeenCalledOnce();
+    expect(fake.native.respond).toHaveBeenCalledExactlyOnceWith('req', {}, null);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(before);
+  });
+});

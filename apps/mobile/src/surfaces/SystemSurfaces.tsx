@@ -262,6 +262,7 @@ function Surfaces({
         if (!pending.delete(id)) return;
         clearTimeout(timer);
         controller.abort();
+        waiters.notify();
         commands?.dispose();
         release();
       };
@@ -275,28 +276,38 @@ function Surfaces({
       try {
         if (live.current.state.status !== 'signedIn') throw new IntentRefusal(intentText.signedOut);
         if (!lookup || inCar) {
-          await waiters.until(() => live.current.runtime !== null || (lookup && live.current.offline), remaining(startWaitMs));
+          await waiters.until(() => !isCurrent() || live.current.runtime !== null || (lookup && live.current.offline), remaining(startWaitMs));
+          if (!isCurrent()) throw new IntentRefusal(intentText.failed);
         }
         const session = live.current.runtime;
+        const stillCurrent = () => isCurrent() && (lookup || live.current.runtime === session);
         if (!lookup && !session) throw new IntentRefusal(intentText.offline);
 
         // Wait for session:hello before dispatching on a reconnecting socket. Offline CarPlay
         // requests still run against this account's files once the local indexes are ready.
         if ((!lookup || inCar) && session && !live.current.offline && session.snapshot().connection !== 'online') {
-          await waitForSessionOnline(session, () => live.current.offline, waiters, remaining(inCar ? PLAYBACK_READY_WAIT_MS : connectWaitMs), controller.signal);
+          const stop = session.subscribe(() => waiters.notify());
+          try {
+            await waiters.until(
+              () => !stillCurrent() || live.current.offline || session.snapshot().connection === 'online',
+              remaining(inCar ? PLAYBACK_READY_WAIT_MS : connectWaitMs),
+            );
+          } finally {
+            stop();
+          }
+          if (!stillCurrent()) throw new IntentRefusal(intentText.failed);
         }
         if (inCar && live.current.offline) {
           const { downloads, cache, library } = live.current;
           await Promise.all([downloads?.ready, cache?.ready, library?.start()]);
         }
         const cur = live.current;
-        const stillCurrent = () => isCurrent() && (lookup || live.current.runtime === session);
         if (!stillCurrent()) throw new IntentRefusal(intentText.failed);
-        const track = typeof session?.trackCommands === 'function' ? session.trackCommands : null;
+        const canTrack = typeof session?.trackCommands === 'function';
         const runAction = <T,>(fn: () => T): T => {
           if (!stillCurrent()) throw new IntentRefusal(intentText.failed);
-          if (!track) return fn();
-          commands ??= track();
+          if (!canTrack || !session) return fn();
+          commands ??= session.trackCommands();
           return commands.capture(fn);
         };
         const trackedActions: IntentDeps['actions'] = {
@@ -319,7 +330,7 @@ function Surfaces({
         };
         const outcome = await runIntent(action, payload, deps);
         if (outcome.wait !== 'none' && session) {
-          if (track && (!commands || commands.count === 0)) {
+          if (canTrack && (!commands || commands.count === 0)) {
             throw new IntentRefusal(intentText.failed);
           }
           const wait = remaining(outcome.wait === 'playback' ? playbackWaitMs : commandWaitMs);
@@ -633,39 +644,6 @@ export function inspectRootNav(state: NavState | null | undefined): RootNavInspe
     activeTab,
     homeTop,
   };
-}
-
-function waitForSessionOnline(
-  session: NonNullable<ReturnType<typeof useSessionRuntime>>,
-  isOffline: () => boolean,
-  waiters: Waiters,
-  timeoutMs: number,
-  signal?: AbortSignal,
-): Promise<void> {
-  const ready = () => Boolean(signal?.aborted) || isOffline() || session.snapshot().connection === 'online';
-  if (ready()) return Promise.resolve();
-  return new Promise(resolve => {
-    let finished = false;
-    let stopSession: (() => void) | undefined;
-    const finish = () => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', finish);
-      stopSession?.();
-      resolve();
-    };
-    const timer = setTimeout(finish, timeoutMs);
-    signal?.addEventListener('abort', finish);
-    stopSession = session.subscribe?.(() => {
-      if (ready()) finish();
-    });
-    if (!stopSession) {
-      finish();
-      return;
-    }
-    void waiters.until(() => finished || ready(), timeoutMs).then(() => finish());
-  });
 }
 
 function waitForTrackSummary(
