@@ -1,4 +1,4 @@
-import type { ConnectionStatus, SessionClientSnapshot } from '@squirmy/client-core';
+import type { CommandTracker, ConnectionStatus, SessionClientSnapshot } from '@squirmy/client-core';
 import type { QueueEntry, RepeatMode, TrackSummary } from '@squirmy/contracts';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -507,12 +507,15 @@ function MediaIntentRunner({ native, intent, owners, onOwn, onRemove }: {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    let trackedSession: typeof live.current.runtime = null;
+    let commands: CommandTracker | undefined;
     const deadline = Math.min(intent.expiresAt - 250, Date.now() + 10_000);
     const remaining = () => deadline - Date.now();
     const isCurrent = () => !signal.aborted && remaining() > 0 && live.current.account === account;
     const finish = (success: boolean, match?: MediaMatch) => {
       if (signal.aborted) return;
       clearTimeout(timer);
+      commands?.dispose();
       controller.abort();
       gate.notify();
       void native.completeMediaIntent(intent.id, success, match).catch(() => undefined);
@@ -520,6 +523,16 @@ function MediaIntentRunner({ native, intent, owners, onOwn, onRemove }: {
     };
     const timer = setTimeout(() => finish(false), Math.max(0, remaining()));
     const wait = (ready: () => boolean) => gate.wait(ready, isCurrent, remaining());
+    const runAction = <T,>(fn: () => T): T => {
+      const currentRuntime = live.current.runtime;
+      if (!currentRuntime?.trackCommands) return fn();
+      if (trackedSession !== currentRuntime) {
+        commands?.dispose();
+        trackedSession = currentRuntime;
+        commands = currentRuntime.trackCommands();
+      }
+      return commands ? commands.capture(fn) : fn();
+    };
     const answer = async () => {
       const owner = owners.current.get(intent.id);
       if (owner && owner !== account) return finish(false);
@@ -545,10 +558,10 @@ function MediaIntentRunner({ native, intent, owners, onOwn, onRemove }: {
         preferLocal: !offline && connection !== 'online',
         canPlay: track => live.current.canPlay(track), isCurrent, signal,
         actions: {
-          playHere: (...args) => live.current.actions.playHere(...args),
-          resumeHere: () => live.current.actions.resumeHere(),
-          enqueue: (...args) => live.current.actions.enqueue(...args),
-          setRepeat: mode => live.current.actions.setRepeat(mode),
+          playHere: (...args) => runAction(() => live.current.actions.playHere(...args)),
+          resumeHere: () => runAction(() => live.current.actions.resumeHere()),
+          enqueue: (...args) => runAction(() => live.current.actions.enqueue(...args)),
+          setRepeat: mode => runAction(() => live.current.actions.setRepeat(mode)),
         },
         waitForConnection: () => wait(ready),
         prime: tracks => live.current.trackStore.prime(tracks),
@@ -565,15 +578,20 @@ function MediaIntentRunner({ native, intent, owners, onOwn, onRemove }: {
       }
       const started = await playMedia(intent, context);
       const session = live.current.runtime;
-      if (!started || !session || !isCurrent()) return finish(false);
+      if (!started || !session || !isCurrent() || (trackedSession && trackedSession !== session)) return finish(false);
       const queued = Boolean(intent.placement);
-      const done = await session.settled(queued ? 'command' : 'playback', remaining(), { requireLocal: !queued, signal });
+      const done = await session.settled(queued ? 'command' : 'playback', remaining(), {
+        requireLocal: !queued,
+        signal,
+        ...(commands ? { commands } : {}),
+      });
       const snapshot = session.snapshot();
       finish(done && isCurrent() && (queued || (snapshot.session.playing && snapshot.isActiveDevice)));
     };
     void answer().catch(() => finish(false));
     return () => {
       clearTimeout(timer);
+      commands?.dispose();
       controller.abort();
       gate.notify();
     };

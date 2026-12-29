@@ -1,7 +1,7 @@
 import {
   AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artworkUrl, createInitialSession, isOtherContext, isTrackBlocked, playableIfUnblocked, queuedCount, randomSeed, refreshFetchedTracks, SessionClient, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
   LocalSessionTransport, sleepTimerChoices, sleepTimerLabel, splitSession,
-  type JamResult, type PlaybackNotice, type PlayerEngine, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice,
+  type CommandTracker, type JamResult, type PlaybackNotice, type PlayerEngine, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice,
 } from '@squirmy/client-core';
 import { createSocketTransport } from '@squirmy/client-core/socket';
 import { COMMAND_TRACK_LIMIT, queryKeys, QUEUE_LIMIT } from '@squirmy/contracts/runtime';
@@ -1113,32 +1113,45 @@ export function useSessionRuntime() {
     subscribe: (listener: () => void) => runtime.client.subscribe(listener),
     positionMs: () => runtime.seeks.position(),
     serverNow: () => runtime.client.serverNow(),
+    trackCommands: () => runtime.client.trackCommands(),
     settled: (wait: 'command' | 'playback', timeoutMs: number, options?: SettleOptions) => settled(runtime, wait, timeoutMs, options),
   }, [runtime]);
 }
 
 export type SettleRuntime = {
-  client: Pick<SessionClient, 'getSnapshot' | 'subscribe' | 'save'> & Partial<Pick<SessionClient, 'hasUnackedCommands' | 'onCommandSettled'>>;
+  client: Pick<SessionClient, 'getSnapshot' | 'subscribe' | 'save'>
+    & Partial<Pick<SessionClient, 'hasUnackedCommands' | 'onCommandSettled' | 'isDisposed'>>;
   engine: Pick<PlayerEngine, 'getStatus' | 'subscribe'>;
   loading: { subscribe: (listener: () => void) => () => void };
   isOffline: () => boolean;
 };
 
-type SettleOptions = { requireLocal?: boolean; signal?: AbortSignal };
+export type SettleOptions = { requireLocal?: boolean; signal?: AbortSignal; commands?: CommandTracker };
 
-export function settled(runtime: SettleRuntime, wait: 'command' | 'playback', timeoutMs: number, { requireLocal, signal }: SettleOptions = {}): Promise<boolean> {
+export function settled(
+  runtime: SettleRuntime,
+  wait: 'command' | 'playback',
+  timeoutMs: number,
+  { requireLocal, signal, commands }: SettleOptions = {},
+): Promise<boolean> {
   let sawErrorEntryId: string | null = null;
   const evaluate = (): 'wait' | 'done' | 'abort' => {
+    const commandStatus = commands?.status();
+    if (signal?.aborted || runtime.client.isDisposed?.() || commandStatus === 'failed') return 'abort';
     const { connection, session, isActiveDevice } = runtime.client.getSnapshot();
     const offline = runtime.isOffline();
-    if (signal?.aborted || ((offline || requireLocal) && !isActiveDevice)) return 'abort';
+    if ((offline || requireLocal) && !isActiveDevice) return 'abort';
     // An explicit local play can start from a file before the first socket hello.
     const offlineLocal = isActiveDevice && (offline || (requireLocal && connection !== 'online'));
-    const hasUnacked = runtime.client.hasUnackedCommands
-      ? runtime.client.hasUnackedCommands()
-      : runtime.client.save().pending.some(pending => pending.ackVersion === null);
-    if (!offlineLocal && (connection !== 'online' || hasUnacked)) {
-      return 'wait';
+    if (commandStatus === 'pending') {
+      if (!offlineLocal) return 'wait';
+    } else if (commandStatus !== 'acked') {
+      const hasUnacked = runtime.client.hasUnackedCommands
+        ? runtime.client.hasUnackedCommands()
+        : runtime.client.save().pending.some(pending => pending.ackVersion === null);
+      if (!offlineLocal && (connection !== 'online' || hasUnacked)) {
+        return 'wait';
+      }
     }
     if (wait === 'command') return 'done';
     if (!session.playing || !session.current || session.current.state === 'failed' || session.current.blocked) return 'abort';
@@ -1169,6 +1182,7 @@ export function settled(runtime: SettleRuntime, wait: 'command' | 'playback', ti
       () => clearTimeout(timer),
       runtime.client.subscribe(check),
       ...(runtime.client.onCommandSettled ? [runtime.client.onCommandSettled(check)] : []),
+      ...(commands ? [commands.subscribe(check)] : []),
       runtime.loading.subscribe(check),
       runtime.engine.subscribe(event => {
         if (event.type === 'error') {
