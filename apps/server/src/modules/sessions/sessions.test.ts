@@ -6,12 +6,11 @@ import {
   type ServerEvent, type SessionHandoffPrepare, type SessionQueue, type SessionState, type SignalReport,
 } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
-import { PgDialect } from 'drizzle-orm/pg-core'
 import type { FastifyInstance } from 'fastify'
 import { io as connect, type Socket } from 'socket.io-client'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
-import { db, getDb } from '../../database/client.js'
+import { db } from '../../database/client.js'
 import { albums, collectionPlays, detachedSessions, devices, mediaFiles, playbackSessions, plays, recordings, users } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { matchKey } from '../../lib/text.js'
@@ -25,6 +24,7 @@ import { suggestAutoplay } from '../radio/suggest.js'
 import { changes as syncChanges } from '../sync/changes.js'
 import { currentSeq } from '../sync/log.js'
 import { syncLibrary } from '../sync/rows.js'
+import * as queueEntries from './entries.js'
 import { onPlayStart, sessionsModule } from './index.js'
 import { configureSessions, getSnapshot, guestCommand, remotes, markRecordingFailed, markRecordingReady, markRecordingRestored, markRecordingTierFailed, recordExternalPlay, replaceQueue } from './service.js'
 
@@ -2331,17 +2331,10 @@ describe('sessions', () => {
   })
 
   describe('undo block state refresh', () => {
-    const dialect = new PgDialect()
     const put = (path: string, token = user.token) =>
       app.inject({ method: 'PUT', url: `/api/v1${path}`, headers: { authorization: `Bearer ${token}` } })
     const del = (path: string, token = user.token) =>
       app.inject({ method: 'DELETE', url: `/api/v1${path}`, headers: { authorization: `Bearer ${token}` } })
-    const queryOf = (call: readonly unknown[]) => {
-      const [query] = call
-      return query && typeof query === 'object' && 'getSQL' in query
-        ? dialect.sqlToQuery((query as { getSQL: () => Parameters<PgDialect['sqlToQuery']>[0] }).getSQL())
-        : null
-    }
 
     it.each([
       { kind: 'song' as const, block: true },
@@ -2382,14 +2375,13 @@ describe('sessions', () => {
       const toggle = block ? await put(blockPath) : await del(blockPath)
       expect(toggle.statusCode).toBe(200)
 
-      // Undo refreshes only the restored entry against blockedRecordingsFor before committing.
-      const executeSpy = vi.spyOn(getDb(), 'execute')
-      let executeCalls: unknown[][]
+      // Undo refreshes only the restored entry against current blocks before committing.
+      const lookup = vi.spyOn(queueEntries, 'blockedQueueRecordings')
       try {
         expect(await a.send({ type: 'undo', commandId: 'rm-b' }, 'undo-rm-b')).toEqual({ ok: true, version: 4 })
-        executeCalls = executeSpy.mock.calls.slice()
+        expect(lookup).toHaveBeenCalledExactlyOnceWith(user.id, [trackB.trackId])
       } finally {
-        executeSpy.mockRestore()
+        lookup.mockRestore()
       }
       await b.state(4)
 
@@ -2402,13 +2394,6 @@ describe('sessions', () => {
       // Playback advancement respects the refreshed blocked flag.
       expect(await a.send({ type: 'trackEnded', entryId: restored.state.current!.id }, 'end-a')).toEqual({ ok: true, version: 5 })
       expect((await getSnapshot(user.id)).state.current?.trackId).toBe(block ? trackD.trackId : trackB.trackId)
-
-      expect(executeCalls).toHaveLength(1)
-      const query = queryOf(executeCalls[0]!)
-      expect(query?.sql).toContain('blocked_tracks')
-      expect(query?.params).toContain(`{${trackB.trackId}}`)
-      expect(query?.params.join(',')).not.toContain(trackA.trackId)
-      expect(query?.params.join(',')).not.toContain(trackD.trackId)
     })
 
     it.each([true, false])('refreshes blocked state when undoing clearQueue after song and artist block=%s on another device', async (block) => {
@@ -2456,13 +2441,12 @@ describe('sessions', () => {
       }
 
       // Undo refreshes only the restored entries, not the rest of the queue or newly added manual items.
-      const executeSpy = vi.spyOn(getDb(), 'execute')
-      let executeCalls: unknown[][]
+      const lookup = vi.spyOn(queueEntries, 'blockedQueueRecordings')
       try {
         expect(await a.send({ type: 'undo', commandId: 'clear-manual' }, 'undo-clear')).toEqual({ ok: true, version: 5 })
-        executeCalls = executeSpy.mock.calls.slice()
+        expect(lookup).toHaveBeenCalledExactlyOnceWith(user.id, [artistTrack.trackId, songTrack.trackId, alwaysAllowed.trackId])
       } finally {
-        executeSpy.mockRestore()
+        lookup.mockRestore()
       }
       await b.state(5)
 
@@ -2481,13 +2465,29 @@ describe('sessions', () => {
       // Advancing skips both newly blocked entries (artist + song) or plays the newly unblocked artist track.
       expect(await a.send({ type: 'trackEnded', entryId: restored.state.current!.id }, 'end-a')).toEqual({ ok: true, version: 6 })
       expect((await getSnapshot(user.id)).state.current?.trackId).toBe(block ? alwaysAllowed.trackId : artistTrack.trackId)
+    })
 
-      expect(executeCalls).toHaveLength(1)
-      const query = queryOf(executeCalls[0]!)
-      expect(query?.sql).toContain('blocked_tracks')
-      expect(query?.params).toContain(`{${artistTrack.trackId},${songTrack.trackId},${alwaysAllowed.trackId}}`)
-      expect(query?.params.join(',')).not.toContain(keptTrack.trackId)
-      expect(query?.params.join(',')).not.toContain(trackA.trackId)
+    it('keeps a removed song blocked when its catalog recording merges before undo', async () => {
+      const original = await createAlbum({ owned: true })
+      const target = await createAlbum({ owned: true })
+      const oldId = original.tracks[0]!.recordingId
+      const targetId = target.tracks[0]!.recordingId
+      const a = await device('undo-merged-recording')
+      expect((await put(`/me/blocked-tracks/${oldId}`)).statusCode).toBe(200)
+      expect(await a.send({ type: 'playTracks', tracks: seeds(), seed: 1 })).toMatchObject({ ok: true })
+      const song = { trackId: oldId, albumId: original.albumId, durationMs: 1 }
+      expect(await a.send({ type: 'enqueue', tracks: [song, seeds()[1]!], placement: 'next' }, 'add')).toMatchObject({ ok: true })
+      expect((await getSnapshot(user.id)).queue.manual[0]).toMatchObject({ id: 'add.0', blocked: true })
+      expect(await a.send({ type: 'removeFromQueue', entryId: 'add.0' }, 'remove')).toMatchObject({ ok: true })
+      await mergeRecording(oldId, targetId)
+      expect(await a.send({ type: 'undo', commandId: 'remove' })).toMatchObject({ ok: true })
+      const restored = await getSnapshot(user.id)
+      expect(restored.queue.manual[0]).toMatchObject({ id: 'add.0', blocked: true })
+      // An unrelated block triggers another queue sync before the player refreshes catalog ids.
+      expect((await put(`/me/blocked-tracks/${target.tracks[1]!.recordingId}`)).statusCode).toBe(200)
+      expect((await getSnapshot(user.id)).queue.manual[0]).toMatchObject({ id: 'add.0', blocked: true })
+      expect(await a.send({ type: 'trackEnded', entryId: restored.state.current!.id })).toMatchObject({ ok: true })
+      expect((await getSnapshot(user.id)).state.current?.id).toBe('add.1')
     })
 
     it('skips block queries on move and enqueue undo, preserves queue_full, and retries after transient DB errors', async () => {
@@ -2495,13 +2495,11 @@ describe('sessions', () => {
       const [trackA, trackB, trackC] = seeds()
 
       expect(await a.send({ type: 'playTracks', tracks: [trackA!, trackC!], seed: 1 }, 'play')).toEqual({ ok: true, version: 1 })
-      // Drain any background refreshUpcoming queued for current entry before spying on db.execute.
-      await getSnapshot(user.id)
 
       expect(await a.send({ type: 'enqueue', tracks: [trackB!, trackC!], placement: 'last' }, 'enq-undo')).toEqual({ ok: true, version: 2 })
       expect(await a.send({ type: 'moveInQueue', entryId: 'enq-undo.0', toIndex: 1 }, 'mv-undo')).toEqual({ ok: true, version: 3 })
 
-      const noQuerySpy = vi.spyOn(getDb(), 'execute')
+      const noQuerySpy = vi.spyOn(queueEntries, 'blockedQueueRecordings')
       try {
         expect(await a.send({ type: 'undo', commandId: 'mv-undo' }, 'undo-mv')).toEqual({ ok: true, version: 4 })
         expect(await a.send({ type: 'undo', commandId: 'enq-undo' }, 'undo-enq')).toEqual({ ok: true, version: 5 })
@@ -2516,7 +2514,7 @@ describe('sessions', () => {
       expect((await put(`/me/blocked-tracks/${trackB!.trackId}`)).statusCode).toBe(200)
       await getSnapshot(user.id)
 
-      const failOnceSpy = vi.spyOn(getDb(), 'execute').mockRejectedValueOnce(new Error('transient db failure'))
+      const failOnceSpy = vi.spyOn(queueEntries, 'blockedQueueRecordings').mockRejectedValueOnce(new Error('transient db failure'))
       try {
         expect(await a.send({ type: 'undo', commandId: 'rm-retry' }, 'undo-retry-cmd')).toEqual({ ok: false, error: 'internal_error' })
       } finally {
@@ -2549,7 +2547,7 @@ describe('sessions', () => {
       expect((await put(`/me/blocked-tracks/${trackB!.trackId}`)).statusCode).toBe(200)
       await getSnapshot(user.id)
 
-      const fullSpy = vi.spyOn(getDb(), 'execute')
+      const fullSpy = vi.spyOn(queueEntries, 'blockedQueueRecordings')
       try {
         expect(await a.send({ type: 'undo', commandId: 'rm-full' }, 'undo-full-1')).toEqual({ ok: false, error: 'queue_full' })
         expect(fullSpy).not.toHaveBeenCalled()
