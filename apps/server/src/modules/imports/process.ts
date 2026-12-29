@@ -24,7 +24,7 @@ import { INCOMING_FOLDER, queryKeys, type ImportStep } from '@squirmy/contracts'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import { db, type Transaction } from '../../database/client.js'
 import { withSessionLock } from '../../database/locks.js'
-import { imports, libraryRoots, mediaFiles } from '../../database/schema.js'
+import { imports, libraryRoots, mediaFiles, organizeBatches } from '../../database/schema.js'
 import { enqueue, enqueueMany } from '../../jobs/index.js'
 import { AppError } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
@@ -524,6 +524,7 @@ async function file(row: ImportRow, root: Root, stats: Stats, work: ImportWork, 
       sql`starts_with(${mediaFiles.relPath}, ${`${folder}/`})`,
     ))
     if (albums.length > 0) {
+      if (options.signal?.aborted) return
       work.batchId = await planOrganize({ rootId: root.id, albumIds: albums.map((album) => album.albumId!), importId: row.id, includeIncoming: true, userId: row.userId })
       await saveWork(row.id, work)
     }
@@ -560,16 +561,23 @@ async function file(row: ImportRow, root: Root, stats: Stats, work: ImportWork, 
  * returns at once.
  */
 export async function refileImport(importId: string, options: ProcessOptions = {}): Promise<void> {
+  if (options.signal?.aborted) return
   await withSessionLock(importLockKey(importId), async () => {
+    if (options.signal?.aborted) return
     const row = await load(importId)
     if (row?.status !== 'completed') return
     const root = await targetRoot(row).catch(() => null)
-    if (!root) return
+    if (!root || options.signal?.aborted) return
     const stats: Stats = { ...row.stats }
-    const work: ImportWork = { ...(row.work as ImportWork | null), refiledAt: new Date().toISOString() }
-    delete work.batchId
+    const work: ImportWork = { ...(row.work as ImportWork | null) }
+    if (work.batchId) {
+      const [batch] = await db.select({ status: organizeBatches.status }).from(organizeBatches).where(eq(organizeBatches.id, work.batchId))
+      if (batch?.status !== 'planned' && batch?.status !== 'applying') delete work.batchId
+    }
     // The caller is a sweep or a job that just ended: neither waits half an hour for a busy root.
     await file(row, root, stats, work, { ...defaults, organizeWaitMs: 60_000, ...options })
+    if (options.signal?.aborted) return
+    work.refiledAt = new Date().toISOString()
     const [updated] = await db.update(imports).set({ stats, work, updatedAt: new Date() })
       .where(and(eq(imports.id, importId), eq(imports.status, 'completed'))).returning()
     if (!updated) return
