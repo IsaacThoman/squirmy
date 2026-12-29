@@ -389,7 +389,13 @@ export class SessionClient {
    * version of the saved state they were made against. Dropped at the first hello when the
    * server has moved on since: it then knows better where the music stopped.
    */
-  private restored: { commands: Set<Pending>; version: number; savedAt: number } | null = null
+  private restored: {
+    initial: Set<Pending>
+    pause: Pending
+    seek?: Pending
+    version: number
+    savedAt: number
+  } | null = null
   private local: Session = createInitialSession()
   /** The file being heard while the server is still preparing this entry. Never saved or sent. */
   private localFile: { entry: QueueEntry; anchorAt: number } | null = null
@@ -892,16 +898,25 @@ export class SessionClient {
       if (entry?.unclaimed !== undefined && (entry.unclaimed !== true || !entry.clock || parsed?.type !== 'seek')) return []
       return parsed ? [{ ...pending, command: parsed, sentEpoch: null }] : []
     })
-    const session = this.rebase()
-    if (session.playing && session.activeDeviceId === this.device.id) {
-      const commands: Pending[] = [
-        { commandId: this.newCommandId(), command: { type: 'pause' }, at: saved.savedAt, ackVersion: null, sentEpoch: null },
-        { commandId: this.newCommandId(), command: { type: 'seek', positionMs: positionAt(session, saved.savedAt) }, at: saved.savedAt, ackVersion: null, sentEpoch: null },
-      ]
-      this.pending.push(...commands)
-      this.restored = { commands: new Set(commands), version: saved.version, savedAt: saved.savedAt }
+    // Automatic reclaims and seeks describe the previous process's live player.
+    const savedSession = this.rebase()
+    const hasEngineCommands = this.pending.some(item => item.engineEntry)
+    if (hasEngineCommands) this.pending = this.pending.filter(item => !item.engineEntry)
+    const session = hasEngineCommands ? this.rebase() : savedSession
+    const playingHere = session.playing && session.activeDeviceId === this.device.id
+    if (playingHere || (savedSession.playing && savedSession.activeDeviceId === this.device.id)) {
+      const pause: Pending = { commandId: this.newCommandId(), command: { type: 'pause' }, at: saved.savedAt, ackVersion: null, sentEpoch: null }
+      // A dropped reclaim may have reached the server. In that case only pause if the
+      // first hello confirms playback here, without seeking or claiming an idle output.
+      this.restored = { initial: new Set(this.pending), pause, version: saved.version, savedAt: saved.savedAt }
+      if (playingHere) {
+        const positionMs = positionAt(savedSession, saved.savedAt)
+        const seek: Pending = { ...pause, commandId: this.newCommandId(), command: { type: 'seek', positionMs } }
+        this.restored.seek = seek
+        this.pending.push(pause, seek)
+      }
     }
-    this.local = this.rebase()
+    this.local = this.restored?.seek ? this.rebase() : session
   }
 
   private connect(): void {
@@ -967,15 +982,25 @@ export class SessionClient {
     // the session after it (it paused it when this device went away, or another device
     // played) holds a later position: seeking back to the save would rewind every device.
     // One that last changed before the save, as when this device played on offline, does not.
-    const later = reply.snapshot.version > (restored?.version ?? Infinity) && reply.snapshot.state.anchorAt > (restored?.savedAt ?? Infinity)
-    if (restored && (moved || later)) {
-      // Still the pause, though, when the server plays on here: a relaunch within its grace
-      // period restarts the clock where the device went away, while the audio stopped with
-      // the app. Music must not start by itself on a cold launch or a sign-in.
-      const stillPlayingHere = !moved && reply.snapshot.state.playing && reply.snapshot.state.activeDeviceId === this.device.id
-      this.pending = this.pending.filter(pending => !restored.commands.has(pending) || (stillPlayingHere && pending.command.type === 'pause'))
-    }
     const active = reply.snapshot.state.activeDeviceId
+    const later = reply.snapshot.version > (restored?.version ?? Infinity) && reply.snapshot.state.anchorAt > (restored?.savedAt ?? Infinity)
+    if (restored && (moved || later || !restored.seek)) {
+      this.pending = this.pending.filter(item => item !== restored.pause && item !== restored.seek)
+      if (!moved && (active === null || active === this.device.id)) {
+        // Replaying saved choices can itself start playback. Pause after those choices
+        // but before any new Play command the listener made since relaunch.
+        let projected = this.server!.session
+        let insertAt = 0
+        for (const [index, pending] of this.pending.entries()) {
+          if (!restored.initial.has(pending)) continue
+          projected = this.replay(projected, pending)
+          insertAt = index + 1
+        }
+        if (projected.playing && projected.activeDeviceId === this.device.id) {
+          this.pending.splice(insertAt, 0, restored.pause)
+        }
+      }
+    }
     if (active !== null && active !== this.device.id) {
       // Before the first clock sample, use the upper bound on server time at dispatch:
       // the hello's timestamp includes its trip to the server, but not the trip back.
@@ -992,7 +1017,7 @@ export class SessionClient {
       // already says where to stop, and a restore's pause must keep the server's newer position.
       const current = this.local.current
       const status = this.player?.engine.getStatus()
-      if (lastPlayback?.command.type === 'pause' && !lastPlayback.pausedEntry && !restored?.commands.has(lastPlayback) && this.isActive()
+      if (lastPlayback?.command.type === 'pause' && !lastPlayback.pausedEntry && lastPlayback !== restored?.pause && this.isActive()
         && current && status?.entryId === current.id && status.state === 'paused' && this.loadedTrack?.trackId === current.trackId) {
         this.replayPause(lastPlayback, current, status.positionMs, previous, reply)
       } else if (!lastPlayback?.pausedEntry && (reclaimed || (wasPlayingHere && lastPlayback))) this.sendEnginePosition()
@@ -1163,9 +1188,17 @@ export class SessionClient {
     const ended = this.pending[index]
     // A different song left unclaimed by another device is not ours to start.
     if (!ended && (!wasPlaying || current.id !== this.local.current?.id || current.trackId !== this.local.current.trackId)) return false
+    let play = true
+    if (ended) {
+      // A terminal stop keeps the same id. A lost acknowledgement must not restart
+      // that song, but a repeat already playing offline still needs the output.
+      const atEnd = current.durationMs > 0 && projected.positionMs >= current.durationMs
+      const after = this.replay({ ...projected, activeDeviceId: this.device.id, playing: true }, ended)
+      play = after.playing && (!atEnd || wasPlaying)
+    }
     this.pending.splice(index, 0, {
       commandId: this.newCommandId(),
-      command: { type: 'transfer', deviceId: this.device.id, play: true },
+      command: { type: 'transfer', deviceId: this.device.id, play },
       engineEntry: { id: current.id, trackId: current.trackId },
       at: ended?.at ?? this.serverNow(),
       ackVersion: null,
@@ -1181,8 +1214,10 @@ export class SessionClient {
   private sendEnginePosition(): void {
     const status = this.player?.engine.getStatus()
     if (!status || status.state === 'idle') return
-    const { current } = this.rebase()
-    if (current && status.entryId === current.id && this.loadedTrack?.trackId === current.trackId) this.seekFromEngine(current, status.positionMs)
+    const { activeDeviceId, playing, current } = this.rebase()
+    if (activeDeviceId === this.device.id && playing && current && status.entryId === current.id && this.loadedTrack?.trackId === current.trackId) {
+      this.seekFromEngine(current, status.positionMs)
+    }
   }
 
   private seekFromEngine({ id, trackId }: Pick<QueueEntry, 'id' | 'trackId'>, positionMs: number): void {

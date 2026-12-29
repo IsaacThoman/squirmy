@@ -1801,6 +1801,85 @@ describe('SessionClient engine', () => {
     expect(client.save().pending).toEqual([])
   })
 
+  it.each([false, true])('does not restart a stopped final song when its track-end acknowledgement was lost before disconnect (remote repeat: %s)', async remoteRepeat => {
+    const { server, client, transport, engine, calls, settle } = await playingHere(1)
+    client.dispatch({ type: 'setAutoplay', value: false })
+    await settle()
+    const plays = calls('play').length
+    engine.finish()
+    transport.flushToServer() // The terminal end arrived and was recorded, but its ack was lost.
+    transport.disconnect()
+    await vi.advanceTimersByTimeAsync(25_000)
+    server.apply({ type: 'deviceLost', deviceId: PHONE })
+    if (remoteRepeat) server.apply({ type: 'setRepeat', value: 'one' }, WEB)
+    transport.connect()
+    await settle()
+    expect(server.session).toMatchObject({ playing: false, positionMs: 200_000, current: { trackId: track(1) } })
+    expect(client.getSnapshot().session).toMatchObject({ playing: false, positionMs: 200_000, current: { trackId: track(1) } })
+    expect(engine.getStatus().state).toBe('ended')
+    expect(calls('play')).toHaveLength(plays)
+    expect(client.save().pending).toEqual([])
+  })
+
+  it('continues repeat-one when the server clock reached the end before the player went offline', async () => {
+    const { server, client, transport, engine, settle } = await playingHere(1)
+    client.dispatch({ type: 'setRepeat', value: 'one' })
+    client.dispatch({ type: 'seek', positionMs: 195_000 })
+    await settle()
+    transport.disconnect()
+    await vi.advanceTimersByTimeAsync(5_000)
+    engine.finish()
+    await settle()
+    await vi.advanceTimersByTimeAsync(20_000)
+    server.apply({ type: 'deviceLost', deviceId: PHONE })
+    expect(server.session.positionMs).toBe(200_000)
+    transport.connect()
+    await settle()
+    expect(server.session).toMatchObject({ activeDeviceId: PHONE, playing: true, current: { trackId: track(1) } })
+    expect(engine.getStatus()).toMatchObject({ state: 'playing', positionMs: 20_000 })
+    expect(client.save().pending).toEqual([])
+  })
+
+  it('finishes an offline final song without starting playback', async () => {
+    const offline = await playingHere(1)
+    offline.client.dispatch({ type: 'setAutoplay', value: false })
+    await offline.settle()
+    const offlinePlays = offline.calls('play').length
+    offline.transport.disconnect()
+    await vi.advanceTimersByTimeAsync(25_000)
+    offline.server.apply({ type: 'deviceLost', deviceId: PHONE })
+    offline.engine.finish()
+    await offline.settle()
+    offline.transport.connect()
+    await offline.settle()
+    expect(offline.server.session).toMatchObject({ activeDeviceId: PHONE, playing: false, positionMs: 200_000 })
+    expect(offline.engine.getStatus().state).toBe('ended')
+    expect(offline.calls('play')).toHaveLength(offlinePlays)
+    expect(offline.server.commands.filter(({ command }) => command.type === 'seek')).toEqual([])
+    expect(offline.client.save().pending).toEqual([])
+  })
+
+  it('honors an explicit offline replay after losing the acknowledgement for the final song', async () => {
+    const replay = await playingHere(1)
+    replay.client.dispatch({ type: 'setAutoplay', value: false })
+    await replay.settle()
+    replay.engine.finish()
+    replay.transport.flushToServer()
+    replay.transport.disconnect()
+    await vi.advanceTimersByTimeAsync(25_000)
+    replay.server.apply({ type: 'deviceLost', deviceId: PHONE })
+    replay.client.dispatch({ type: 'setRepeat', value: 'one' })
+    replay.client.dispatch({ type: 'play' })
+    await replay.settle()
+    await vi.advanceTimersByTimeAsync(10_000)
+    replay.transport.connect()
+    await replay.settle()
+    expect(replay.server.session).toMatchObject({ activeDeviceId: PHONE, playing: true, repeat: 'one', current: { trackId: track(1) } })
+    expect(positionAt(replay.server.session, replay.server.now())).toBe(10_000)
+    expect(replay.engine.getStatus()).toMatchObject({ state: 'playing', positionMs: 10_000 })
+    expect(replay.client.save().pending).toEqual([])
+  })
+
   it('does not start a different unclaimed selection after the original output played on offline', async () => {
     const { server, transport, engine, settle } = await playingHere()
     transport.disconnect()
@@ -2559,6 +2638,89 @@ describe('SessionClient engine', () => {
     expect(engine.getStatus()).toMatchObject({ entryId, state: 'paused' })
     expect(calls('load').every(([, load]) => (load as { autoplay: boolean }).autoplay === false)).toBe(true)
     expect(calls('play')).toEqual([])
+  })
+
+  it.each(['later', 'unchanged', 'withinGrace'] as const)('does not autoplay or rewind on cold launch from a saved automatic reclaim (%s)', async scenario => {
+    const first = await playingHere(3)
+    const entryId = first.server.session.current!.id
+    first.transport.disconnect()
+    await vi.advanceTimersByTimeAsync(25_000)
+    first.server.apply({ type: 'deviceLost', deviceId: PHONE })
+    await vi.advanceTimersByTimeAsync(15_000)
+    // Reconnect just long enough for hello to queue automatic reclaim + seek, without delivering their acks.
+    first.transport.connect()
+    first.transport.flushToServer()
+    first.transport.deliverOne()
+    if (scenario === 'withinGrace') first.transport.flushToServer()
+    const saved = JSON.parse(JSON.stringify(first.client.save())) as SavedSession
+    expect(saved.pending.some(pending => pending.engineEntry && pending.command.type === 'transfer')).toBe(true)
+    first.transport.disconnect()
+    first.client.dispose()
+
+    if (scenario === 'later') {
+      await vi.advanceTimersByTimeAsync(5_000)
+      first.server.apply({ type: 'transfer', deviceId: WEB, play: true }, WEB)
+      first.server.apply({ type: 'seek', positionMs: 90_000 }, WEB)
+      first.server.apply({ type: 'deviceLost', deviceId: WEB })
+    } else if (scenario === 'withinGrace') {
+      await vi.advanceTimersByTimeAsync(5_000)
+      first.server.apply({ type: 'syncPosition', entryId, positionMs: 45_000, stalled: false })
+    }
+
+    const commandsBefore = first.server.commands.length
+    const { server, transport, client, engine, calls, settle } = setup({ restore: saved, connect: false, server: first.server })
+    await settle()
+    transport.connect()
+    await settle()
+    expect(server.commands.slice(commandsBefore).map(({ command }) => command.type)).toEqual(scenario === 'withinGrace' ? ['pause'] : [])
+    expect(server.session.playing).toBe(false)
+    expect(server.session.positionMs).toBe(scenario === 'later' ? 90_000 : scenario === 'withinGrace' ? 45_000 : 25_000)
+    expect(server.session.activeDeviceId).toBe(scenario === 'withinGrace' ? PHONE : null)
+    expect(client.getSnapshot().session.playing).toBe(false)
+    expect(calls('play')).toEqual([])
+    expect(engine.getStatus().state).not.toBe('playing')
+    expect(client.save().pending).toEqual([])
+  })
+
+  it('keeps an explicit offline action paused on cold launch after later server changes, while honoring a new live play', async () => {
+    const first = await playingHere(3)
+    first.transport.disconnect()
+    first.client.dispatch({ type: 'next' })
+    await first.settle()
+    await vi.advanceTimersByTimeAsync(15_000)
+    first.transport.connect()
+    first.transport.flushToServer()
+    first.transport.deliverOne() // Queues automatic engine seek behind explicit next.
+    const saved = JSON.parse(JSON.stringify(first.client.save())) as SavedSession
+    first.transport.disconnect()
+    first.client.dispose()
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    first.server.apply({ type: 'transfer', deviceId: WEB, play: true }, WEB)
+    first.server.apply({ type: 'seek', positionMs: 90_000 }, WEB)
+    first.server.apply({ type: 'deviceLost', deviceId: WEB })
+
+    const paused = setup({ restore: saved, connect: false, server: first.server })
+    await paused.settle()
+    paused.transport.connect()
+    await paused.settle()
+    expect(paused.server.session).toMatchObject({ activeDeviceId: PHONE, playing: false, current: { trackId: track(2) } })
+    expect(paused.calls('play')).toEqual([])
+    expect(paused.engine.getStatus().state).toBe('paused')
+    expect(paused.client.save().pending).toEqual([])
+    paused.client.dispose()
+
+    // A user explicitly tapping play offline after cold launch must not be paused by restore.
+    const liveServer = new FakeServer()
+    liveServer.replaceSession({ ...first.server.session, activeDeviceId: null, playing: false, current: first.server.session.playedInCycle[0] ?? first.server.session.current })
+    const live = setup({ restore: saved, connect: false, server: liveServer })
+    await live.settle()
+    live.client.dispatch({ type: 'play' })
+    await live.settle()
+    live.transport.connect()
+    await live.settle()
+    expect(live.server.session).toMatchObject({ activeDeviceId: PHONE, playing: true })
+    expect(live.engine.getStatus().state).toBe('playing')
   })
 
   it('drops a saved command that is no longer valid, keeping the rest', async () => {
