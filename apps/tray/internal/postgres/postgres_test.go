@@ -258,14 +258,16 @@ func TestInitLyricSearchOnCHost(t *testing.T) {
 	if bundle.ValidatePostgres() != nil || psql == "" {
 		t.Skip("requires the PostgreSQL server and client tools")
 	}
-	version, err := exec.Command(bundle.InitDB, "--version").Output()
+	probe := exec.CommandContext(t.Context(), bundle.InitDB, "--version")
+	probe.Env = pgEnv(bundle, os.Environ())
+	version, err := probe.Output()
 	if err != nil || !strings.Contains(string(version), "(PostgreSQL) 17.") {
 		t.Skip("requires PostgreSQL 17")
 	}
 	if locales, err := exec.Command("locale", "-a").Output(); err == nil {
-		names := strings.ReplaceAll(strings.ToLower(string(locales)), "-", "")
-		if !strings.Contains(names, "c.utf8") && !strings.Contains(names, "en_us.utf8") &&
-			!(goruntime.GOOS == "darwin" && strings.Contains("\n"+names+"\n", "\nutf8\n")) {
+		names := "\n" + strings.ReplaceAll(strings.ToLower(string(locales)), "-", "") + "\n"
+		if !strings.Contains(names, "\nc.utf8\n") && !strings.Contains(names, "\nen_us.utf8\n") &&
+			!(goruntime.GOOS == "darwin" && strings.Contains(names, "\nutf8\n")) {
 			t.Skip("host lacks a supported UTF-8 character locale")
 		}
 	}
