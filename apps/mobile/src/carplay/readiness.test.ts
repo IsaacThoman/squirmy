@@ -1,5 +1,6 @@
+import type { TrackSummary } from '@squirmy/contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isPlaybackReady, PLAYBACK_READY_WAIT_MS, ReadinessGate } from './readiness';
+import { canStartLocally, isPlaybackReady, PLAYBACK_READY_WAIT_MS, ReadinessGate } from './readiness';
 
 describe('isPlaybackReady', () => {
   it('requires thisDeviceId and either an online session or offline mode', () => {
@@ -12,6 +13,27 @@ describe('isPlaybackReady', () => {
     expect(isPlaybackReady({ thisDeviceId: 'dev-1', connection: 'connecting', offline: true })).toBe(true);
     expect(isPlaybackReady({ thisDeviceId: 'dev-1', connection: 'connecting', offline: false, localReady: true })).toBe(true);
     expect(isPlaybackReady({ thisDeviceId: '', connection: 'connecting', offline: false, localReady: true })).toBe(false);
+  });
+});
+
+describe('canStartLocally', () => {
+  const songs = [{ id: 'blocked' }, { id: 'local' }, { id: 'remote' }] as TrackSummary[];
+  const eligible = (track: TrackSummary) => track.id !== 'blocked';
+  const local = (id: string) => id !== 'remote';
+
+  it('checks only the selected song including its eligibility', () => {
+    expect(canStartLocally(songs, { start: 0 }, eligible, local)).toBe(false);
+    expect(canStartLocally(songs, { start: 1 }, eligible, local)).toBe(true);
+    expect(canStartLocally(songs, { start: 2 }, eligible, local)).toBe(false);
+    expect(canStartLocally(songs, { start: 3 }, eligible, local)).toBe(false);
+  });
+
+  it('matches ordered Play and avoids gambling on the first shuffled song', () => {
+    expect(canStartLocally(songs, {}, eligible, local)).toBe(true);
+    expect(canStartLocally(songs.slice().reverse(), {}, eligible, local)).toBe(false);
+    expect(canStartLocally(songs, { shuffle: true }, eligible, local)).toBe(false);
+    expect(canStartLocally(songs.slice(0, 2), { shuffle: true }, eligible, local)).toBe(true);
+    expect(canStartLocally(songs.slice(0, 1), { shuffle: true }, eligible, local)).toBe(false);
   });
 });
 

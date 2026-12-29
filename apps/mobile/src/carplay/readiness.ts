@@ -1,4 +1,5 @@
 import type { ConnectionStatus } from '@squirmy/client-core';
+import type { TrackSummary } from '@squirmy/contracts';
 
 /**
  * How long a CarPlay play selection waits for the session client to finish connecting or settle
@@ -18,6 +19,30 @@ export type PlaybackReadiness = {
 /** Whether the phone's playback runtime is ready to accept a CarPlay or Siri play command. */
 export function isPlaybackReady({ thisDeviceId, connection, offline, localReady }: PlaybackReadiness): boolean {
   return Boolean(thisDeviceId) && (connection === 'online' || offline || Boolean(localReady));
+}
+
+/**
+ * A song tap names one track. Play starts with the first eligible track, and Shuffle
+ * can choose any eligible track. A different download cannot make that choice local.
+ */
+export function canStartLocally(
+  tracks: readonly TrackSummary[],
+  { start, shuffle }: { start?: number; shuffle?: boolean },
+  canPlay: (track: TrackSummary) => boolean,
+  local: (id: string) => boolean,
+): boolean {
+  if (start !== undefined) {
+    const track = tracks[start];
+    return Boolean(track && canPlay(track) && local(track.id));
+  }
+  let found = false;
+  for (const track of tracks) {
+    if (!canPlay(track)) continue;
+    if (!local(track.id)) return false;
+    if (!shuffle) return true;
+    found = true;
+  }
+  return found;
 }
 
 /**
