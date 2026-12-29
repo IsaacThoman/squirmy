@@ -77,6 +77,8 @@ export class LibraryStore {
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private saving: Promise<void> = Promise.resolve();
+  /** Until this index replaces the old rows, no delta may advance their saved sequence. */
+  private pendingReplacement: LibraryIndex | null = null;
   private readonly listeners = new Set<() => void>();
   private readonly pulledListeners = new Set<(pulled: Pulled) => void>();
   private readonly localPlays = new Map<OptimisticCollectionPlay, { id: string; confirmed: boolean }>();
@@ -289,17 +291,20 @@ export class LibraryStore {
       cursor = page.nextCursor ?? undefined;
       // A page is parsed and filed in one task; the next waits for frames in between.
       await new Promise<void>(resolve => setTimeout(resolve, 0));
+      if (this.stopped) return false;
     } while (cursor);
     next.loaded = true;
     this.replaceIndex(next);
     this.needsFullHydrate = true;
+    // A failed catch-up retries from this snapshot's sequence. Persist its rows first.
+    await this.persist(next);
+    if (this.stopped || next !== this.index) return false;
     // Changes made while the pages were read. Another resync then waits for the next pull.
     const current = await this.catchUp(false);
     if (this.stopped || next !== this.index) return false;
     this.lastSync = { kind: 'snapshot', ms: this.now() - started, pages, tracks: next.tracks.size };
     console.info(`[library] synced again: ${pages} pages, ${next.tracks.size} songs in ${this.lastSync.ms} ms`);
     this.tellPulled({ albums: [...next.albums.keys()], playlists: [...next.playlists.keys()], mixes: [...next.mixes.keys()], askedAt: started });
-    await this.queueWrite(() => this.storage.replace(next));
     return current;
   }
 
@@ -318,7 +323,7 @@ export class LibraryStore {
       pages += 1;
       // Albums and playlists open from the device as their pages arrive.
       index.changed();
-      await this.queueWrite(() => this.storage.save(index, index.takeDirty()));
+      await this.persist(index);
       await new Promise<void>(resolve => setTimeout(resolve, 0));
     } while (cursor);
     this.needsFullHydrate = true;
@@ -337,7 +342,7 @@ export class LibraryStore {
     this.applyLocalPlays();
     this.applyLocalPins();
     this.unsubscribeIndex = next.subscribe(this.emit);
-    next.takeDirty();
+    this.pendingReplacement = next;
     this.emit();
   }
 
@@ -567,7 +572,18 @@ export class LibraryStore {
   private save(): void {
     const index = this.index;
     if (!index.synced && index.snapshotCursor === null) return;
-    void this.queueWrite(async () => {
+    void this.persist(index);
+  }
+
+  private persist(index: LibraryIndex): Promise<void> {
+    return this.queueWrite(async () => {
+      if (index !== this.index) return;
+      if (this.pendingReplacement === index) {
+        // A failed transaction leaves the replacement due on the next write.
+        await this.storage.replace(index);
+        if (this.pendingReplacement === index) this.pendingReplacement = null;
+        return;
+      }
       const dirty = index.takeDirty();
       if (isEmpty(dirty)) return;
       try {
