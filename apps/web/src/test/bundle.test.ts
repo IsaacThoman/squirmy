@@ -113,10 +113,11 @@ describe('production bundle', () => {
     const bootFiles = [...entryFiles, ...signedInFiles]
     expect(shellPaths).toEqual(expect.arrayContaining(['/squirmy-mark-64.png', '/squirmy-mark.png']))
     expect(bootFiles.filter(file => !shellPaths.includes('/' + file))).toEqual([])
-    // Offline Home redirects to Downloads, even when the listener never visited it online.
-    for (const id of ['/src/pages/downloads.tsx', '/src/lib/service-worker.ts']) {
-      const route = chunks.find(chunk => chunk.facadeModuleId?.endsWith(id))!
-      const files = collectStatic(route.fileName)
+    // Offline Home redirects to Downloads and offline sign-out navigates to Login, even on a first visit.
+    for (const id of ['/src/pages/downloads.tsx', '/src/pages/account.tsx', '/src/lib/service-worker.ts']) {
+      const route = chunks.find(chunk => chunk.facadeModuleId?.endsWith(id))
+      expect(route).toBeDefined()
+      const files = collectStatic(route!.fileName)
       const required = [...files, ...collectStaticCss(files)].map(file => '/' + file)
       expect(required.filter(path => !shellPaths.includes(path))).toEqual([])
     }
