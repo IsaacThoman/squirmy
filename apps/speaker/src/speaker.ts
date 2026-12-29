@@ -25,7 +25,7 @@ export type SpeakerOptions = {
   /** Unset: the account's Wi-Fi quality setting. */
   quality?: StreamQuality
   /** Hardware volume. Unset: volume scales the samples. */
-  mixer?: { set(volume: number): void } | null
+  mixer?: { set(volume: number): void; close?(): void } | null
   /** The session's and the engine's clock. Defaults to `Date.now`. */
   now?: () => number
   /** The server rejected the sign-in: the speaker was signed out (or the account disabled). */
@@ -156,6 +156,7 @@ export function startSpeaker(options: SpeakerOptions): Speaker {
 
   if (options.mixer) {
     const mixer = options.mixer
+    cleanup.push(() => mixer.close?.())
     let volume: number | undefined
     cleanup.push(client.subscribe(() => {
       const next = client.getSnapshot().session.volumes[device.id]
