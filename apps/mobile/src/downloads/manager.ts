@@ -17,6 +17,8 @@ import {
 export type DownloadIndex = {
   /** The account's rows, with every file any account's rows use (`referencedFiles`). */
   load(): Promise<{ downloads: DownloadRow[]; collections: CollectionRow[]; referenced: Set<string>; foreignReferenced?: Set<string> }>;
+  /** Other accounts' bytes at startup and after removal, with any files deleted. */
+  subscribeOtherUsage?(listener: (bytes: number, removed?: ReadonlySet<string>) => void): () => void;
   putDownloads(rows: readonly DownloadRow[]): void;
   removeDownloads(trackIds: readonly string[]): void;
   putCollection(row: CollectionRow): void;
@@ -212,6 +214,7 @@ export class DownloadManager {
   /** Acquire requests go one at a time, paced, so a long playlist stays under the server's rate limit. */
   private fetching: Promise<void> | null = null;
   private fetchPausedUntil = 0;
+  private stopUsage: (() => void) | undefined;
   private stopNetwork: (() => void) | undefined;
   private cached: CachedStreams | null = null;
 
@@ -242,10 +245,23 @@ export class DownloadManager {
    */
   async start(): Promise<void> {
     const { index, files, network } = this.ports;
+    let removedDuringLoad: Set<string> | undefined;
+    this.stopUsage = index.subscribeOtherUsage?.((otherBytes, removed) => {
+      if (removed) {
+        // Even a surviving shared cover may no longer have a foreign reference.
+        this.foreignFiles = null;
+        if (!this.loaded) removedDuringLoad ??= new Set();
+        for (const name of removed) {
+          if (this.loaded) this.dropArt(name);
+          else removedDuringLoad?.add(name);
+        }
+      }
+      this.setOptions({ otherBytes });
+    });
     try {
       const [{ downloads, collections, referenced, foreignReferenced }, onDisk] = await Promise.all([index.load(), files.list()]);
       if (this.disposed) return;
-      this.foreignFiles = foreignReferenced ?? null;
+      this.foreignFiles = removedDuringLoad ? null : foreignReferenced ?? null;
       this.rows = new Map(downloads.map(row => [row.trackId, row]));
       this.usedBytes = 0;
       for (const row of this.rows.values()) this.usedBytes += fileBytes(row);
@@ -259,7 +275,10 @@ export class DownloadManager {
       if (updates.length) this.put(updates);
       this.removeFiles(orphans);
       const orphanNames = new Set(orphans);
-      for (const name of onDisk.keys()) if (name.endsWith(artSuffix) && !orphanNames.has(name)) this.addArt(name);
+      for (const name of onDisk.keys()) {
+        if (name.endsWith(artSuffix) && !orphanNames.has(name) && !removedDuringLoad?.has(name)) this.addArt(name);
+      }
+      removedDuringLoad = undefined;
       this.loaded = true;
       if (artists.length) this.dropUnreferenced();
       this.stopNetwork = network.subscribe(() => {
@@ -282,6 +301,7 @@ export class DownloadManager {
   dispose(): void {
     this.disposed = true;
     this.markReady();
+    this.stopUsage?.();
     this.stopNetwork?.();
     clearTimeout(this.retryTimer);
     clearTimeout(this.progressTimer);
