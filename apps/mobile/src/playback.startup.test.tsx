@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { createInitialSession, splitSession } from '@squirmy/client-core';
-import type { ClientDevice, QueueEntry, SessionState, TrackSummary } from '@squirmy/contracts';
+import { createInitialSession, FakeEngine, splitSession, type SessionClientOptions } from '@squirmy/client-core';
+import type { ClientDevice, QueueEntry, SessionState, TrackSummary, UserSettings } from '@squirmy/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState, useSyncExternalStore, type PropsWithChildren } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -58,6 +58,10 @@ const harness = vi.hoisted(() => {
     refreshFavorite: vi.fn(),
     lastFavoriteFor: null as ((entryId: string) => { available: boolean; active: boolean; label: string }) | null,
     sessionClientCount: 0,
+    player: undefined as SessionClientOptions['player'],
+    forgetPlayback: vi.fn(),
+    networkChanged: null as ((state: { type: string }) => void) | null,
+    settings: undefined as Pick<UserSettings, 'qualityWifi' | 'qualityCellular'> | undefined,
   };
 });
 
@@ -71,9 +75,11 @@ function unsubscribe() { return nothing; }
 vi.mock('@squirmy/client-core', async original => ({
   ...await original<typeof import('@squirmy/client-core')>(),
   SessionClient: class {
-    constructor() {
+    constructor({ player }: SessionClientOptions) {
       harness.sessionClientCount += 1;
+      harness.player = player;
     }
+    forgetPlayback = harness.forgetPlayback;
     getSnapshot = () => {
       const { state, queue } = splitSession(createInitialSession());
       const session: SessionState = { ...state, current: currentEntry };
@@ -93,7 +99,10 @@ vi.mock('@squirmy/client-core', async original => ({
 }));
 vi.mock('expo-network', () => ({
   getNetworkStateAsync: async () => ({ type: 'wifi' }),
-  addNetworkStateListener: () => ({ remove: nothing }),
+  addNetworkStateListener: (listener: typeof harness.networkChanged) => {
+    harness.networkChanged = listener;
+    return { remove: () => { harness.networkChanged = null; } };
+  },
   NetworkStateType: { WIFI: 'wifi', CELLULAR: 'cellular' },
 }));
 vi.mock('./account/AccountProvider', () => ({
@@ -141,9 +150,9 @@ vi.mock('./data/library', () => ({
   }),
   useTrack: (id?: string | null) => (id === song.id ? song : undefined),
 }));
-vi.mock('./data/queries', () => ({ useUserSettings: () => ({}) }));
+vi.mock('./data/queries', () => ({ useUserSettings: () => ({ data: harness.settings }) }));
 vi.mock('./downloads/DownloadsProvider', () => ({
-  useDownloadManager: () => ({ isDownloaded: () => false, onFilesChanged: unsubscribe }),
+  useDownloadManager: () => ({ isDownloaded: () => false, onFilesChanged: unsubscribe, confirm: () => null }),
   useAvailabilityNow: () => null,
 }));
 vi.mock('./streamingCache/context', () => ({ useStreamingCache: () => null }));
@@ -193,6 +202,8 @@ beforeEach(() => {
   harness.likes = new KeyedValues<boolean>();
   harness.lastFavoriteFor = null;
   harness.sessionClientCount = 0;
+  harness.settings = undefined;
+  harness.player = undefined;
   harness.clientDevice.mockResolvedValue({ id: 'phone', kind: 'ios', name: 'Phone' });
   harness.startEngine.mockResolvedValue(true);
   harness.createPlayerEngine.mockReturnValue({
@@ -352,6 +363,33 @@ describe('PlaybackProvider like-change isolation and cold-start startup', () => 
     });
     expect(harness.createPlayerEngine).toHaveBeenCalledTimes(1);
     expect(harness.sessionClientCount).toBe(1);
+  });
+
+  it('resets a cellular downgrade on Wi-Fi even when both networks use Original', async () => {
+    harness.settings = { qualityWifi: 'original', qualityCellular: 'original' };
+    const playback = vi.fn(async () => ({ url: '/stream' }));
+    harness.api = { streaming: { playback } };
+    const engine = Object.assign(new FakeEngine(), { holdAudioSession: nothing, isTryingToPlay: () => false });
+    harness.createPlayerEngine.mockReturnValue(engine);
+    await act(async () => render(<Wrapper />));
+    const player = harness.player!;
+    const stop = player.engine.subscribe(nothing);
+    harness.networkChanged!({ type: 'cellular' });
+    player.engine.load({ entryId: currentEntry.id, url: '/stream', gain: 1, autoplay: true, startMs: 0 });
+    engine.buffer();
+    engine.resume();
+    engine.buffer();
+    await player.resolvePlayback(currentEntry);
+    expect(playback).toHaveBeenLastCalledWith(song.id, expect.objectContaining({ quality: 'high' }));
+
+    harness.forgetPlayback.mockClear();
+    harness.networkChanged!({ type: 'wifi' });
+    harness.networkChanged!({ type: 'wifi' });
+    await player.resolvePlayback(currentEntry);
+    expect(playback).toHaveBeenLastCalledWith(song.id, expect.objectContaining({ quality: 'original' }));
+    expect(harness.forgetPlayback).toHaveBeenCalledOnce();
+    expect(harness.sessionClientCount).toBe(1);
+    stop();
   });
 
   it('does not pre-warm device identity or engine when signed out', async () => {

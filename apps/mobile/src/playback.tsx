@@ -183,7 +183,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const next = mapType(type);
       if (next === networkRef.current) return;
       networkRef.current = next;
-      stream.current.network = next;
+      // The runtime compares against the previous settings object to detect a return to Wi-Fi.
+      stream.current = { ...stream.current, network: next };
       runtimeRef.current?.updateStreamQuality();
     };
     let active = true;
