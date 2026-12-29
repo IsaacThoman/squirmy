@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { buildTaskGraph, discoverWorkspaces, parseJsonc, resolveNpmInvocation, runTaskGraph } from './run-workspaces.mjs'
+import { buildSubsetTaskGraph, buildTaskGraph, discoverWorkspaces, parseJsonc, resolveNpmInvocation, runTaskGraph } from './run-workspaces.mjs'
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -241,4 +241,34 @@ test('parseJsonc tolerates comments, trailing commas, and URLs inside strings', 
   }`)
   assert.equal(parsed.url, 'https://example.com/a//b/*c*/')
   assert.deepEqual(parsed.compilerOptions.paths['@/*'], ['../web/src/*'])
+})
+
+test('buildSubsetTaskGraph returns exact selected build tasks and fails closed on missing deps', () => {
+  const workspaces = discoverWorkspaces(rootDir)
+  const prereqs = [
+    '@squirmy/contracts',
+    '@squirmy/client-core',
+    '@squirmy/provider-kit',
+    '@squirmy/adapter-mock',
+    '@squirmy/adapter-cold-storage',
+    '@squirmy/speaker',
+  ]
+  const tasks = buildSubsetTaskGraph(workspaces, prereqs)
+  assert.deepEqual([...tasks.values()].map(task => task.workspace).sort(), [...prereqs].sort())
+  assert.ok(tasks.get('build:@squirmy/client-core').deps.has('build:@squirmy/contracts'))
+  assert.ok(tasks.get('build:@squirmy/adapter-mock').deps.has('build:@squirmy/provider-kit'))
+  assert.ok(tasks.get('build:@squirmy/speaker').deps.has('build:@squirmy/client-core'))
+
+  assert.throws(
+    () => buildSubsetTaskGraph(workspaces, ['@squirmy/client-core']),
+    /depends on "@squirmy\/contracts", which is missing/,
+  )
+  assert.throws(
+    () => buildSubsetTaskGraph(workspaces, ['@squirmy/contracts', '@squirmy/adapter-mock']),
+    /depends on "@squirmy\/provider-kit", which is missing/,
+  )
+  assert.throws(() => buildSubsetTaskGraph(workspaces, []), /must not be empty/)
+  assert.throws(() => buildSubsetTaskGraph(workspaces, ['@squirmy/contracts', '@squirmy/contracts']), /Duplicate/)
+  assert.throws(() => buildSubsetTaskGraph(workspaces, ['@squirmy/mobile']), /missing or has no build script/)
+  assert.throws(() => buildSubsetTaskGraph(workspaces, ['@squirmy/nonexistent']), /missing or has no build script/)
 })

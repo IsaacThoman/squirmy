@@ -448,7 +448,22 @@ export class OfflineDownloadStore {
 
   /** Serialize index and audio changes, across tabs when Web Locks is available. */
   private run<T>(work: () => Promise<T>): Promise<T> {
-    const run = () => navigator.locks?.request(OFFLINE_META_DATABASE + ':' + this.account, work) ?? work()
+    const run = async (): Promise<T> => {
+      let entered = false
+      try {
+        const locks = globalThis.navigator?.locks
+        if (locks) {
+          return await locks.request(OFFLINE_META_DATABASE + ':' + this.account, () => {
+            entered = true
+            return work()
+          }) as T
+        }
+      } catch (error) {
+        // Only fall back if lock acquisition failed. Replaying a failed write could corrupt the index.
+        if (entered) throw error
+      }
+      return work()
+    }
     const result = this.tail.then(run)
     this.tail = result.catch(() => {})
     return result
@@ -516,12 +531,13 @@ export class OfflineDownloadStore {
       this.remoteDirty = false
       return this.refresh()
     }
-    if (this.storage.readRevision) {
-      return this.storage.readRevision().then(revision => {
-        if (revision === this.knownRevision) return
-        return this.refresh()
-      })
-    }
+    return this.refreshIfChanged()
+  }
+
+  // A peer may have committed before its broadcast arrives. Check the stored revision
+  // under the account lock before deciding which bytes or index entries to delete.
+  private async refreshIfChanged() {
+    if (this.storage.readRevision && await this.storage.readRevision() === this.knownRevision) return
     return this.refresh()
   }
 
@@ -580,12 +596,16 @@ export class OfflineDownloadStore {
 
   /** Reconcile evicted audio bytes and clean up bytes left by an interrupted write or removal. */
   reconcile() {
-    return this.run(() => this.reconcileCurrent())
+    return this.run(async () => {
+      await this.refreshIfChanged()
+      await this.reconcileCurrent()
+    })
   }
 
   /** Removes one track whose audio bytes were evicted from Cache Storage on playback. */
   evictMissing(item: OfflineTrack) {
     return this.run(async () => {
+      await this.refreshIfChanged()
       const key = keyOf(item.track)
       const current = this.tracks[key]
       if (!current || current.cacheKey !== item.cacheKey) return

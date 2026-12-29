@@ -368,6 +368,51 @@ describe('queue limits', () => {
     expect(within(player).getByRole('button', { name: 'Undo' })).toBeInTheDocument()
   })
 
+  it.each([
+    { action: 'Play next', source: 'autoplayQueue', toIndex: 0 },
+    { action: 'Add to queue', source: 'queue', toIndex: 1 },
+  ] as const)('undoes $action from $source without losing the song or a later edit from another device', async ({ action, source, toIndex }) => {
+    const { services, socket } = fakeServices()
+    const before = [...entries('soft-signal'), ...entries('static-bloom'), ...entries('amber')]
+    const manual = entries('riverside')
+    socket.session.manual = manual
+    socket.session.autoplay = true
+    socket.session[source] = before
+    renderWithApp(<AppRoutes />, '/', services)
+    await userEvent.click(await screen.findByRole('button', { name: 'Queue' }))
+    const panel = within(await screen.findByRole('dialog', { name: 'Now Playing' }))
+    await userEvent.click(await panel.findByRole('button', { name: 'More options for Static Bloom' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: action }))
+    await waitFor(() => expect(socket.session.manual[toIndex]?.trackId).toBe(before[1]!.trackId))
+    expect(socket.session[source]).toEqual([before[0], before[2]])
+
+    const other = entries('night-swimming')[0]!
+    act(() => socket.serverApply({ type: 'enqueue', placement: 'last', tracks: [{ trackId: other.trackId, albumId: other.albumId, durationMs: other.durationMs }] }))
+    const added = socket.session.manual.at(-1)
+    await userEvent.click(await panel.findByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(socket.session.manual).toEqual([...manual, added]))
+    expect(socket.session[source]).toEqual(before)
+    expect(socket.commands).toEqual([
+      { type: 'moveInQueue', entryId: before[1]!.id, toList: 'manual', toIndex },
+      { type: 'undo', commandId: expect.any(String) },
+    ])
+  })
+
+  it('allows Play next from the current list even when the queue is full', async () => {
+    const { services, socket } = fakeServices()
+    const [song] = entries('static-bloom')
+    socket.session.manual = entries('riverside')
+    socket.session.queue = [song!, ...entries('soft-signal', QUEUE_LIMIT - 2)]
+    renderWithApp(<AppRoutes />, '/', services)
+    await userEvent.click(await screen.findByRole('button', { name: 'Queue' }))
+    const panel = within(await screen.findByRole('dialog', { name: 'Now Playing' }))
+    await userEvent.click(await panel.findByRole('button', { name: 'More options for Static Bloom' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Play next' }))
+    await waitFor(() => expect(socket.session.manual[0]).toEqual(song))
+    expect(socket.session.queue).toHaveLength(QUEUE_LIMIT - 2)
+    expect(panel.queryByText(/Not enough room in the queue/)).toBeNull()
+  })
+
   it('does not move, remove or play other entries after a full queue refuses a drop, promotion or history replay', async () => {
     const { services, socket } = fakeServices()
     socket.session.manual = entries('riverside', 2)
@@ -599,7 +644,7 @@ describe('dragging music to the queue and the player', () => {
     vi.restoreAllMocks()
   })
 
-  it('reports and skips an active-device engine error even while offline', async () => {
+  async function playWithEngineErrors() {
     const { services, socket } = fakeServices()
     const listeners = new Set<(event: EngineEvent) => void>()
     const fakeEngine: BrowserEngine = {
@@ -630,11 +675,26 @@ describe('dragging music to the queue and the player', () => {
     await playAlbum()
     await waitFor(() => expect(socket.session.current).not.toBeNull())
     const failedEntry = socket.session.current!
+    const fail = () => {
+      for (const listener of listeners) listener({ type: 'error', entryId: failedEntry.id, message: 'Decode failed.' })
+    }
+    return { socket, failedEntry, fail }
+  }
+
+  it('does not start the next song when decoding fails after a pause', async () => {
+    const { socket, failedEntry, fail } = await playWithEngineErrors()
+    act(() => socket.serverApply({ type: 'pause' }))
+    await act(async () => fail())
+    expect(socket.session.playing).toBe(false)
+    expect(socket.session.current).toEqual(failedEntry)
+    expect(socket.commands.map(command => command.type)).toEqual(['playTracks'])
+  })
+
+  it('reports and skips an active-device engine error even while offline', async () => {
+    const { socket, fail } = await playWithEngineErrors()
     // Drop the socket connection so connection !== 'online'.
     act(() => socket.serverEmit('disconnect', 'transport close'))
-    act(() => {
-      for (const listener of listeners) listener({ type: 'error', entryId: failedEntry.id, message: 'Decode failed.' })
-    })
+    act(fail)
     const player = screen.getByRole('region', { name: 'Player' })
     expect(await within(player).findByText(/Decode failed\. Skipped\./)).toBeInTheDocument()
   })

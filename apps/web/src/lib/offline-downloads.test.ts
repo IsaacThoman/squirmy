@@ -57,6 +57,43 @@ function setup() {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('offline downloads', () => {
+  it.each([
+    ['reading locks', { get locks(): never { throw new DOMException('Denied', 'SecurityError') } }],
+    ['requesting a lock', { locks: { request() { throw new DOMException('Denied', 'SecurityError') } } }],
+    ['awaiting a lock', { locks: { request: async () => { throw new DOMException('Denied', 'SecurityError') } } }],
+  ] as const)('keeps work serialized locally when the browser denies access while %s', async (_, browser) => {
+    vi.stubGlobal('navigator', browser)
+    const { store, storage, download } = setup()
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const read = vi.spyOn(storage, 'read').mockImplementationOnce(async () => {
+      await gate
+      return emptyDownloads
+    })
+    const first = store.load()
+    const second = store.load()
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    release()
+    await Promise.all([first, second])
+    expect(read).toHaveBeenCalledTimes(2)
+
+    await download(single)
+    await store.reconcile()
+    expect(downloadedTrack(store.getIndex(), song.id)).toBeDefined()
+  })
+
+  it('does not retry a failed write inside a granted lock or block subsequent work', async () => {
+    const request = vi.fn((_name: string, work: () => Promise<unknown>) => work())
+    vi.stubGlobal('navigator', { locks: { request } })
+    const { store, storage, download } = setup()
+    const write = vi.spyOn(storage, 'write').mockRejectedValueOnce(new Error('Quota exceeded'))
+    await expect(download(single)).rejects.toThrow('Quota exceeded')
+    expect(request).toHaveBeenCalledWith('squirmy-offline-meta-v1:alice', expect.any(Function))
+    expect(write).toHaveBeenCalledTimes(1)
+    await download(single)
+    expect(downloadedTrack(store.getIndex(), song.id)).toBeDefined()
+  })
+
   it.each(['plex', 'emby'] as const)('saves audio and timed lyrics from %s without persisting a signed URL', async kind => {
     vi.stubGlobal('Blob', Blob)
     const baseUrl = 'https://music.example.com/proxy'
@@ -221,6 +258,50 @@ describe('offline downloads', () => {
     expect([...responses.keys()]).toEqual(['/.squirmy-offline-audio/bob/kept'])
   })
 
+  it('keeps audio downloaded by another tab between loading and idle cleanup', async () => {
+    const { storage, download } = setup()
+    let revision = 0
+    storage.readRevision = async () => revision
+    const idle = new OfflineDownloadStore('alice', storage)
+    await idle.load()
+    await download(single)
+    revision++
+    await idle.reconcile()
+
+    const saved = downloadedTrack(await storage.read(), song.id)!
+    expect(await (await idle.audio(saved))?.text()).toBe('music')
+    expect(downloadedTrack(idle.getIndex(), song.id)).toEqual(saved)
+  })
+
+  it('does not evict a replacement download after a cache miss on an older copy', async () => {
+    const { store, storage, download } = setup()
+    await download(single)
+    const stale = new OfflineDownloadStore('alice', storage)
+    await stale.load()
+    const original = downloadedTrack(stale.getIndex(), song.id)!
+    await store.removeTrack(song)
+    await download(single)
+    const replacement = downloadedTrack(store.getIndex(), song.id)!
+    expect(replacement.cacheKey).not.toBe(original.cacheKey)
+
+    await stale.evictMissing(original)
+    expect(downloadedTrack(await storage.read(), song.id)).toEqual(replacement)
+  })
+
+  it('keeps a valid download when Cache Storage temporarily fails to read it', async () => {
+    const { store, cache, download } = setup()
+    await download(single)
+    const remote = vi.fn(async () => descriptor)
+    const resolver = new OfflinePlayback(store)
+    cache.match.mockRejectedValueOnce(new Error('Temporary read failure'))
+    await expect(resolver.resolve(request, remote, false)).resolves.toEqual(descriptor)
+    await store.load()
+    const saved = downloadedTrack(store.getIndex(), song.id)
+    expect(saved).toBeDefined()
+    expect(await (await store.audio(saved!))?.text()).toBe('music')
+    resolver.dispose()
+  })
+
   it('resolves a Blob URL without a network request and falls back online after removal', async () => {
     const { store, download } = setup()
     await download(single)
@@ -374,6 +455,10 @@ describe('offline downloads', () => {
     expect(readLyricsSpy).toHaveBeenCalledOnce()
     // Subsequent peek is synchronous from memory cache.
     expect(restored.peekLyrics(restoredSong)).toEqual(lyricsFor(song.id))
+
+    readSpy.mockClear()
+    await restored.reconcile()
+    expect(readSpy).not.toHaveBeenCalled()
 
     // Focus sync without BroadcastChannel checks only the revision integer (no full read!).
     vi.stubGlobal('BroadcastChannel', undefined)

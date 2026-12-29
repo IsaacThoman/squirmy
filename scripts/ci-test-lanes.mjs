@@ -4,10 +4,22 @@
 // workspace added in the future.
 import { spawnSync } from 'node:child_process'
 import { existsSync, globSync, readFileSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildSubsetTaskGraph, discoverWorkspaces, runTaskGraph } from './run-workspaces.mjs'
 
 const defaultRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+export const MAX_BUILD_CONCURRENCY = 4
+export const PREREQ_BUILD_WORKSPACES = [
+  '@squirmy/contracts',
+  '@squirmy/client-core',
+  '@squirmy/provider-kit',
+  '@squirmy/adapter-mock',
+  '@squirmy/adapter-cold-storage',
+  '@squirmy/speaker',
+]
 
 export const LANES = {
   server: {
@@ -16,6 +28,7 @@ export const LANES = {
     // Both adapters invoke ffmpeg in their test suites; run on the final server shard.
     extraOnLastShard: ['@squirmy/adapter-cold-storage', '@squirmy/adapter-mock'],
     builds: ['build:packages', 'build:adapters', 'build:speaker'],
+    parallelBuildWorkspaces: PREREQ_BUILD_WORKSPACES,
   },
   web: {
     // Keep `workspaces` intact for downstream workspace coverage and routing contracts.
@@ -34,6 +47,7 @@ export const LANES = {
       '@squirmy/provider-kit',
     ],
     builds: ['build:packages', 'build:adapters', 'build:speaker'],
+    parallelBuildWorkspaces: PREREQ_BUILD_WORKSPACES,
   },
 }
 
@@ -168,6 +182,33 @@ export function shardFiles(files, index, total) {
   return selected
 }
 
+/** Caps prerequisite build parallelism at `min(availableParallelism(), 4)`. */
+export function resolveBuildConcurrency(available = os.availableParallelism()) {
+  const parsed = Math.floor(Number(available))
+  return Math.min(Number.isFinite(parsed) && parsed >= 1 ? parsed : 1, MAX_BUILD_CONCURRENCY)
+}
+
+/** Runs the exact prerequisite workspace build subset via `scripts/run-workspaces.mjs`. */
+export async function runPrerequisiteBuilds(
+  workspaceNames,
+  { repoRoot = defaultRoot, concurrency = resolveBuildConcurrency(), executor, logger = console } = {},
+) {
+  const tasks = buildSubsetTaskGraph(discoverWorkspaces(repoRoot), workspaceNames)
+  const limit = resolveBuildConcurrency(concurrency)
+  logger.log(`[ci-test-lanes] Building ${tasks.size} prerequisite workspaces (concurrency=${limit})`)
+  const summary = await runTaskGraph(tasks, {
+    concurrency: limit,
+    rootDir: repoRoot,
+    ...(executor ? { executor } : {}),
+    logger,
+  })
+  if (!summary.ok) {
+    const failedResult = summary.results.find(result => result.status === 'failed' && result.code !== 0)
+    return { ok: false, exitCode: failedResult?.code ?? 1, concurrency: limit, tasks, summary }
+  }
+  return { ok: true, exitCode: 0, concurrency: limit, tasks, summary }
+}
+
 function runNpm(args, cwd) {
   const npmExecPath = process.env.npm_execpath
   const result = npmExecPath
@@ -177,14 +218,17 @@ function runNpm(args, cwd) {
   if (result.status !== 0) process.exit(result.status ?? 1)
 }
 
-function main() {
+async function main() {
   const args = process.argv.slice(2)
   const lane = args[0]
 
   const { testable } = verifyWorkspaceCoverage(defaultRoot)
   if (lane === '--verify') {
     const serverFiles = discoverServerTestFiles(defaultRoot)
-    console.log(`[ci-test-lanes] Verified ${testable.size} testable workspaces and ${serverFiles.length} server test files.`)
+    const prereqTasks = buildSubsetTaskGraph(discoverWorkspaces(defaultRoot), PREREQ_BUILD_WORKSPACES)
+    console.log(
+      `[ci-test-lanes] Verified ${testable.size} testable workspaces, ${serverFiles.length} server test files, and ${prereqTasks.size} prerequisite builds.`,
+    )
     return
   }
 
@@ -204,8 +248,13 @@ function main() {
   }
 
   const config = LANES[lane]
-  for (const script of config.builds) {
-    runNpm(['run', script], defaultRoot)
+  if (config.parallelBuildWorkspaces) {
+    const build = await runPrerequisiteBuilds(config.parallelBuildWorkspaces, { repoRoot: defaultRoot })
+    if (!build.ok) process.exit(build.exitCode)
+  } else {
+    for (const script of config.builds) {
+      runNpm(['run', script], defaultRoot)
+    }
   }
 
   if (lane === 'server') {
@@ -241,5 +290,8 @@ function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main()
+  main().catch(error => {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exit(1)
+  })
 }
