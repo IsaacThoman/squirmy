@@ -1921,11 +1921,16 @@ export class SessionClient {
     // resolves. A preload promoted to current has already left the engine's next slot.
     const obsolete = changed && this.preloadTarget !== null && this.preloadTarget !== current.id
     this.refreshPreload = false
+    const token = ++this.preloadToken
+    if (!next || obsolete) {
+      // An engine already over the boundary can synchronously report the old
+      // preload as playing. Keep its identity until that callback has run.
+      engine.preload(null)
+      if (token !== this.preloadToken || this.local.current?.id !== current.id) return
+    }
     this.preloadTarget = next?.id ?? null
     this.preloadTrackId = next?.trackId ?? null
-    const token = ++this.preloadToken
-    if (!next) return engine.preload(null)
-    if (obsolete) engine.preload(null)
+    if (!next) return
     const nextFromManual = peeked!.fromManual
     this.describe(next).then(
       descriptor => {

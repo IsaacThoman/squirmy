@@ -2402,6 +2402,23 @@ describe('SessionClient engine', () => {
     expect(engine.loaded).toMatchObject({ entryId: second, url: expect.stringContaining(track(4)) })
   })
 
+  it('loads the corrected recording if clearing a preload synchronously reports crossing into the old one', async () => {
+    const { server, engine, client, settle } = await playingHere()
+    const second = engine.preloaded!.entryId
+    const preload = engine.preload.bind(engine)
+    // MseEngine reports the crossed boundary before accepting a preload change.
+    engine.preload = request => {
+      if (!request && engine.preloaded?.entryId === second) return engine.finish()
+      preload(request)
+    }
+    server.apply({ type: 'updateTracks', tracks: [{ trackId: track(2), id: track(4), durationMs: 200_000 }] })
+    await settle()
+    expect(client.getSnapshot().session.current?.trackId).toBe(track(4))
+    expect(server.session.current?.trackId).toBe(track(4))
+    expect(engine.loaded).toMatchObject({ entryId: second, url: expect.stringContaining(track(4)) })
+    expect(engine.preloaded?.url).toContain(track(3))
+  })
+
   it('keeps a usable preload through a same-entry refresh, then clears it if the queue changes', async () => {
     const { client, engine, resolvePlayback, settle } = await playingHere()
     const kept = engine.preloaded!
