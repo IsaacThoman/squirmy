@@ -3,11 +3,12 @@ import type {
   AlbumDetail, AlbumSummary, DetailQuery, ArtistSectionKey, ArtistSummary, LibraryItemsSort, LibrarySort, Lyrics, MixDetail, MixDiscoverResponse, MixSeed, MixSummary, Page, SearchResultKind, SearchResponse, SearchResults, TrackSummary, UpdateUserSettings, UserSettings,
 } from '@squirmy/contracts';
 import { queryKeys } from '@squirmy/contracts/runtime';
-import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type Query, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSignedInApi, type Api } from '../account/AccountProvider';
 import { albumPlaceholder, awaitsTrackList, findAlbumSummary, playlistPlaceholder, trackListWaitMs } from './albums';
 import { artistPlaceholder, findArtistSummary, pendingArtistFollowMs } from './artists';
+import { persistConfirmed } from './confirmed';
 import { useFollowPending } from './followPending';
 import { handedOff } from './handoff';
 import { enqueuePrefetch } from './prefetchQueue';
@@ -841,28 +842,65 @@ export function useRatingsEnabled(): boolean {
   }).data ?? false;
 }
 
-/** Saves settings, showing the change at once and rolling it back if the server refuses. */
-const settingsMutationKey = ['settings', 'update'] as const;
+type SettingsEdits = {
+  confirmed: UserSettings | undefined;
+  pending: Set<{ change: UpdateUserSettings }>;
+  release: () => void;
+};
 
+const settingsEdits = new WeakMap<Query<UserSettings>, SettingsEdits>();
+
+// All settings screens share one query. A second edit can start while the first
+// is still on screen, so only the first edit can take its baseline from the cache.
+function editSettings(client: QueryClient, query: Query<UserSettings>, change: UpdateUserSettings) {
+  let edits = settingsEdits.get(query);
+  if (!edits) {
+    edits = {
+      confirmed: query.state.data,
+      pending: new Set(),
+      release: persistConfirmed(client, query.queryKey, () => edits?.confirmed),
+    };
+    settingsEdits.set(query, edits);
+  }
+  const edit = { change };
+  edits.pending.add(edit);
+  const previous = query.state.data;
+  if (previous) client.setQueryData(query.queryKey, { ...previous, ...change });
+
+  return (settings?: UserSettings) => {
+    if (client.getQueryCache().get(query.queryHash) !== query || !edits.pending.delete(edit)) return false;
+    if (settings) edits.confirmed = settings;
+    if (!edits.pending.size) {
+      edits.release();
+      settingsEdits.delete(query);
+      if (edits.confirmed) client.setQueryData(query.queryKey, edits.confirmed);
+    } else if (!settings && edits.confirmed) {
+      // A refusal rolls back its own fields while later edits remain visible.
+      const remaining = [...edits.pending].map(item => item.change);
+      client.setQueryData(query.queryKey, Object.assign({}, edits.confirmed, ...remaining));
+    }
+    return true;
+  };
+}
+
+/** Saves settings, showing the change at once and rolling it back if the server refuses. */
 export function useUpdateSettings() {
   const api = useSignedInApi();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: settingsMutationKey,
+    mutationKey: ['settings', 'update'],
     mutationFn: (change: UpdateUserSettings) => api!.userdata.updateSettings(change),
     onMutate: async change => {
-      await queryClient.cancelQueries({ queryKey: queryKeys.settings() });
-      const previous = queryClient.getQueryData<UserSettings>(queryKeys.settings());
-      if (previous) queryClient.setQueryData(queryKeys.settings(), { ...previous, ...change });
-      return { previous };
+      // Switching profiles clears the client, but pending mutations still finish. Keep the
+      // original query's identity even when its first settings response hasn't arrived yet.
+      const cache = queryClient.getQueryCache();
+      const query = cache.build<UserSettings>(queryClient, { queryKey: queryKeys.settings() });
+      await queryClient.cancelQueries({ queryKey: query.queryKey });
+      if (cache.get(query.queryHash) === query) return editSettings(queryClient, query, change);
     },
-    onError: (_error, _change, context) => {
-      if (context?.previous) queryClient.setQueryData(queryKeys.settings(), context.previous);
-    },
-    onSuccess: (settings, change) => {
-      // Changes made in quick succession (formats moved one place, then another) each show at
-      // once; an answer to an earlier one would put the list back until the last answer came.
-      if (queryClient.isMutating({ mutationKey: settingsMutationKey }) <= 1) queryClient.setQueryData(queryKeys.settings(), settings);
+    onError: (_error, _change, finish) => { finish?.(); },
+    onSuccess: (settings, change, finish) => {
+      if (!finish?.(settings)) return;
       const keys: (readonly unknown[])[] = [
         // Whether the server's music is in the library changes every list and page that says
         // what is in it. The server tells this phone too; the Library need not wait for that.
