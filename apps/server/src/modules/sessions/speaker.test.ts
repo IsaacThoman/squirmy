@@ -15,7 +15,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
 import { mediaFiles, recordings } from '../../database/schema.js'
-import { startRealtime } from '../../realtime/index.js'
+import { disconnectSockets, startRealtime } from '../../realtime/index.js'
 import { makeSplitTone } from '../../test/audio.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createLibraryRoot, createUser } from '../../test/factories.js'
@@ -102,7 +102,7 @@ describe('a Squirmy speaker', () => {
     return { user, token }
   }
 
-  function speaker(token: string, id: string): { speaker: Speaker; sink: FakeSink } {
+  function speaker(token: string, id: string, onSignedOut = () => {}): { speaker: Speaker; sink: FakeSink } {
     const sink = new FakeSink(now)
     const engine = new PcmEngine({
       decoder: ffmpegDecoder(),
@@ -116,8 +116,7 @@ describe('a Squirmy speaker', () => {
     })
     const created = startSpeaker({
       server: url, token, device: { id, name: 'Living room', kind: 'speaker' }, engine, now,
-      onSignedOut: () => {}, onLog: () => {}, reportIntervalMs: 3_600_000,
-      socket: (server, auth) => connect(server, { path: '/socket.io', transports: ['websocket'], reconnection: false, autoConnect: false, auth: { token: auth } }),
+      onSignedOut, onLog: () => {}, reportIntervalMs: 3_600_000,
     })
     running.push(created)
     return { speaker: created, sink }
@@ -140,6 +139,40 @@ describe('a Squirmy speaker', () => {
       await new Promise((resolve) => setTimeout(resolve, 2))
     }
   }
+
+  it('rejoins after the server closes its socket and still follows the phone', async () => {
+    const { user, token } = await signIn('ios')
+    const auth = await createSession(db, { userId: user.id, clientKind: 'speaker' })
+    const id = 'speaker-reconnect-test'
+    const { speaker: living } = speaker(auth.token, id)
+    const remote = phone(token)
+    await eventually(() => expect(remote.getSnapshot().devices.some(device => device.id === id)).toBe(true))
+    const previous = living.socket.id
+
+    // A role change closes the socket but leaves the session valid.
+    await disconnectSockets(user.id, { only: auth.sessionId })
+    await eventually(() => {
+      expect(living.socket.id).not.toBe(previous)
+      expect(living.client.getSnapshot().connection).toBe('online')
+    }, 3000)
+    remote.dispatch({ type: 'transfer', deviceId: id })
+    await eventually(() => expect(living.client.getSnapshot().isActiveDevice).toBe(true))
+  })
+
+  it('returns to pairing when the phone revokes the speaker session', async () => {
+    const { user, token } = await signIn('ios')
+    const auth = await createSession(db, { userId: user.id, clientKind: 'speaker' })
+    let signedOut = false
+    const { speaker: living } = speaker(auth.token, 'speaker-revoke-test', () => { signedOut = true })
+    await eventually(() => expect(living.client.getSnapshot().connection).toBe('online'))
+
+    const response = await app.inject({
+      method: 'DELETE', url: `/api/v1/auth/sessions/${auth.sessionId}`, headers: { authorization: `Bearer ${token}` },
+    })
+    expect(response.statusCode).toBe(200)
+    await eventually(() => expect(signedOut).toBe(true), 3000)
+    expect(living.socket.connected).toBe(false)
+  })
 
   for (const format of ['flac', 'alac'] as const) {
     it(`appears as a speaker, takes the session and plays the queue gaplessly (${format === 'flac' ? 'originals' : 'flac_mp4'})`, async () => {
