@@ -471,8 +471,8 @@ describe('repository and workflow contracts', () => {
       ['typecheck', 'Typecheck', 'typecheck'],
       ['build', 'Build', 'build'],
       ['docs', 'Docs', 'docs'],
-      ['test-server', 'Tests \\(server \\$\\{\\{ matrix\\.shard \\}\\}/2\\)', 'test_server'],
-      ['test-web', 'Tests \\(web\\)', 'test_web'],
+      ['test-server', 'Tests \\(server \\$\\{\\{ matrix\\.shard \\}\\}/3\\)', 'test_server'],
+      ['test-web', 'Tests \\(web \\$\\{\\{ matrix\\.shard \\}\\}/2\\)', 'test_web'],
       ['test-client', 'Tests \\(mobile & packages\\)', 'test_client'],
       ['image', 'Docker image', 'image'],
     ]
