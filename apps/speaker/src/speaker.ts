@@ -141,7 +141,11 @@ export function startSpeaker(options: SpeakerOptions): Speaker {
   const applySettings = (settings: UserSettings) => {
     client.setNormalization(settings.normalization)
     client.setNormalizationTarget(settings.normalizationTarget)
-    if (!options.quality) quality = settings.qualityWifi
+    if (!options.quality && quality !== settings.qualityWifi) {
+      quality = settings.qualityWifi
+      // Resolved streams include the old quality. Leave the current song playing.
+      client.forgetPlayback()
+    }
   }
   const loadSettings = () => api.userdata.settings().then(applySettings, (error: unknown) => onLog('Could not read the account’s settings', error))
   const settingsKey = queryKeys.settings()[0]
