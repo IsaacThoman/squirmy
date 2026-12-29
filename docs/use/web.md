@@ -86,7 +86,9 @@ Click **Devices** in the player bar to move playback to **This browser** (**Play
 
 Open **Devices → Listen together → Start listening together** to invite others on your server by link or direct invite. The host controls playback and sets **Who can add songs** (**Everyone** or **Only me**). See [Playback](../server/playback.md).
 
-**Settings** also holds browser-local **Appearance** options (theme mode, display density, color theme, and **Override background blurs** to use your theme's background instead of blurred artwork on collection and Now Playing screens), [scrobbling](../server/integrations.md) and **Share listening activity** (for the sidebar's **Listening now**), [Share links](./sharing.md), [Subsonic app passwords](../server/subsonic.md), [webhooks and API tokens](../server/integrations.md), and the **Admin panel**.
+**Settings** also holds browser-local **Appearance** options (theme mode, display density, color theme, and **Use solid backgrounds**), [scrobbling](../server/integrations.md) and **Share listening activity** (for the sidebar's **Listening now**), [Share links](./sharing.md), [Subsonic app passwords](../server/subsonic.md), [webhooks and API tokens](../server/integrations.md), and the **Admin panel**.
+
+Turn on **Settings → Appearance → Use solid backgrounds** to use your theme's background on collection pages and in Now Playing when the visualizer is off.
 
 ## Importing and exporting listening history
 

@@ -315,7 +315,7 @@ function AccentColorSection() {
   </Section>;
 }
 
-/** App background presets, a native custom colour picker and the blur-override switch. */
+/** App background presets, a native custom colour picker and the solid background switch. */
 function BackgroundColorSection() {
   const colors = useColors();
   const appearance = useAppearance();
@@ -323,7 +323,7 @@ function BackgroundColorSection() {
   const fallback = appearance === 'dark' ? '#000000' : '#FFFFFF';
   const currentHex = resolveBackgroundHex(background.color, appearance, fallback);
   const presets = backgroundPresetsForPlatform();
-  return <Section title={backgroundColorTitle} footer={<Footer>{backgroundColorNote(background.overrideBackdrop)}</Footer>}>
+  return <Section title={backgroundColorTitle} footer={<Footer>{backgroundColorNote}</Footer>}>
     <ColorSwatches
       value={isCustomBackgroundHex(background.color) ? '' : background.color}
       onChange={color => setBackgroundColor({ color })}
@@ -343,6 +343,7 @@ function BackgroundColorSection() {
         if (hex) setBackgroundColor({ color: hex });
       }}
     />
+    {background.color !== 'default' && <Button label="Reset to Default" onPress={() => setBackgroundColor({ color: 'default' })} />}
     <Toggle
       isOn={background.overrideBackdrop}
       onIsOnChange={overrideBackdrop => setBackgroundColor({ overrideBackdrop })}

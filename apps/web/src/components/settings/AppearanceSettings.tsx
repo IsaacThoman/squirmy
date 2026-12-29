@@ -90,8 +90,8 @@ export function AppearanceSettings() {
       </div>
       <Row
         htmlFor={overrideId}
-        label="Override background blurs"
-        description="Use your theme’s background on album, artist, playlist, mix and Now Playing screens instead of blurred artwork."
+        label="Use solid backgrounds"
+        description="Use your theme’s background on collection pages and in Now Playing when the visualizer is off."
       >
         <Switch id={overrideId} checked={appearance.overrideBackdrop} onCheckedChange={setOverrideBackdrop} />
       </Row>

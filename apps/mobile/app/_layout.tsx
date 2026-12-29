@@ -24,8 +24,8 @@ import { noScrollEdgeEffects } from '../src/scrollEdgeEffects';
 import { StreamingCacheProvider } from '../src/streamingCache/StreamingCacheProvider';
 import { SystemSurfaces } from '../src/surfaces/SystemSurfaces';
 import { AppBackPolicy, KeyboardBack } from '../src/systemBack';
-import { isDarkColor } from '../src/backgroundShades';
-import { iosSheetColors, useColors } from '../src/theme';
+import { useBackgroundColor } from '../src/backgroundColor';
+import { AppBackground, iosSheetColors, useAppearance, useColors } from '../src/theme';
 import { WatchCompanion } from '../src/watch/WatchCompanion';
 
 // Sheets opened by a link or a restored route still get the tabs beneath them.
@@ -53,12 +53,18 @@ if (process.env.EXPO_PUBLIC_SQUIRMY_BENCH === '1') {
 }
 
 export default function RootLayout() {
-  return <MaterialThemeProvider><Root /></MaterialThemeProvider>;
+  const { color } = useBackgroundColor();
+  // Native alerts and forms always use the system's surfaces, even with a custom page colour.
+  const { accent } = useColors();
+  useEffect(() => {
+    if (Platform.OS === 'ios' && !Platform.isTV) (require('../modules/menus') as typeof import('../modules/menus')).setWindowTint(accent);
+  }, [accent]);
+  return <AppBackground value={color}><MaterialThemeProvider><Root /></MaterialThemeProvider></AppBackground>;
 }
 
 function Root() {
   const colors = useColors();
-  const darkBackground = isDarkColor(colors.background);
+  const darkBackground = useAppearance() === 'dark';
   const theme = darkBackground ? DarkTheme : DefaultTheme;
   const [queryClient] = useState(createQueryClient);
 
@@ -129,11 +135,6 @@ function Routes() {
       }
     }
   }, [restoring]);
-  // iPhone and iPad: alerts, confirmations and text fields take the accent, not system blue.
-  useEffect(() => {
-    if (Platform.OS === 'ios' && !Platform.isTV) (require('../modules/menus') as typeof import('../modules/menus')).setWindowTint(colors.accent);
-  }, [colors.accent]);
-
   const stackScreenOptions = useMemo(() => ({
     headerShown: false,
     contentStyle: { backgroundColor: colors.background },

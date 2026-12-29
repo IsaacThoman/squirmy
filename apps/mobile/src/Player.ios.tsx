@@ -583,7 +583,7 @@ function NowPlaying() {
         <Animated.View style={[styles.page, { width, height }, pageStyle]}>
           <StageView style={styles.stage}>
           {/* The cover's colours, as behind its album's page and following the same Appearance settings, or
-            * the user's app background colour when Override Background Blurs is on. */}
+            * the user's app background colour when Use Solid Backgrounds is on. */}
           <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
             {overrideBackdrop
               ? <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]} />

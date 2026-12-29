@@ -3,6 +3,7 @@ import {
   applyBackgroundToM3, backgroundPresets, contrastRatio, hexToHsv, hsvToHex, isDarkColor,
   normalizeBackgroundChoice, normalizeBackgroundHex, resolveBackgroundHex,
 } from './backgroundShades';
+import { appPalette } from './material/palette';
 import { brandSeed, schemeFromSeed } from './material/scheme';
 
 describe('backgroundShades helpers', () => {
@@ -55,16 +56,22 @@ describe('applyBackgroundToM3', () => {
     },
   );
 
-  it.each(['#000000', '#FFFFFF', '#261447', '#FDF6E3', '#6B7280', '#D946EF'] as const)(
+  it.each(['#000000', '#FFFFFF', '#261447', '#FDF6E3', '#6B7280', '#D946EF', '#77727F', '#777777', '#757575', '#767676', '#75707F'] as const)(
     'adapts foreground and primary contrast for arbitrary custom hex %s',
     hex => {
       for (const appearance of ['light', 'dark'] as const) {
         const result = applyBackgroundToM3(light, dark, appearance, hex);
         expect(result.surface).toBe(hex);
         expect(isDarkColor(result.surface)).toBe(isDarkColor(hex));
-        expect(contrastRatio(result.onSurface, result.surface)).toBeGreaterThanOrEqual(4.5);
-        expect(contrastRatio(result.onSurfaceVariant, result.surface)).toBeGreaterThanOrEqual(4.5);
-        expect(contrastRatio(result.primary, result.surface)).toBeGreaterThanOrEqual(4.5);
+        const palette = appPalette(result, isDarkColor(hex));
+        for (const bg of [result.surface, result.surfaceContainer, result.surfaceContainerHigh, result.surfaceContainerHighest]) {
+          for (const fg of [result.onSurface, result.onSurfaceVariant, result.primary, result.error]) {
+            expect(contrastRatio(fg, bg), `${fg} on ${bg}`).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+        for (const bg of [result.surface, result.surfaceContainerHigh, result.secondaryContainer]) {
+          for (const fg of [palette.fadedTitle, palette.fadedCredit]) expect(contrastRatio(fg, bg)).toBeGreaterThanOrEqual(3);
+        }
       }
     },
   );

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { over } from './faded';
 
 const addEventListener = vi.fn(() => ({ remove: () => undefined }));
 vi.mock('react-native', () => ({
@@ -130,13 +131,22 @@ describe('the iPhone palette', () => {
   });
 
   it('adapts text and accent contrast for arbitrary custom hex backgrounds', () => {
-    for (const hex of ['#1A1026', '#FDF6E3', '#6B7280'] as const) {
+    for (const hex of ['#1A1026', '#FDF6E3', '#6B7280', '#777777', '#77727F', '#75707F', '#D946EF'] as const) {
       const p = palettesFor(false, false, 'purple', hex);
       for (const key of ['dark', 'light'] as const) {
         expect(p[key].background).toBe(hex);
-        expect(contrast(p[key].text, p[key].background)).toBeGreaterThanOrEqual(4.5);
-        expect(contrast(p[key].muted, p[key].background)).toBeGreaterThanOrEqual(4.5);
-        expect(contrast(p[key].accent, p[key].background)).toBeGreaterThanOrEqual(4.5);
+        for (const high of [false, true]) {
+          const colors = palettesFor(high, true, 'purple', hex)[key];
+          const selected = over(colors.selection, alpha(colors.selection) / 255, colors.background);
+          for (const bg of [colors.background, colors.surface, colors.floating, colors.sheet, colors.draggedRow, selected]) {
+            for (const fg of [colors.text, colors.muted, colors.accent, colors.quiet]) {
+              expect(contrast(fg, bg)).toBeGreaterThanOrEqual(4.5);
+            }
+            for (const fg of [colors.fadedTitle, colors.fadedCredit]) {
+              expect(contrast(over(fg, alpha(fg) / 255, bg), bg)).toBeGreaterThanOrEqual(3);
+            }
+          }
+        }
       }
     }
   });

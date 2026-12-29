@@ -1,3 +1,4 @@
+import { contrastRatio, over } from './faded';
 import type { M3Colors } from './material/scheme';
 import type { Palette } from './theme';
 
@@ -17,7 +18,7 @@ export type BackgroundPreset = {
 };
 
 export const backgroundPresets: readonly BackgroundPreset[] = [
-  { id: 'black', label: 'Pure Black', light: '#FFFFFF', dark: '#000000' },
+  { id: 'black', label: 'Pure', light: '#FFFFFF', dark: '#000000' },
   { id: 'slate', label: 'Slate', light: '#F4F4F6', dark: '#16161A' },
   { id: 'midnight', label: 'Midnight', light: '#EFF4FB', dark: '#0D1526' },
   { id: 'plum', label: 'Plum', light: '#F6F2FC', dark: '#191126' },
@@ -27,7 +28,7 @@ export const backgroundPresets: readonly BackgroundPreset[] = [
 
 export const backgroundPresetLabels: Record<BackgroundPresetId, string> = {
   default: 'Default',
-  black: 'Pure Black',
+  black: 'Pure',
   slate: 'Slate',
   midnight: 'Midnight',
   plum: 'Plum',
@@ -82,19 +83,7 @@ function mixHex(from: string, to: string, amount: number): string {
   return toHex(r1 + (r2 - r1) * amount, g1 + (g2 - g1) * amount, b1 + (b2 - b1) * amount);
 }
 
-function relativeLuminance(hex: string): number {
-  const [r, g, b] = rgbOf(hex).map(channel => {
-    const s = channel / 255;
-    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
-}
-
-/** WCAG 2.1 contrast ratio between two opaque `#RRGGBB` colours. */
-export function contrastRatio(a: string, b: string): number {
-  const [hi, lo] = [relativeLuminance(a), relativeLuminance(b)].sort((x, y) => y - x);
-  return (hi! + 0.05) / (lo! + 0.05);
-}
+export { contrastRatio };
 
 /** True when white text has at least as much contrast on `hex` as black text. */
 export function isDarkColor(hex: string): boolean {
@@ -114,6 +103,30 @@ function ensureContrast(from: string, toward: string, against: readonly string[]
     else low = mid;
   }
   return mixHex(from, toward, high);
+}
+
+/**
+ * Lift cards toward the foreground on near-black/white pages. Around mid-grey even pure
+ * white or black barely reads, so lift the entire ramp away from the foreground instead.
+ */
+function surfaceRamp(bg: string, dark: boolean, maxLift: number) {
+  const ink = dark ? '#FFFFFF' : '#000000';
+  const opposite = dark ? '#000000' : '#FFFFFF';
+  const toward = contrastRatio(ink, mixHex(bg, ink, maxLift)) >= 4.55 ? ink : opposite;
+  return (amount: number) => mixHex(bg, toward, amount);
+}
+
+/** Unavailable songs still have readable credits and actionable buttons. */
+export function fadedColors(title: string, credit: string, text: string, surfaces: string[], high = false) {
+  const adjust = (token: string) => {
+    const ratio = high ? 4.5 : 3.05;
+    if (token.length === 9) {
+      const alpha = parseInt(token.slice(7), 16) / 255;
+      if (surfaces.every(bg => contrastRatio(over(token, alpha, bg), bg) >= ratio)) return token;
+    }
+    return ensureContrast(token.slice(0, 7), text, surfaces, ratio);
+  };
+  return { fadedTitle: adjust(title), fadedCredit: adjust(credit) };
 }
 
 /** Resolves `choice` to an opaque `#RRGGBB` colour for `appearance`, using `fallback` for `'default'`. */
@@ -138,26 +151,31 @@ export function deriveIosPalette(
   const dark = isDarkColor(bg);
   const source = dark ? darkBase : lightBase;
   const target = dark ? '#FFFFFF' : '#000000';
-  const surface = mixHex(bg, target, dark ? 0.11 : 0.055);
-  const sheet = mixHex(bg, target, dark ? 0.08 : 0.03);
-  const draggedRow = mixHex(bg, target, dark ? 0.15 : 0.08);
-  const floatingBase = mixHex(bg, target, dark ? 0.12 : 0.03);
+  const lift = surfaceRamp(bg, dark, dark ? 0.15 : 0.08);
+  const surface = lift(dark ? 0.11 : 0.055);
+  const sheet = lift(dark ? 0.08 : 0.03);
+  const draggedRow = lift(dark ? 0.15 : 0.08);
+  const floatingBase = lift(dark ? 0.12 : 0.03);
   const floating = opaque ? floatingBase : `${floatingBase}${dark ? 'D9' : 'E6'}`;
-
-  const text = contrastRatio(source.text, bg) >= 7
-    ? source.text
-    : contrastRatio('#FFFFFF', bg) >= contrastRatio('#000000', bg) ? '#FFFFFF' : '#000000';
+  // The current song's translucent highlight must leave enough contrast for its label.
+  const alpha = parseInt(source.selection.slice(7), 16) / 255;
+  const selection = contrastRatio(target, over(source.selection, alpha, bg)) >= 4.55
+    ? source.selection
+    : (dark ? '#000000' : '#FFFFFF') + source.selection.slice(7);
+  const surfaces = [bg, surface, sheet, draggedRow, floatingBase, over(selection, alpha, bg)];
+  const text = surfaces.every(color => contrastRatio(source.text, color) >= 7) ? source.text : target;
   const textTarget = high ? 7 : 4.55;
-  const muted = ensureContrast(source.muted, text, [bg, surface], textTarget);
-  const quiet = ensureContrast(source.quiet, text, [bg, surface], high ? 7 : 4.55);
-  const sliderTrack = ensureContrast(source.sliderTrack, text, [bg, sheet], 3.05);
-  const accent = ensureContrast(source.accent, text, [bg], high ? 7 : 4.55);
-  const nowPlaying = ensureContrast(source.nowPlaying, text, [bg], high ? 7 : 4.55);
-  const danger = ensureContrast(source.danger, text, [bg], 4.55);
+  const muted = ensureContrast(source.muted, text, surfaces, textTarget);
+  const quiet = ensureContrast(source.quiet, text, surfaces, textTarget);
+  const sliderTrack = ensureContrast(source.sliderTrack, text, surfaces, 3.05);
+  const accent = ensureContrast(source.accent, text, surfaces, textTarget);
+  const nowPlaying = ensureContrast(source.nowPlaying, text, surfaces, textTarget);
+  const danger = ensureContrast(source.danger, text, surfaces, 4.55);
   const onAccent = contrastRatio('#FFFFFF', accent) >= 3 ? '#FFFFFF' : '#000000';
 
   return {
     ...source,
+    ...fadedColors(source.fadedTitle, source.fadedCredit, text, surfaces, high),
     background: bg,
     surface,
     sheet,
@@ -173,7 +191,7 @@ export function deriveIosPalette(
     onAccent,
     nowPlaying,
     danger,
-    selection: `${accent.slice(0, 7)}${high ? (dark ? '33' : '26') : (dark ? '1F' : '17')}`,
+    selection,
   };
 }
 
@@ -192,26 +210,25 @@ export function applyBackgroundToM3(
   const bg = resolveBackgroundHex(choice, appearance, fallback);
   const dark = isDarkColor(bg);
   const base = dark ? baseDark : baseLight;
-  const liftTarget = dark ? '#FFFFFF' : '#000000';
-
+  const lift = surfaceRamp(bg, dark, dark ? 0.17 : 0.10);
   const surfaceContainerLowest = dark ? mixHex(bg, '#000000', 0.25) : mixHex(bg, '#FFFFFF', 0.6);
-  const surfaceContainerLow = mixHex(bg, liftTarget, dark ? 0.045 : 0.025);
-  const surfaceContainer = mixHex(bg, liftTarget, dark ? 0.075 : 0.045);
-  const surfaceContainerHigh = mixHex(bg, liftTarget, dark ? 0.115 : 0.07);
-  const surfaceContainerHighest = mixHex(bg, liftTarget, dark ? 0.155 : 0.10);
-  const surfaceDim = dark ? bg : mixHex(bg, '#000000', 0.08);
-  const surfaceBright = dark ? mixHex(bg, '#FFFFFF', 0.17) : bg;
+  const surfaceContainerLow = lift(dark ? 0.045 : 0.025);
+  const surfaceContainer = lift(dark ? 0.075 : 0.045);
+  const surfaceContainerHigh = lift(dark ? 0.115 : 0.07);
+  const surfaceContainerHighest = lift(dark ? 0.155 : 0.10);
+  const surfaceDim = dark ? bg : lift(0.08);
+  const surfaceBright = dark ? lift(0.17) : bg;
 
-  const surfaces = [bg, surfaceContainerLow, surfaceContainer, surfaceContainerHigh];
+  const surfaces = [bg, surfaceContainerLow, surfaceContainer, surfaceContainerHigh, surfaceContainerHighest, surfaceDim, surfaceBright];
   const onSurface = surfaces.every(surface => contrastRatio(base.onSurface, surface) >= 7)
     ? base.onSurface
-    : dark ? '#FFFFFF' : '#141218';
+    : dark ? '#FFFFFF' : '#000000';
   const onSurfaceVariant = ensureContrast(base.onSurfaceVariant, onSurface, surfaces, 4.55);
-  const primary = ensureContrast(base.primary, onSurface, [bg, surfaceContainer, surfaceContainerHigh], 4.55);
-  const onPrimary = contrastRatio(base.onPrimary, primary) >= 4.5
-    ? base.onPrimary
-    : contrastRatio('#FFFFFF', primary) >= contrastRatio('#000000', primary) ? '#FFFFFF' : '#000000';
-  const outline = ensureContrast(mixHex(bg, onSurface, 0.35), onSurface, [bg], 3.05);
+  const primary = ensureContrast(base.primary, onSurface, surfaces, 4.55);
+  const error = ensureContrast(base.error, onSurface, surfaces, 4.55);
+  const foreground = (original: string, fill: string) => contrastRatio(original, fill) >= 4.5
+    ? original : isDarkColor(fill) ? '#FFFFFF' : '#000000';
+  const outline = ensureContrast(mixHex(bg, onSurface, 0.35), onSurface, surfaces, 3.05);
   const outlineVariant = mixHex(bg, onSurface, dark ? 0.18 : 0.16);
 
   return {
@@ -230,7 +247,9 @@ export function applyBackgroundToM3(
     surfaceContainerHigh,
     surfaceContainerHighest,
     primary,
-    onPrimary,
+    onPrimary: foreground(base.onPrimary, primary),
+    error,
+    onError: foreground(base.onError, error),
     outline,
     outlineVariant,
   };

@@ -10,7 +10,7 @@ import { KeyboardAvoidingView, StyleSheet, useWindowDimensions } from 'react-nat
 import { isAccessibilitySize } from './fontScale';
 import { hitShape, plainButton, Symbol } from './native/Controls';
 import { changeSheetPath } from './sheetPath';
-import { iosSheetColors, useAppearance, useColors, type Palette } from './theme';
+import { AppBackground, iosSheetColors, useAppearance, useColors, type Palette } from './theme';
 
 /*
  * iOS only (imported by `.ios` files and the iOS-only account screens): a sheet as the system
@@ -63,14 +63,16 @@ export function SheetStack({ pages, children }: { pages?: (page: string) => Reac
   // The form is hosted in a React Native view, which is what has to make room for the keyboard.
   return <KeyboardAvoidingView behavior="padding" style={styles.page}>
     <Host style={styles.page}>
-      <SheetNav.Provider value={navValue}>
-        <NavigationStack path={path} onPathChange={to => dispatch({ type: 'pop', to })}>
-          {children}
-          {pages && destinations.map(page => <NavigationDestination key={page} value={page}>
-            <Group modifiers={[onDisappear(() => dispatch({ type: 'disappear', page }))]}>{pages(page)}</Group>
-          </NavigationDestination>)}
-        </NavigationStack>
-      </SheetNav.Provider>
+      <AppBackground value="default">
+        <SheetNav.Provider value={navValue}>
+          <NavigationStack path={path} onPathChange={to => dispatch({ type: 'pop', to })}>
+            {children}
+            {pages && destinations.map(page => <NavigationDestination key={page} value={page}>
+              <Group modifiers={[onDisappear(() => dispatch({ type: 'disappear', page }))]}>{pages(page)}</Group>
+            </NavigationDestination>)}
+          </NavigationStack>
+        </SheetNav.Provider>
+      </AppBackground>
     </Host>
   </KeyboardAvoidingView>;
 }

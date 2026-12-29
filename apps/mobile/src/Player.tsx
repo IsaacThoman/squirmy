@@ -219,7 +219,7 @@ function NowPlaying() {
   // Compute only the backdrop needed for the active page so switching tracks on Lyrics or Queue
   // never builds a second unused glow bitmap. The queue sits on a quieter field (no glows, and in
   // dark less chroma); lyrics fade into the gradient under the transport (`glows: 'art'`).
-  // When Override background blurs is on, Now Playing sits on the user's app background colour.
+  // When Use solid backgrounds is on, Now Playing sits on the user's app background colour.
   const shownBackdrop = useMemo<BackdropColors>(() => {
     if (overrideBackdrop) {
       const flat = appColors.surface;

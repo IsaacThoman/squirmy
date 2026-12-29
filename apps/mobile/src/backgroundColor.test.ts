@@ -69,12 +69,10 @@ describe('the app background colour setting', () => {
     expect(tv.useBackgroundColor()).toEqual({ color: 'default', overrideBackdrop: false });
   });
 
-  it('formats a concise summary and explanatory note', async () => {
-    const { backgroundColorNote, backgroundColorSummary } = await import('./backgroundColor');
+  it('formats a concise summary', async () => {
+    const { backgroundColorSummary } = await import('./backgroundColor');
     expect(backgroundColorSummary({ color: 'default', overrideBackdrop: false })).toBe('Default');
-    expect(backgroundColorSummary({ color: 'midnight', overrideBackdrop: true })).toBe('Midnight · Solid pages');
+    expect(backgroundColorSummary({ color: 'midnight', overrideBackdrop: true })).toBe('Midnight · Solid backgrounds');
     expect(backgroundColorSummary({ color: '#1A2B3C', overrideBackdrop: false })).toBe('#1A2B3C');
-    expect(backgroundColorNote(false)).toContain('Override Background Blurs');
-    expect(backgroundColorNote(true)).toContain('replaces artwork backdrops');
   });
 });

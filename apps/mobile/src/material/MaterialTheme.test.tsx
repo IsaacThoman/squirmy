@@ -16,7 +16,6 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('../accentColor', () => ({ useAccentColor: () => 'purple' }));
-vi.mock('../backgroundColor', () => ({ useBackgroundColor: () => ({ color: 'default', overrideBackdrop: false }), useOverridesBackdrop: () => false }));
 vi.mock('@expo/ui/jetpack-compose', () => ({
   get isDynamicColorAvailable() { return state.dynamicColor; },
   getMaterialColors: state.getMaterialColors,
@@ -141,4 +140,31 @@ describe('MaterialTheme lazy scheme resolution', () => {
     expect(accent).toMatch(/^#[0-9A-F]{6}$/);
     expect(state.schemeFromSeedCalls).toHaveLength(1);
   });
+});
+
+it.each(['dark', 'light'] as const)('keeps Now Playing readable when a fixed background opposes %s mode', async system => {
+  state.appearance = system;
+  const { AppBackground } = await import('../theme');
+  const { MaterialThemeProvider, ContentScheme, useM3Scheme, useArtworkScheme } = await import('./MaterialTheme');
+  const { coverBackdrop } = await import('../player/backdrop');
+  const { contrast } = await import('./scheme');
+  const artwork = { thumbhash: 'kDcKJwgnh4iKhYiAikenh4iIeKAYZ4sA', color: '#E07030' };
+  const fixed = system === 'dark' ? '#FFFFFF' : '#000000';
+  function Controls({ stops }: { stops: string[] }) {
+    const { colors } = useM3Scheme();
+    for (const bg of stops) {
+      expect(contrast(colors.onSurface, bg)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(colors.onSurfaceVariant, bg)).toBeGreaterThanOrEqual(4.5);
+    }
+    return null;
+  }
+  function Player() {
+    const { colors, dark } = useM3Scheme();
+    expect(colors.surface).toBe(fixed);
+    expect(dark).toBe(system === 'light');
+    const cover = useArtworkScheme(artwork)!;
+    const stops = coverBackdrop(artwork, cover, dark).colors;
+    return <ContentScheme artwork={artwork}><Controls stops={stops} /></ContentScheme>;
+  }
+  render(<AppBackground value={fixed}><MaterialThemeProvider><Player /></MaterialThemeProvider></AppBackground>);
 });

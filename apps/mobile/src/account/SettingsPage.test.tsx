@@ -222,8 +222,8 @@ vi.mock('../backgroundColor', () => ({
   backgroundColorAvailable: () => true,
   backgroundColorTitle: 'Background Color',
   customColorLabel: 'Custom Color',
-  overrideBackdropLabel: 'Override Background Blurs',
-  backgroundColorNote: () => '',
+  overrideBackdropLabel: 'Use Solid Backgrounds',
+  backgroundColorNote: 'Use your background color on collection pages.',
   backgroundPresetsForPlatform: () => ['default', 'slate', 'midnight', 'plum', 'forest', 'warm'],
   setBackgroundColor: (...args: unknown[]) => harness.setBackgroundColor(...args),
   useBackgroundColor: () => harness.backgroundColor,
@@ -752,7 +752,7 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     expect(harness.setBackgroundColor).toHaveBeenCalledWith({ color: 'midnight' });
     fireEvent.change(within(bgSection).getByLabelText('Custom Color'), { target: { value: '#1a2b3c' } });
     expect(harness.setBackgroundColor).toHaveBeenCalledWith({ color: '#1A2B3C' });
-    fireEvent.click(within(bgSection).getByRole('switch', { name: 'Override Background Blurs' }));
+    fireEvent.click(within(bgSection).getByRole('switch', { name: 'Use Solid Backgrounds' }));
     expect(harness.setBackgroundColor).toHaveBeenCalledWith({ overrideBackdrop: true });
     expect(screen.getByText('Blur')).toBeTruthy();
     expect(screen.getByText('Shuffle and Repeat')).toBeTruthy();
@@ -772,6 +772,8 @@ describe('SettingsPage & AccountPages external account gating (iOS)', () => {
     harness.backgroundColor = { color: 'midnight', overrideBackdrop: true };
     const ifaceOverridden = wrap(<InterfaceSettingsPage />);
     expect(screen.queryByText('Blur')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset to Default' }));
+    expect(harness.setBackgroundColor).toHaveBeenLastCalledWith({ color: 'default' });
     ifaceOverridden.unmount();
     harness.backgroundColor = { color: 'default', overrideBackdrop: false };
 

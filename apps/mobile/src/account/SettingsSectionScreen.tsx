@@ -16,7 +16,7 @@ import { closeSheet } from '../closeSheet';
 import { sentenceCase } from '../dialogButtons';
 import { isAccessibilitySize } from '../fontScale';
 import { Button, ButtonGroup, ListItem, M3Host, SectionHeader, Slider, Text, TextField, fonts, gutter, haptics, list, shape, useM3Colors } from '../material';
-import { useAppearance } from '../theme';
+import { useSystemAppearance } from '../theme';
 import { Icon } from '../ui';
 import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
 import { crossfadeOptions, smartTransitionsLabel } from '../player/engine/crossfade';
@@ -214,11 +214,13 @@ function LibrarySettingsScreen() {
 function AppearanceScreen() {
   const router = useRouter();
   const colors = useM3Colors();
-  const appearance = useAppearance();
+  const appearance = useSystemAppearance();
   const background = useBackgroundColor();
   const presets = backgroundPresetsForPlatform();
   const defaultHex = appearance === 'dark' ? '#141218' : '#FEF7FF';
   const currentHex = resolveBackgroundHex(background.color, appearance, colors.surface);
+  const [expanded, setExpanded] = useState(false);
+  const [hexError, setHexError] = useState(false);
   const [hexDraft, setHexDraft] = useState<string | null>(null);
   const [hsv, setHsv] = useState(() => hexToHsv(currentHex));
   const lastHex = useRef(currentHex);
@@ -233,14 +235,22 @@ function AppearanceScreen() {
     }));
   }
 
+  const clearDraft = () => {
+    setHexDraft(null);
+    setHexError(false);
+  };
+
+  // Only complete RGB values apply live. Three digits are usually half a six-digit entry.
+  const completeHex = (raw: string) => /^#?[0-9a-f]{6}$/i.test(raw.trim()) ? normalizeBackgroundHex(raw) : null;
   const pickHex = (raw: string) => {
     setHexDraft(raw);
-    const normalized = normalizeBackgroundHex(raw);
+    const normalized = completeHex(raw);
+    setHexError(!/^#?[0-9a-f]{0,6}$/i.test(raw.trim()));
     if (normalized) setBackgroundColor({ color: normalized });
   };
 
   const updateHsv = (next: { h: number; s: number; v: number }) => {
-    setHexDraft(null);
+    clearDraft();
     setHsv(next);
     setBackgroundColor({ color: hsvToHex(next.h, next.s, next.v) });
   };
@@ -264,7 +274,8 @@ function AppearanceScreen() {
               accessibilityState={{ checked: selected }}
               onPress={() => {
                 haptics.segmentTick();
-                setHexDraft(null);
+                clearDraft();
+                setExpanded(false);
                 setBackgroundColor({ color: preset });
               }}
               style={styles.swatchItem}
@@ -283,80 +294,90 @@ function AppearanceScreen() {
             </Pressable>;
           })}
         </View>
-      </View>
-      <Note>Presets adapt to light and dark mode; a custom color stays as chosen.</Note>
-    </View>
-
-    <View style={styles.section}>
-      <SectionHeader variant="list" title="Custom color" />
-      <View style={[styles.appearanceCard, { backgroundColor: colors.surfaceContainer }]}>
-        <View style={styles.customHeader}>
-          <View style={[styles.customPreview, { backgroundColor: currentHex, borderColor: colors.outlineVariant }]} />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          accessibilityLabel={customActive ? `Custom color, ${currentHex}` : 'Custom color'}
+          onPress={() => { clearDraft(); setExpanded(!expanded); }}
+          style={styles.customHeader}
+        >
+          <View style={[styles.customPreview, { backgroundColor: currentHex, borderColor: colors.outline }]} />
           <View style={styles.customField}>
-            <TextField
-              label="Hex color"
-              value={hexDraft ?? currentHex}
-              onChangeText={pickHex}
-              onBlur={() => setHexDraft(null)}
-              autoCapitalize="characters"
-              autoCorrect={false}
-              maxLength={7}
-              accessibilityLabel="Custom background hex color"
-              supportingText={customActive ? 'Custom background active' : 'Enter a 6-digit hex color or adjust below'}
+            <Text variant="bodyLargeEmphasized">Custom color</Text>
+            {customActive && <Text variant="bodyMedium" color={colors.onSurfaceVariant}>{currentHex}</Text>}
+          </View>
+          <Icon name={expanded ? 'chevron.up' : 'chevron.down'} size={24} color={colors.onSurfaceVariant} />
+        </Pressable>
+        {expanded && <>
+          <TextField
+            label="Hex color"
+            value={hexDraft ?? currentHex}
+            onChangeText={pickHex}
+            onBlur={() => {
+              if (hexDraft !== null && !completeHex(hexDraft)) setHexError(true);
+              else clearDraft();
+            }}
+            autoCapitalize="characters"
+            autoCorrect={false}
+            selectTextOnFocus
+            accessibilityLabel="Custom background hex color"
+            error={hexError}
+            supportingText={hexError ? 'Enter six hex digits, like #0D1526.' : 'Enter a 6-digit hex color or adjust below'}
+          />
+          <View style={styles.hsvRow}>
+            <View style={styles.sliderHeader}>
+              <Text variant="bodyMedium" color={colors.onSurfaceVariant}>Hue</Text>
+              <Text variant="labelMedium" color={colors.onSurfaceVariant}>{`${Math.round(hsv.h)}°`}</Text>
+            </View>
+            <Slider
+              value={hsv.h}
+              min={0}
+              max={360}
+              accessibilityLabel="Background hue"
+              valueDescription={`${Math.round(hsv.h)} degrees`}
+              onValueChange={h => updateHsv({ ...hsv, h })}
+            />
+            <View style={styles.sliderHeader}>
+              <Text variant="bodyMedium" color={colors.onSurfaceVariant}>Saturation</Text>
+              <Text variant="labelMedium" color={colors.onSurfaceVariant}>{`${Math.round(hsv.s * 100)}%`}</Text>
+            </View>
+            <Slider
+              value={hsv.s * 100}
+              min={0}
+              max={100}
+              accessibilityLabel="Background saturation"
+              valueDescription={`${Math.round(hsv.s * 100)} percent`}
+              onValueChange={s => updateHsv({ ...hsv, s: s / 100 })}
+            />
+            <View style={styles.sliderHeader}>
+              <Text variant="bodyMedium" color={colors.onSurfaceVariant}>Brightness</Text>
+              <Text variant="labelMedium" color={colors.onSurfaceVariant}>{`${Math.round(hsv.v * 100)}%`}</Text>
+            </View>
+            <Slider
+              value={hsv.v * 100}
+              min={0}
+              max={100}
+              accessibilityLabel="Background brightness"
+              valueDescription={`${Math.round(hsv.v * 100)} percent`}
+              onValueChange={v => updateHsv({ ...hsv, v: v / 100 })}
             />
           </View>
-        </View>
-        <View style={styles.hsvRow}>
-          <View style={styles.sliderHeader}>
-            <Text variant="bodyMedium" color={colors.onSurfaceVariant}>Hue</Text>
-            <Text variant="labelMedium" color={colors.onSurfaceVariant}>{`${Math.round(hsv.h)}°`}</Text>
-          </View>
-          <Slider
-            value={hsv.h}
-            min={0}
-            max={360}
-            accessibilityLabel="Background hue"
-            valueDescription={`${Math.round(hsv.h)} degrees`}
-            onValueChange={h => updateHsv({ ...hsv, h })}
-          />
-          <View style={styles.sliderHeader}>
-            <Text variant="bodyMedium" color={colors.onSurfaceVariant}>Saturation</Text>
-            <Text variant="labelMedium" color={colors.onSurfaceVariant}>{`${Math.round(hsv.s * 100)}%`}</Text>
-          </View>
-          <Slider
-            value={hsv.s * 100}
-            min={0}
-            max={100}
-            accessibilityLabel="Background saturation"
-            valueDescription={`${Math.round(hsv.s * 100)} percent`}
-            onValueChange={s => updateHsv({ ...hsv, s: s / 100 })}
-          />
-          <View style={styles.sliderHeader}>
-            <Text variant="bodyMedium" color={colors.onSurfaceVariant}>Brightness</Text>
-            <Text variant="labelMedium" color={colors.onSurfaceVariant}>{`${Math.round(hsv.v * 100)}%`}</Text>
-          </View>
-          <Slider
-            value={hsv.v * 100}
-            min={0}
-            max={100}
-            accessibilityLabel="Background brightness"
-            valueDescription={`${Math.round(hsv.v * 100)} percent`}
-            onValueChange={v => updateHsv({ ...hsv, v: v / 100 })}
-          />
-        </View>
+        </>}
         {background.color !== 'default' && <ButtonGroup>
           <Button label="Reset to default" variant="outlined" onPress={() => {
-            setHexDraft(null);
+            clearDraft();
+            setExpanded(false);
             setBackgroundColor({ color: 'default' });
           }} />
         </ButtonGroup>}
       </View>
+      <Note>Presets follow light and dark mode. A custom color stays the same.</Note>
     </View>
 
-    <SettingsSection title="Artwork backdrops" footer={backgroundColorNote(background.overrideBackdrop)}>
+    <SettingsSection title="Artwork backdrops">
       <SwitchItem
         headline={overrideBackdropLabel}
-        supporting="Use your background color on album, artist, playlist, mix and Now Playing screens"
+        supporting={backgroundColorNote}
         value={background.overrideBackdrop}
         onChange={overrideBackdrop => setBackgroundColor({ overrideBackdrop })}
       />
@@ -560,8 +581,8 @@ const styles = StyleSheet.create({
   swatchItem: { width: 72, minHeight: 68, alignItems: 'center', justifyContent: 'center', gap: 6 },
   swatchRing: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', padding: 2 },
   swatchDot: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
-  customHeader: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
-  customPreview: { width: 44, height: 44, borderRadius: 22, borderWidth: 1, marginTop: 6 },
+  customHeader: { flexDirection: 'row', alignItems: 'center', minHeight: 48, gap: 12 },
+  customPreview: { width: 34, height: 34, borderRadius: 17, borderWidth: 1 },
   customField: { flex: 1 },
   hsvRow: { gap: 4 },
 });

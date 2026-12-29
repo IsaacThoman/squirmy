@@ -508,9 +508,9 @@ describe('SettingsDialog', () => {
       expect(saved()).toMatchObject({ mode: 'dark', theme: 'ember' })
     })
 
-    it('toggles overriding artwork background blurs', async () => {
+    it('toggles solid backgrounds', async () => {
       renderSettings({ section: 'appearance' })
-      const override = screen.getByRole('switch', { name: 'Override background blurs' })
+      const override = screen.getByRole('switch', { name: 'Use solid backgrounds' })
       expect(override).not.toBeChecked()
       await userEvent.click(override)
       expect(override).toBeChecked()

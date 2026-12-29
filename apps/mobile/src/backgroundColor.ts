@@ -64,7 +64,7 @@ export function setBackgroundColor(change: Partial<BackgroundColorSetting>): voi
   for (const listener of listeners) listener();
 }
 
-/** Presets offered on this platform. iOS's Default is already Pure Black / White, so it omits the duplicate. */
+/** The iOS default already switches between pure black and white. */
 export function backgroundPresetsForPlatform(): readonly BackgroundPresetId[] {
   return Platform.OS === 'ios'
     ? ['default', 'slate', 'midnight', 'plum', 'forest', 'warm']
@@ -72,17 +72,13 @@ export function backgroundPresetsForPlatform(): readonly BackgroundPresetId[] {
 }
 
 export const backgroundColorTitle = 'Background Color';
-export const overrideBackdropLabel = 'Override Background Blurs';
+export const overrideBackdropLabel = 'Use Solid Backgrounds';
 export const customColorLabel = 'Custom Color';
 
 /** Short summary shown on Android's Settings hub row. */
 export function backgroundColorSummary(value: BackgroundColorSetting): string {
   const name = isCustomBackgroundHex(value.color) ? value.color : backgroundPresetLabels[value.color];
-  return value.overrideBackdrop ? `${name} · Solid pages` : name;
+  return value.overrideBackdrop ? `${name} · Solid backgrounds` : name;
 }
 
-export function backgroundColorNote(overrideBackdrop: boolean): string {
-  return overrideBackdrop
-    ? 'Your background colour replaces artwork backdrops on Now Playing and album, artist, playlist and mix pages.'
-    : 'Sets the app background colour across Home, Library and Search. Turn on Override Background Blurs to use it on album, artist, playlist, mix and Now Playing pages too.';
-}
+export const backgroundColorNote = 'Use your background color on album, artist, playlist and mix pages and in Now Playing.';

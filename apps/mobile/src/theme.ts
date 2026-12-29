@@ -3,8 +3,7 @@ import { AccessibilityInfo, Platform, useColorScheme } from 'react-native';
 import { artworkText } from '@squirmy/client-core';
 import { useAccentColor } from './accentColor';
 import { accentOverrides, type AccentColor } from './accentShades';
-import { useBackgroundColor } from './backgroundColor';
-import { deriveIosPalette, resolveBackgroundHex, type BackgroundChoice } from './backgroundShades';
+import { deriveIosPalette, isCustomBackgroundHex, isDarkColor, resolveBackgroundHex, type BackgroundChoice } from './backgroundShades';
 import { fadedArtOpacity, fadedText } from './faded';
 
 /** The iPhone and iPad app, not the TV's: only it follows the accent rule and Increase Contrast below. */
@@ -220,12 +219,23 @@ export const PaletteOverride = createContext<Palettes | null>(null);
  */
 export const unavailableOpacity = fadedArtOpacity;
 
-/** Set inside Now Playing, which is a dark stage in either appearance (`ArtworkSurface`'s `dark`). */
+/** Native grouped forms reset this to default: their rows always follow the system. */
+export const AppBackground = createContext<BackgroundChoice>('default');
+
+/** Artwork in Now Playing always has a dark backdrop on iOS. */
 const ForcedAppearance = createContext<'dark' | null>(null);
 
+export function useSystemAppearance(): 'dark' | 'light' {
+  return useColorScheme() === 'dark' ? 'dark' : 'light';
+}
+
+/** Cover gradients, their text, and system bars must agree even when a fixed colour opposes the OS. */
 export function useAppearance(): 'dark' | 'light' {
-  const scheme = useColorScheme();
-  return useContext(ForcedAppearance) ?? (scheme === 'dark' ? 'dark' : 'light');
+  const system = useSystemAppearance();
+  const background = useContext(AppBackground);
+  const forced = useContext(ForcedAppearance);
+  if (forced || !isCustomBackgroundHex(background)) return forced ?? system;
+  return isDarkColor(background) ? 'dark' : 'light';
 }
 
 const OnArtwork = createContext(false);
@@ -250,7 +260,7 @@ function usePaletteKey(): PaletteKey {
 function usePalettes(): Palettes {
   const { contrast: high, reduceTransparency } = useAccessibilityLook();
   const accent = useAccentColor();
-  const { color: background } = useBackgroundColor();
+  const background = useContext(AppBackground);
   return useContext(PaletteOverride) ?? palettesFor(high, reduceTransparency, accent, background);
 }
 

@@ -2,9 +2,8 @@ import { getMaterialColors, isDynamicColorAvailable } from '@expo/ui/jetpack-com
 import type { Artwork } from '@squirmy/contracts';
 import { createContext, use, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Appearance, AppState } from 'react-native';
-import { useBackgroundColor } from '../backgroundColor';
-import { applyBackgroundToM3, isDarkColor, type BackgroundChoice } from '../backgroundShades';
-import { PaletteOverride, useAppearance, type Palette, type Palettes } from '../theme';
+import { applyBackgroundToM3, type BackgroundChoice } from '../backgroundShades';
+import { AppBackground, PaletteOverride, useAppearance, type Palette, type Palettes } from '../theme';
 import { appPalette, artworkPalette } from './palette';
 import { chromeSurfaces } from './chromeColors';
 import { cachedPageMesh } from './coverPalette';
@@ -98,7 +97,7 @@ export function MaterialThemeProvider({ children }: { children: ReactNode }) {
   const [pair, setPair] = useState(systemSchemes);
   const [pages] = useState(createPageSchemes);
   const [chrome] = useState(createChrome);
-  const { color: background } = useBackgroundColor();
+  const background = use(AppBackground);
   const dark = useAppearance() === 'dark';
   const darkRef = useRef(dark);
   darkRef.current = dark;
@@ -429,10 +428,7 @@ function getFallback(): SchemePair {
 export function useM3Scheme(): { colors: M3Colors; dark: boolean; source: SchemeSource } {
   const pair = use(SchemeContext) ?? getFallback();
   const dark = useAppearance() === 'dark';
-  return useMemo(() => {
-    const colors = dark ? pair.dark : pair.light;
-    return { colors, dark: isDarkColor(colors.surface), source: pair.source };
-  }, [dark, pair]);
+  return useMemo(() => ({ colors: dark ? pair.dark : pair.light, dark, source: pair.source }), [dark, pair]);
 }
 
 /** Every Material 3 colour role in effect here (the app's scheme, or a cover's inside `ContentScheme`). */

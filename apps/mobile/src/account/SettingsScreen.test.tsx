@@ -54,6 +54,7 @@ vi.mock('react-native', () => ({
   Pressable: ({ children, onPress, accessibilityLabel, accessibilityRole, accessibilityState }: Props) => (
     <button type="button" role={accessibilityRole as string | undefined} aria-label={accessibilityLabel as string | undefined}
       aria-checked={(accessibilityState as { checked?: boolean } | undefined)?.checked}
+      aria-expanded={(accessibilityState as { expanded?: boolean } | undefined)?.expanded}
       onClick={onPress as () => void}>{children}</button>
   ),
   ScrollView: ({ children }: Props) => <div>{children}</div>,
@@ -62,15 +63,15 @@ vi.mock('react-native', () => ({
   View: ({ children }: Props) => <div>{children}</div>,
   useWindowDimensions: () => ({ width: 412, height: 915, fontScale: 1, scale: 3 }),
 }));
-vi.mock('../theme', () => ({ useAppearance: () => 'dark' }));
+vi.mock('../theme', () => ({ useSystemAppearance: () => 'dark' }));
 vi.mock('../ui', () => ({ Icon: () => null }));
 vi.mock('../backgroundColor', () => ({
   backgroundColorAvailable: () => true,
-  backgroundColorNote: () => 'Sets the app background colour.',
+  backgroundColorNote: 'Use your background color on collection pages.',
   backgroundColorSummary: (value: { color: string; overrideBackdrop: boolean }) =>
-    value.overrideBackdrop ? `${value.color} · Solid pages` : value.color === 'default' ? 'Default' : value.color,
+    value.overrideBackdrop ? `${value.color} · Solid backgrounds` : value.color === 'default' ? 'Default' : value.color,
   backgroundPresetsForPlatform: () => ['default', 'black', 'slate', 'midnight', 'plum', 'forest', 'warm'],
-  overrideBackdropLabel: 'Override Background Blurs',
+  overrideBackdropLabel: 'Use Solid Backgrounds',
   setBackgroundColor: (...args: unknown[]) => harness.setBackgroundColor(...args),
   useBackgroundColor: () => harness.backgroundColor,
 }));
@@ -133,8 +134,11 @@ vi.mock('../material', () => ({
   M3Host: ({ children }: Props) => <div>{children}</div>,
   SectionHeader: ({ title }: { title: string }) => <h2>{title}</h2>,
   Text: ({ children }: Props) => <span>{children}</span>,
-  TextField: ({ label, value, onChangeText }: Props) => <textarea aria-label={label as string} value={value as string}
-    onChange={event => (onChangeText as (text: string) => void)(event.target.value)} />,
+  TextField: ({ label, value, onChangeText, onBlur, error, supportingText }: Props) => <>
+    <textarea aria-label={label as string} value={value as string} onBlur={onBlur as () => void}
+      onChange={event => (onChangeText as (text: string) => void)(event.target.value)} />
+    {error && <span role="alert">{supportingText as string}</span>}
+  </>,
   fonts: { text: 'sans' },
   gutter: 16,
   haptics: { segmentTick: vi.fn(), toggleOn: vi.fn(), toggleOff: vi.fn() },
@@ -361,15 +365,35 @@ describe('SettingsScreen, SettingsSectionScreen & AudioFormatScreen (Android)', 
     const passkeys = render(<SettingsSectionScreen section="passkeys" />);
     expect(screen.getByText('PasskeysSection')).toBeTruthy();
     passkeys.unmount();
+  });
 
+  it('keeps solid backgrounds visible and validates the expanded custom color without saving partial input', () => {
     harness.setBackgroundColor.mockReset();
     const appearance = render(<SettingsSectionScreen section="appearance" />);
     fireEvent.click(screen.getByRole('radio', { name: 'Midnight' }));
     expect(harness.setBackgroundColor).toHaveBeenCalledWith({ color: 'midnight' });
-    fireEvent.change(screen.getByLabelText('Hex color'), { target: { value: '#1A1026' } });
-    expect(harness.setBackgroundColor).toHaveBeenCalledWith({ color: '#1A1026' });
-    fireEvent.click(screen.getByRole('switch', { name: 'Override Background Blurs' }));
+    expect(screen.getByRole('radio', { name: 'Pure' })).toBeTruthy();
+    expect(screen.queryByLabelText('Hex color')).toBeNull();
+    expect(screen.queryByRole('slider')).toBeNull();
+    fireEvent.click(screen.getByRole('switch', { name: 'Use Solid Backgrounds' }));
     expect(harness.setBackgroundColor).toHaveBeenCalledWith({ overrideBackdrop: true });
+    harness.setBackgroundColor.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Custom color', expanded: false }));
+    const field = screen.getByLabelText('Hex color');
+    expect(screen.getAllByRole('slider')).toHaveLength(3);
+    fireEvent.change(field, { target: { value: '#FF0' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.blur(field);
+    expect(screen.getByRole('alert').textContent).toContain('six hex digits');
+    expect((field as HTMLTextAreaElement).value).toBe('#FF0');
+    fireEvent.change(field, { target: { value: 'ffxx00' } });
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(harness.setBackgroundColor).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: '1a1026' } });
+    expect(harness.setBackgroundColor).toHaveBeenCalledWith({ color: '#1A1026' });
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Custom color', expanded: true }));
+    expect(screen.queryByLabelText('Hex color')).toBeNull();
     appearance.unmount();
   });
 
