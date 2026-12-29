@@ -298,6 +298,8 @@ type Pending = {
   pausedEntry?: Pick<QueueEntry, 'id' | 'trackId'> & { clock?: Pick<SessionState, 'anchorAt' | 'positionMs'>; unclaimed?: true }
   /** An automatic reclaim or seek belongs to this recording, even across retries. */
   engineEntry?: Pick<QueueEntry, 'id' | 'trackId'>
+  /** Loaded from `restore`, not dispatched by this client instance. */
+  restored?: true
   settled?: (ok: boolean) => void
 }
 
@@ -428,6 +430,8 @@ export class SessionClient {
   private readonly commandListeners = new Set<() => void>()
   private readonly cleanup: (() => void)[] = []
   private disposed = false
+  /** Freeze this output's last playing snapshot until a new hello or playback choice. */
+  private stoppedAt: number | null = null
   private activeTracker: ((pending: Pending | null) => void) | null = null
   /** Bumped on every connect and disconnect; stale async work checks it. */
   private attempt = 0
@@ -568,6 +572,7 @@ export class SessionClient {
       this.syncEngine(this.local, false)
     }
     if (transport.isConnected()) this.connect()
+    else this.publish()
   }
 
   /** Unsubscribes everything and stops the engine. */
@@ -582,7 +587,17 @@ export class SessionClient {
     this.settleMove({ ok: false, error: 'disposed' })
     this.stopEngine(true)
     this.followFade(false)
-    for (const pending of this.pending) this.settle(pending, false)
+    this.connection = 'offline'
+    this.syncing = false
+    this.localFile = null
+    // Don't resend a command we just reported as failed. Saved commands still
+    // belong to the previous run, even across a StrictMode cleanup and remount.
+    this.discardCommands(pending => !pending.restored)
+    this.local = this.rebase()
+    if (this.isActive() && this.local.playing) {
+      this.stoppedAt = this.serverNow()
+      this.local = { ...this.local, playing: false, positionMs: positionAt(this.local, this.stoppedAt) }
+    }
     this.notifyCommandSettled()
   }
 
@@ -669,6 +684,7 @@ export class SessionClient {
       this.transport.request('session:command', { commandId, command: parsed, ifActiveEntryId: this.failedEntryId }, REQUEST_TIMEOUT_MS, () => {})
       return commandId
     }
+    if (PLAYBACK_COMMANDS.has(parsed.type) && parsed.type !== 'seek') this.stoppedAt = null
     const beforeCount = this.pending.length
     const pending = this.enqueue(parsed, commandId)
     if (this.connection !== 'online' && (parsed.type === 'playTracks' || parsed.type === 'playQueueEntry') && parsed.playHere) {
@@ -989,7 +1005,7 @@ export class SessionClient {
       if (entry && (typeof entry.id !== 'string' || typeof entry.trackId !== 'string')) return []
       if (entry?.clock && (!Number.isFinite(entry.clock.anchorAt) || !Number.isFinite(entry.clock.positionMs))) return []
       if (entry?.unclaimed !== undefined && (entry.unclaimed !== true || !entry.clock || parsed?.type !== 'seek')) return []
-      return parsed ? [{ ...pending, command: parsed, sentEpoch: null }] : []
+      return parsed ? [{ ...pending, command: parsed, sentEpoch: null, restored: true }] : []
     })
     // Automatic reclaims and seeks describe the previous process's live player.
     const savedSession = this.rebase()
@@ -998,7 +1014,7 @@ export class SessionClient {
     const session = hasEngineCommands ? this.rebase() : savedSession
     const playingHere = session.playing && session.activeDeviceId === this.device.id
     if (playingHere || (savedSession.playing && savedSession.activeDeviceId === this.device.id)) {
-      const pause: Pending = { commandId: this.newCommandId(), command: { type: 'pause' }, at: saved.savedAt, ackVersion: null, sentEpoch: null }
+      const pause: Pending = { commandId: this.newCommandId(), command: { type: 'pause' }, at: saved.savedAt, ackVersion: null, sentEpoch: null, restored: true }
       // A dropped reclaim may have reached the server. In that case only pause if the
       // first hello confirms playback here, without seeking or claiming an idle output.
       this.restored = { initial: new Set(this.pending), pause, version: saved.version, savedAt: saved.savedAt }
@@ -1053,6 +1069,7 @@ export class SessionClient {
     const wasDetached = this.detached
     const previous = this.server?.session
     this.adopt(reply)
+    this.stoppedAt = null
     this.connection = 'online'
 
     // The server says which session this device is in. When it is not the one held here,
@@ -1161,7 +1178,9 @@ export class SessionClient {
     if (onlyPause && held.activeDeviceId === null) {
       // Grace expired while this song kept playing here. The server already paused it.
       // Advance its unclaimed clock only if it froze exactly where we left it.
-      this.discardCommands(item => item === pause)
+      const fulfilled = !held.playing && held.current?.id === entry.id && held.current.trackId === entry.trackId
+      this.pending = this.pending.filter(item => item !== pause)
+      this.settle(pause, fulfilled)
       if (this.supportsIfPlayback && previous?.activeDeviceId === this.device.id && previous.playing && previous.current?.id === entry.id
         && held.current?.id === entry.id && held.current.trackId === entry.trackId && held.current.state === 'ready'
         && !held.playing && held.anchorAt >= previous.anchorAt && held.anchorAt < pause.at
@@ -1622,6 +1641,9 @@ export class SessionClient {
     let session = this.withLocalFile(this.server?.session ?? createInitialSession())
     for (const pending of this.pending) session = this.withLocalFile(this.replay(session, pending))
     this.rebaseNeeded = false
+    if (this.stoppedAt !== null && session.playing) {
+      return { ...session, playing: false, positionMs: positionAt(session, this.stoppedAt) }
+    }
     return session
   }
 
@@ -1882,6 +1904,7 @@ export class SessionClient {
 
   private syncEngine(previous: Session, forceSeek: boolean, allowRetime = false): void {
     if (!this.player) return
+    if (this.stoppedAt !== null) return
     const { engine } = this.player
     const session = this.local
     const current = session.current
@@ -1988,9 +2011,11 @@ export class SessionClient {
     this.loadedTrack = null
     this.refusedEntryId = null
     this.deferredRefusalEntryId = null
+    this.preloadToken += 1
     this.preloadTarget = null
     this.preloadTrackId = null
     this.refreshPreload = false
+    this.engineState = 'idle'
     this.gain = null
     this.fade = null
     this.lastReport = null
