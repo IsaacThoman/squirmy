@@ -328,13 +328,38 @@ test('expo-module.config.json and *.podspec inside single-platform modules valid
   }
 });
 
+function runRouterCli(cwd, outputFile, overrides = {}) {
+  const env = { ...process.env };
+  delete env.GITHUB_EVENT_NAME;
+  delete env.GITHUB_BASE_REF;
+  delete env.APPLE_CHANGES_BASE;
+  delete env.APPLE_CHANGES_HEAD;
+  env.GITHUB_OUTPUT = outputFile;
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) {
+      delete env[key];
+    } else {
+      env[key] = value;
+    }
+  }
+  execFileSync('node', [ROUTER_SCRIPT], { cwd, env, stdio: 'pipe' });
+  return Object.fromEntries(
+    readFileSync(outputFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => {
+        const idx = line.indexOf('=');
+        return [line.slice(0, idx), line.slice(idx + 1)];
+      }),
+  );
+}
+
 test('CLI handles modified rename on a blob:none depth-2 sparse clone without fetching blobs', () => {
   const work = mkdtempSync(path.join(tmpdir(), 'apple-changes-partial-'));
   try {
     const originDir = path.join(work, 'origin.git');
     const seedDir = path.join(work, 'seed');
     const cloneDir = path.join(work, 'clone');
-    const outputFile = path.join(work, 'github_output.txt');
 
     execFileSync('git', ['init', '--bare', originDir], { stdio: 'ignore' });
     execFileSync('git', ['-C', originDir, 'config', 'uploadpack.allowFilter', 'true']);
@@ -367,26 +392,10 @@ test('CLI handles modified rename on a blob:none depth-2 sparse clone without fe
     );
     execFileSync('git', ['-C', cloneDir, 'remote', 'set-url', 'origin', `file://${path.join(work, 'missing.git')}`]);
 
-    execFileSync('node', [ROUTER_SCRIPT], {
-      cwd: cloneDir,
-      env: {
-        ...process.env,
-        GITHUB_EVENT_NAME: 'pull_request',
-        GITHUB_OUTPUT: outputFile,
-      },
-      stdio: 'pipe',
+    // Missing GITHUB_BASE_REF -> falls back to normal optimized Release.
+    const out = runRouterCli(cloneDir, path.join(work, 'github_output_missing_base.txt'), {
+      GITHUB_EVENT_NAME: 'pull_request',
     });
-
-    const out = Object.fromEntries(
-      readFileSync(outputFile, 'utf8')
-        .trim()
-        .split('\n')
-        .map((line) => {
-          const idx = line.indexOf('=');
-          return [line.slice(0, idx), line.slice(idx + 1)];
-        }),
-    );
-
     assert.equal(out.ios, 'true');
     assert.equal(out.tvos, 'true');
     assert.equal(out.audio_engine, 'false');
@@ -394,51 +403,38 @@ test('CLI handles modified rename on a blob:none depth-2 sparse clone without fe
     assert.equal(out.simulator, 'true');
     assert.equal(out.simulator_fast_compile, 'false');
 
-    // Re-run with pull_request targeting dev -> fast compile enabled.
-    const devOutputFile = path.join(work, 'github_output_dev.txt');
-    execFileSync('node', [ROUTER_SCRIPT], {
-      cwd: cloneDir,
-      env: {
-        ...process.env,
-        GITHUB_EVENT_NAME: 'pull_request',
-        GITHUB_BASE_REF: 'dev',
-        GITHUB_OUTPUT: devOutputFile,
-      },
-      stdio: 'pipe',
+    // pull_request targeting dev -> fast compile enabled.
+    const devOut = runRouterCli(cloneDir, path.join(work, 'github_output_dev.txt'), {
+      GITHUB_EVENT_NAME: 'pull_request',
+      GITHUB_BASE_REF: 'dev',
     });
-    const devOut = Object.fromEntries(
-      readFileSync(devOutputFile, 'utf8')
-        .trim()
-        .split('\n')
-        .map((line) => {
-          const idx = line.indexOf('=');
-          return [line.slice(0, idx), line.slice(idx + 1)];
-        }),
-    );
+    assert.equal(devOut.ios, 'true');
+    assert.equal(devOut.tvos, 'true');
     assert.equal(devOut.simulator_fast_compile, 'true');
 
-    // Re-run with dev -> main promotion PR -> normal optimized Release retained.
-    const mainOutputFile = path.join(work, 'github_output_main.txt');
-    execFileSync('node', [ROUTER_SCRIPT], {
-      cwd: cloneDir,
-      env: {
-        ...process.env,
-        GITHUB_EVENT_NAME: 'pull_request',
-        GITHUB_BASE_REF: 'main',
-        GITHUB_OUTPUT: mainOutputFile,
-      },
-      stdio: 'pipe',
+    // dev -> main promotion PR -> normal optimized Release retained.
+    const mainOut = runRouterCli(cloneDir, path.join(work, 'github_output_main.txt'), {
+      GITHUB_EVENT_NAME: 'pull_request',
+      GITHUB_BASE_REF: 'main',
     });
-    const mainOut = Object.fromEntries(
-      readFileSync(mainOutputFile, 'utf8')
-        .trim()
-        .split('\n')
-        .map((line) => {
-          const idx = line.indexOf('=');
-          return [line.slice(0, idx), line.slice(idx + 1)];
-        }),
-    );
     assert.equal(mainOut.simulator_fast_compile, 'false');
+
+    // workflow_dispatch -> all Apple jobs and normal optimized Release retained.
+    const dispatchOut = runRouterCli(cloneDir, path.join(work, 'github_output_dispatch.txt'), {
+      GITHUB_EVENT_NAME: 'workflow_dispatch',
+    });
+    assert.equal(dispatchOut.ios, 'true');
+    assert.equal(dispatchOut.tvos, 'true');
+    assert.equal(dispatchOut.audio_engine, 'true');
+    assert.equal(dispatchOut.watch_kit, 'true');
+    assert.equal(dispatchOut.simulator, 'true');
+    assert.equal(dispatchOut.simulator_fast_compile, 'false');
+
+    // Missing GITHUB_EVENT_NAME even with GITHUB_BASE_REF=dev -> normal optimized Release retained.
+    const missingEventOut = runRouterCli(cloneDir, path.join(work, 'github_output_missing_event.txt'), {
+      GITHUB_BASE_REF: 'dev',
+    });
+    assert.equal(missingEventOut.simulator_fast_compile, 'false');
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
