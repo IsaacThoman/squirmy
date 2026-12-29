@@ -26,16 +26,19 @@ function useSleepTimerLine(state: SleepTimerProps['player']['state']): { label: 
   const view: SleepView = {
     sleepTimer: timer,
     rate: state.rate,
-    current: state.current?.entry ?? null,
-    manual: state.manual.map(item => item.entry),
-    queue: state.queue.map(item => item.entry),
+    ...(state.sleepTimerQueue ?? {
+      current: state.current?.entry ?? null,
+      manual: state.manual.map(item => item.entry),
+      queue: state.queue.map(item => item.entry),
+    }),
     repeat: state.repeat,
     context: state.context,
     // The position is the clock's own; the rest of the arithmetic is not needed.
     playing: false, stalled: false, positionMs: 0, anchorAt: 0,
   }
-  const label = sleepTimerLabel(view, now, clock.get())
-  const spoken = sleepTimerAccessibilityLabel(view, now, clock.get())
+  const positionMs = clock.get()
+  const label = sleepTimerLabel(view, now, positionMs)
+  const spoken = sleepTimerAccessibilityLabel(view, now, positionMs)
   return label && spoken ? { label, spoken } : null
 }
 
@@ -56,7 +59,7 @@ function sleepTimerEntries({ state, controls }: SleepTimerProps['player']): Menu
 
 type SleepTimerProps = {
   player: {
-    state: Pick<PlayerState, 'canSetSleepTimer' | 'sleepTimer' | 'serverNow' | 'rate' | 'current' | 'manual' | 'queue' | 'repeat' | 'context'>
+    state: Pick<PlayerState, 'canSetSleepTimer' | 'sleepTimer' | 'sleepTimerQueue' | 'serverNow' | 'rate' | 'current' | 'manual' | 'queue' | 'repeat' | 'context'>
     controls: Pick<Player['controls'], 'setSleepTimer'>
   }
   className?: string

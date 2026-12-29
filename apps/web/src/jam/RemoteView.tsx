@@ -55,6 +55,7 @@ function useGuestPlayer(remote: JamRemote, { session, volume, timing }: Snapshot
   const { history, previous } = useMemo(() => queueBehind(session.history, session.playedInCycle), [session.history, session.playedInCycle])
   const state = {
     ...session, current, volume, canSetRate: true, canSetSleepTimer: true, serverNow: remote.serverNow,
+    sleepTimerQueue: { current: entry, manual: session.manual, queue: session.queue },
     waiting: session.playing && (session.stalled || entry?.state === 'preparing'),
     manual: useHydratedQueue(tracks, session.manual, version),
     queue: useHydratedQueue(tracks, session.queue, version),

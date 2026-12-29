@@ -750,6 +750,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const volumes = useMemo(() => stableVolumes.stabilize(session.volumes), [stableVolumes, session.volumes])
   const volume = volumes[session.activeDeviceId ?? thisDeviceId] ?? 1
   useShortcuts(controls, clock, session.current)
+  const sleepTimerQueue = useMemo(() => session.sleepTimer
+    ? { current, manual: queue.manual, queue: queue.queue }
+    : undefined, [session.sleepTimer, current, queue.manual, queue.queue])
   const state = useMemo<PlayerState>(() => ({
     current: currentItem,
     playing,
@@ -781,6 +784,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     rate: session.rate,
     canSetRate: snapshot.canSetRate,
     sleepTimer: session.sleepTimer,
+    sleepTimerQueue,
     canSetSleepTimer: snapshot.canSetSleepTimer,
     serverNow,
     jam: session.jam,
@@ -791,7 +795,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     session.autoplay, session.context, manual, nextQueue, history, previous, autoplayQueue, devices,
     thisDeviceId, session.activeDeviceId, snapshot.away, shownLyrics.lyrics, shownLyrics.status,
     retryLyrics, snapshot.detached, snapshot.canDetach, statusLine, snapshot.outage, snapshot.signal,
-    session.rate, snapshot.canSetRate, session.sleepTimer, snapshot.canSetSleepTimer, serverNow,
+    session.rate, snapshot.canSetRate, session.sleepTimer, sleepTimerQueue, snapshot.canSetSleepTimer, serverNow,
     session.jam, snapshot.canJam, external,
   ])
   const playerValue = useMemo(() => ({ state, controls }), [state, controls])
