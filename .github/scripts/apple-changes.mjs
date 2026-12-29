@@ -122,11 +122,14 @@ const SINGLE_PLATFORM_NATIVE_PREFIXES = [
 
 const SINGLE_PLATFORM_NATIVE_EXACT = new Set([
   'app.plugin.js',
-  'expo-module.config.json',
   'Package.swift',
 ]);
 
-const SINGLE_PLATFORM_NATIVE_EXT = /\.(?:podspec|swift|m|mm|h|c|cpp|plist|entitlements|xcprivacy|storyboard|xib)$/;
+const SINGLE_PLATFORM_NATIVE_EXT = /\.(?:swift|m|mm|h|c|cpp|plist|entitlements|xcprivacy|storyboard|xib)$/;
+
+function isAutolinkingManifest(sub) {
+  return sub === 'expo-module.config.json' || sub.endsWith('.podspec');
+}
 
 function isSinglePlatformNativeModuleSubpath(sub) {
   return (
@@ -288,6 +291,11 @@ export function classifyPath(rawPath) {
     }
 
     if (IOS_ONLY_MODULES.has(mod)) {
+      if (isAutolinkingManifest(sub)) {
+        // expo-modules-autolinking reads every module's expo-module.config.json and .podspec
+        // during both iOS and tvOS pod install, so platform-list edits must validate both apps.
+        return { ios: true, tvos: true, audio_engine: false, watch_kit: false, reason: `shared-autolinking-manifest:${mod}` };
+      }
       if (isSinglePlatformNativeModuleSubpath(sub)) {
         return { ios: true, tvos: false, audio_engine: false, watch_kit: false, reason: `ios-only-module:${mod}` };
       }
@@ -300,6 +308,9 @@ export function classifyPath(rawPath) {
     }
 
     if (TVOS_ONLY_MODULES.has(mod)) {
+      if (isAutolinkingManifest(sub)) {
+        return { ios: true, tvos: true, audio_engine: false, watch_kit: false, reason: `shared-autolinking-manifest:${mod}` };
+      }
       if (isSinglePlatformNativeModuleSubpath(sub)) {
         return { ios: false, tvos: true, audio_engine: false, watch_kit: false, reason: `tvos-only-module:${mod}` };
       }

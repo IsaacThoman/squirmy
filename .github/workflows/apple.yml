@@ -84,13 +84,13 @@ jobs:
     # an app that compiles can still crash or deadlock as it starts.
     name: ${{ matrix.name }} launch check
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.outputs.simulator == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.simulator != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.changes.outputs.simulator_matrix) }}
+        include: ${{ fromJSON(needs.changes.outputs.simulator_matrix || '[{"name":"iOS","platform":"iOS","sdk":"iphonesimulator","tv":"0"},{"name":"tvOS","platform":"tvOS","sdk":"appletvsimulator","tv":"1"}]') }}
     env:
       EXPO_TV: ${{ matrix.tv }}
       # Exercise the opt-in App Clip on the unsigned simulator build.
@@ -216,7 +216,7 @@ jobs:
     # it runs on macOS, which has the same AVFoundation and AudioToolbox, against committed fixtures.
     name: Audio engine tests
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.outputs.audio_engine == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.audio_engine != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
@@ -233,7 +233,7 @@ jobs:
     # reducer, downloads) is a Swift package whose tests run on macOS.
     name: Watch & Clip tests
     needs: [changes]
-    if: ${{ !cancelled() && needs.changes.outputs.watch_kit == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.watch_kit != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 20
     steps:

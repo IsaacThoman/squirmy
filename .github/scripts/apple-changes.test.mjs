@@ -306,6 +306,27 @@ test('JS/TS wrappers inside single-platform modules stay shared across iOS and t
   );
 });
 
+test('expo-module.config.json and *.podspec inside single-platform modules validate both iOS and tvOS', () => {
+  for (const file of [
+    'apps/mobile/modules/carplay/expo-module.config.json',
+    'apps/mobile/modules/carplay/ios/SquirmyCarPlay.podspec',
+    'apps/mobile/modules/app-intents/SquirmyAppIntents.podspec',
+    'apps/mobile/modules/app-intents/expo-module.config.json',
+    'apps/mobile/modules/watch/ios/SquirmyWatchBridge.podspec',
+    'apps/mobile/modules/scroll-edges/ios/SquirmyScrollEdges.podspec',
+    'apps/mobile/modules/tv-menu/expo-module.config.json',
+    'apps/mobile/modules/tv-menu/ios/SquirmyTVMenu.podspec',
+    'apps/mobile/modules/tv-artwork/ios/SquirmyTVArtwork.podspec',
+  ]) {
+    const res = classifyPath(file);
+    assert.deepEqual(
+      { ios: res.ios, tvos: res.tvos, audio_engine: res.audio_engine, watch_kit: res.watch_kit },
+      { ios: true, tvos: true, audio_engine: false, watch_kit: false },
+      `expected both iOS and tvOS for autolinking manifest ${file}`,
+    );
+  }
+});
+
 test('CLI handles modified rename on a blob:none depth-2 sparse clone without fetching blobs', () => {
   const work = mkdtempSync(path.join(tmpdir(), 'apple-changes-partial-'));
   try {
