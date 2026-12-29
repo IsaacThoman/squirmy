@@ -44,6 +44,24 @@ const keptAlbum = queryKeys.album('kept');
 const savedKey = `squirmy.query-cache.v4.page:${buster}:${hashOf(keptAlbum)}`;
 const answer = { ...album('kept', 'old'), versions: [album('other', 'Deluxe')], moreBy: { artist: { id: 'r', name: 'Low Hum' }, albums: [album('more', 'Later')] } };
 
+/** Hold one SQLite write while a switch or a second save is queued. */
+function delayWrite() {
+  const started = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  write.mockImplementationOnce(async (key, value) => {
+    started.resolve();
+    await gate.promise;
+    kept.set(key, value);
+  });
+  return { started: started.promise, finish: gate.resolve };
+}
+
+/** Fail before releasing the gate if a list read waits on the held write. */
+async function restoreWhileWriting(client: QueryClient, account: string) {
+  const nextTurn = new Promise(resolve => setImmediate(() => resolve('still waiting')));
+  expect(await Promise.race([restoreCache(client, account), nextTurn])).toBeUndefined();
+}
+
 /** The album's answer, saved on an earlier launch. */
 function saveAnswer() {
   kept.set(`squirmy.query-cache.v4.index:${buster}`, JSON.stringify({ buster, pages: [[hashOf(keptAlbum), Date.now() - 60_000, 10]] }));
@@ -131,6 +149,93 @@ describe('the persisted page cache and the library store', () => {
     removeCache(buster);
     await restorePages(client, buster);
     expect(kept.size).toBe(0);
+  });
+
+  it('restores Home on an immediate switch back without waiting for a delayed flush', async () => {
+    const client = new QueryClient();
+    const home = { sections: [{ id: 'jump-back-in', items: [] }] };
+    const delayed = delayWrite();
+    client.setQueryData(queryKeys.home(), home);
+    saveCache(client, buster).flush();
+    stopRestoring();
+    client.clear();
+    await delayed.started;
+    try {
+      await restoreWhileWriting(client, 'server|other');
+      expect(client.getQueryData(queryKeys.home())).toBeUndefined();
+      await restoreWhileWriting(client, buster);
+      expect(kept.size).toBe(0);
+      expect(client.getQueryData(queryKeys.home())).toEqual(home);
+    } finally {
+      delayed.finish();
+      await restorePages(client, buster);
+    }
+    client.clear();
+    await restoreCache(client, buster);
+    expect(client.getQueryData(queryKeys.home())).toEqual(home);
+  });
+
+  it('uses the latest queued lists and immediately hides them when the account is removed', async () => {
+    const client = new QueryClient();
+    const first = delayWrite();
+    const second = delayWrite();
+    client.setQueryData(queryKeys.home(), { revision: 1 });
+    saveCache(client, buster).flush();
+    await first.started;
+    client.setQueryData(queryKeys.home(), { revision: 2 });
+    saveCache(client, buster).flush();
+    first.finish();
+    await second.started;
+    try {
+      // Finishing the older write cannot discard the newer snapshot or a queued removal.
+      client.clear();
+      await restoreWhileWriting(client, buster);
+      expect.soft(client.getQueryData(queryKeys.home())).toEqual({ revision: 2 });
+      client.clear();
+      removeCache(buster);
+      await restoreWhileWriting(client, buster);
+      expect(client.getQueryData(queryKeys.home())).toBeUndefined();
+    } finally {
+      second.finish();
+      await restorePages(client, buster);
+    }
+    expect(kept.size).toBe(0);
+  });
+
+  it('falls back to disk once a queued list write fails', async () => {
+    const client = new QueryClient();
+    client.setQueryData(queryKeys.home(), { revision: 1 });
+    saveCache(client, buster).flush();
+    await restorePages(client, buster);
+    write.mockRejectedValueOnce(new Error('Disk full'));
+    client.setQueryData(queryKeys.home(), { revision: 2 });
+    saveCache(client, buster).flush();
+    client.clear();
+    await restorePages(client, buster);
+    await restoreCache(client, buster);
+    expect(client.getQueryData(queryKeys.home())).toEqual({ revision: 1 });
+  });
+
+  it('writes the index for each save and drop before publishing later pages', async () => {
+    const client = new QueryClient();
+    const second = queryKeys.album('second');
+    await restorePages(client, buster);
+    const delayed = delayWrite();
+    client.setQueryData(keptAlbum, answer);
+    saveCache(client, buster).flush();
+    await delayed.started;
+    client.removeQueries({ queryKey: keptAlbum });
+    forgetSavedPageKeys([keptAlbum]);
+    client.setQueryData(second, album('second', 'Second page'));
+    saveCache(client, buster).flush();
+    delayed.finish();
+    await restorePages(client, buster);
+
+    const indexes = write.mock.calls
+      .filter(([key]) => key === `squirmy.query-cache.v4.index:${buster}`)
+      .map(([, value]) => JSON.parse(value).pages.map(([hash]: [string]) => hash));
+    expect(indexes).toEqual([[hashOf(keptAlbum)], [], [hashOf(second)]]);
+    expect(pageKeys()).toEqual([`squirmy.query-cache.v4.page:${buster}:${hashOf(second)}`]);
   });
 
   it('saves a realtime heart patch without changing the page’s original fetch time', async () => {

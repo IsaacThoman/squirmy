@@ -58,12 +58,22 @@ let removals = 0;
 let stopOnDemand: (() => void) | null = null;
 /** Serializes cache persistence batches so saves, forgets and removals do not contend with reads. */
 let writeQueue: Promise<void> = Promise.resolve();
+/** A switch back can read its own queued lists without holding the splash screen for disk writes. */
+type QueuedLists = { buster: string; value: string | null };
+const queuedLists = new Map<string, QueuedLists>();
 /** Max kv-store writes/deletes in flight together per chunk. */
 const ioBatchSize = 8;
 
-function enqueueWrite(task: () => Promise<void>): Promise<void> {
+function enqueueWrite(task: () => Promise<void>, lists?: QueuedLists): Promise<void> {
   const next = writeQueue.then(task, task);
   writeQueue = next.catch(() => undefined);
+  if (lists) {
+    queuedLists.set(lists.buster, lists);
+    void writeQueue.then(() => {
+      // A newer flush or removal may already have replaced this one.
+      if (queuedLists.get(lists.buster) === lists) queuedLists.delete(lists.buster);
+    });
+  }
   return next;
 }
 
@@ -71,10 +81,11 @@ function enqueueWrite(task: () => Promise<void>): Promise<void> {
 async function readLists(buster: string): Promise<string[]> {
   const key = listsKey(buster);
   // The async API of the store behind `localStorage`: the read runs off the JS thread.
-  const value = await Storage.getItemAsync(key);
+  const queued = queuedLists.get(buster);
+  const value = queued ? queued.value : await Storage.getItemAsync(key);
   if (!value) return [];
   const lines = decodeSaved(value, buster, Date.now(), cacheMaxAgeMs);
-  if (!lines) void Storage.removeItemAsync(key).catch(() => undefined);
+  if (!lines && !queued) void Storage.removeItemAsync(key).catch(() => undefined);
   return lines ?? [];
 }
 
@@ -256,8 +267,8 @@ export function saveCache(queryClient: QueryClient, buster: string): CacheSaver 
           throw error;
         }
       }
-      if (account && plan) await commitPageWrite(account, plan);
-    });
+      if (plan) await commitPageWrite(buster, plan);
+    }, encodedLists ? { buster, value: encodedLists } : undefined);
   };
   const save = () => {
     clearTimeout(timer);
@@ -306,8 +317,10 @@ function emptiedPages(queryClient: QueryClient): Set<string> {
 }
 
 type PageWritePlan = {
-  changed: { hash: string; json: string }[];
-  dropped: string[];
+  changed: readonly { hash: string; json: string }[];
+  dropped: readonly string[];
+  /** Snapshot before later saves or drops change the same account's in-memory index. */
+  index: string;
 };
 
 function serializeIndex(account: SavedPages): string {
@@ -336,15 +349,15 @@ function planPageWrite(account: SavedPages, pages: SavedQueries['pages'], emptie
   for (const hash of dropped) account.written.delete(hash);
   account.index = new Map(kept.map(page => [page.hash, page]));
   if (!indexChanged) return null;
-  return { changed, dropped };
+  return { changed, dropped, index: serializeIndex(account) };
 }
 
 // A switch detaches the reader immediately. Queued writes still own their account's pages
 // and index, and an explicit account removal is ordered after them on the same queue.
-async function commitPageWrite(account: SavedPages, plan: PageWritePlan): Promise<void> {
-  if (plan.changed.length) await setAll(plan.changed.map(page => [pageKey(account.buster, page.hash), page.json]));
-  if (plan.dropped.length) await removeAll(plan.dropped.map(hash => pageKey(account.buster, hash)));
-  await Storage.setItemAsync(indexKey(account.buster), serializeIndex(account));
+async function commitPageWrite(buster: string, plan: PageWritePlan): Promise<void> {
+  if (plan.changed.length) await setAll(plan.changed.map(page => [pageKey(buster, page.hash), page.json]));
+  if (plan.dropped.length) await removeAll(plan.dropped.map(hash => pageKey(buster, hash)));
+  await Storage.setItemAsync(indexKey(buster), plan.index);
 }
 
 /**
@@ -372,11 +385,8 @@ function dropSavedHashes(account: SavedPages, gone: readonly string[]): void {
     account.index.delete(hash);
     account.written.delete(hash);
   }
-  const keys = gone.map(hash => pageKey(account.buster, hash));
-  void enqueueWrite(async () => {
-    await removeAll(keys);
-    await Storage.setItemAsync(indexKey(account.buster), serializeIndex(account));
-  }).catch(() => undefined);
+  const plan = { changed: [], dropped: gone, index: serializeIndex(account) };
+  void enqueueWrite(() => commitPageWrite(account.buster, plan)).catch(() => undefined);
 }
 
 /**
@@ -426,5 +436,5 @@ export function removeCache(buster: string): void {
     await removeAll([listsKey(buster), oldPagesKey(buster), indexKey(buster)]);
     const keys = await Storage.getAllKeysAsync();
     await removeAll(keys.filter(key => key.startsWith(pagePrefix(buster))));
-  }).catch(() => undefined);
+  }, { buster, value: null }).catch(() => undefined);
 }
