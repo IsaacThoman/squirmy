@@ -673,6 +673,9 @@ jobs:
       EXPO_TV: ${{ matrix.platform == 'tvos' && '1' || '0' }}
       # apps/desktop is in the workspace lockfile, but Apple mobile builds do not use Electron.
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      # Opt-in rollout gate for TestFlight LLVM compilation caching (default off, including
+      # restore and save). Enable by setting SQUIRMY_TESTFLIGHT_CAS=1 in repo/environment vars.
+      SQUIRMY_TESTFLIGHT_CAS: ${{ vars.SQUIRMY_TESTFLIGHT_CAS == '1' && '1' || '0' }}
       # The widget extension needs its App ID and App Group registered in the Apple Developer
       # portal (docs/architecture.md, "TestFlight"), so releases leave it out until the repository
       # variable SQUIRMY_IOS_WIDGETS is set to 1.
@@ -700,17 +703,25 @@ jobs:
           set -euo pipefail
           xcode=$(xcodebuild -version | awk 'NR==1{v=$2} NR==2{b=$3} END{print v "-" b}')
           sdk=$(xcrun --sdk "${{ matrix.sdk }}" --show-sdk-build-version)
+          watch_sdk=none
+          if [[ "${{ matrix.platform }}" == "ios" && "${SQUIRMY_IOS_WATCH:-0}" == "1" ]]; then
+            watch_sdk=$(xcrun --sdk watchos --show-sdk-build-version)
+          fi
           clip_flag=0
           if [[ -n "${SQUIRMY_IOS_APP_CLIP_DOMAINS:-}" ]]; then
             clip_flag=1
           fi
           flags="w${SQUIRMY_IOS_WIDGETS}-c${SQUIRMY_IOS_CARPLAY}-s${SQUIRMY_IOS_SIRI}-wa${SQUIRMY_IOS_WATCH}-cl${clip_flag}"
+          # Weekly UTC ISO-week bucket bounds CAS writes to at most once per toolchain/flags/week.
+          cas_epoch=$(date -u +%G-W%V)
           {
             echo "xcode=$xcode"
             echo "sdk=$sdk"
+            echo "watch_sdk=$watch_sdk"
             echo "flags=$flags"
+            echo "cas_epoch=$cas_epoch"
           } >> "$GITHUB_OUTPUT"
-          echo "TestFlight toolchain (${{ matrix.name }}): Xcode=$xcode SDK=${{ matrix.sdk }}($sdk) arch=$RUNNER_ARCH flags=$flags"
+          echo "TestFlight toolchain (${{ matrix.name }}): Xcode=$xcode SDK=${{ matrix.sdk }}($sdk) watchSDK=$watch_sdk arch=$RUNNER_ARCH flags=$flags cas_opt_in=${SQUIRMY_TESTFLIGHT_CAS} epoch=$cas_epoch"
 
       - name: Set up Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -729,8 +740,8 @@ jobs:
           pkg_sec=$((SECONDS - pkg_start))
           echo "TestFlight setup timing (${{ matrix.name }}): npm_ci=${install_sec}s build_packages=${pkg_sec}s"
 
-      # Self-contained on refs/heads/main (does not assume dev caches exist). Only caches
-      # reproducible public CocoaPods/React Native downloads; fail-open on miss or cache error.
+      # Exact-only dependency cache self-contained on refs/heads/main (does not assume dev
+      # caches exist, and omits restore-keys to prevent accumulating stale pod tarballs).
       - name: Restore CocoaPods and React Native cache
         id: pods_cache
         continue-on-error: true
@@ -741,31 +752,30 @@ jobs:
             ~/Library/Caches/ReactNative
             ~/Library/Caches/CocoaPods
             ~/.cocoapods/repos
-          key: testflight-pods-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json') }}
-          restore-keys: |
-            testflight-pods-v1-${{ runner.os }}-${{ runner.arch }}-
+          key: testflight-pods-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json', 'apps/mobile/modules/**/*.podspec') }}
 
       - name: Clean partial CocoaPods cache on restore error
         if: steps.pods_cache.outcome != 'success'
         run: rm -rf "$HOME/Library/Caches/ReactNative" "$HOME/Library/Caches/CocoaPods" "$HOME/.cocoapods/repos"
 
-      # Device-archive LLVM CAS cache, strictly scoped to platform, OS, arch, Xcode build,
-      # SDK build, feature flags, dependency hash, and native sources (never crosses branches
-      # or PRs). Fail-open on miss or restore error; JS-only releases hit and skip saving.
+      # Opt-in device-archive LLVM CAS cache (default off). Keyed strictly to platform, OS,
+      # arch, Xcode build, SDK build, watchOS SDK (when Watch is enabled), feature flags, and
+      # a weekly refresh bucket — never to changing source files — to bound cache writes and
+      # avoid churning the shared 10 GB repository cache budget.
       - name: Restore Xcode compilation cache
         id: cas_cache
+        if: env.SQUIRMY_TESTFLIGHT_CAS == '1'
         continue-on-error: true
         timeout-minutes: 5
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/Library/Caches/squirmy-testflight-cas
-          key: testflight-cas-v1-${{ matrix.platform }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ steps.toolchain.outputs.sdk }}-${{ steps.toolchain.outputs.flags }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json') }}-${{ hashFiles('apps/mobile/modules/**', 'apps/watch/**', 'apps/clip/**', 'apps/mobile/scripts/upload-testflight.sh') }}
+          key: testflight-cas-v1-${{ matrix.platform }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ steps.toolchain.outputs.sdk }}-${{ steps.toolchain.outputs.watch_sdk }}-${{ steps.toolchain.outputs.flags }}-${{ steps.toolchain.outputs.cas_epoch }}
           restore-keys: |
-            testflight-cas-v1-${{ matrix.platform }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ steps.toolchain.outputs.sdk }}-${{ steps.toolchain.outputs.flags }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json') }}-
-            testflight-cas-v1-${{ matrix.platform }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ steps.toolchain.outputs.sdk }}-${{ steps.toolchain.outputs.flags }}-
+            testflight-cas-v1-${{ matrix.platform }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ steps.toolchain.outputs.sdk }}-${{ steps.toolchain.outputs.watch_sdk }}-${{ steps.toolchain.outputs.flags }}-
 
       - name: Clean partial Xcode compilation cache on restore error
-        if: steps.cas_cache.outcome != 'success'
+        if: env.SQUIRMY_TESTFLIGHT_CAS == '1' && steps.cas_cache.outcome != 'success'
         run: rm -rf "$HOME/Library/Caches/squirmy-testflight-cas"
 
       - name: Set Apple app version
@@ -801,10 +811,14 @@ jobs:
           APP_STORE_CONNECT_API_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY }}
           IOS_DEVELOPMENT_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_DEVELOPMENT_CERTIFICATE_P12_BASE64 }}
           IOS_DEVELOPMENT_CERTIFICATE_PASSWORD: ${{ secrets.IOS_DEVELOPMENT_CERTIFICATE_PASSWORD }}
-          SQUIRMY_XCODE_CAS_LIMIT_SIZE: ${{ matrix.cas_limit }}
         run: |
-          SQUIRMY_XCODE_CAS_PATH="$HOME/Library/Caches/squirmy-testflight-cas" \
+          if [[ "${SQUIRMY_TESTFLIGHT_CAS:-0}" == "1" ]]; then
+            SQUIRMY_XCODE_CAS_PATH="$HOME/Library/Caches/squirmy-testflight-cas" \
+            SQUIRMY_XCODE_CAS_LIMIT_SIZE="${{ matrix.cas_limit }}" \
+              bash scripts/upload-testflight.sh "${{ matrix.platform }}"
+          else
             bash scripts/upload-testflight.sh "${{ matrix.platform }}"
+          fi
 
       - name: Check CocoaPods and React Native cache size
         id: pods_size
@@ -821,10 +835,14 @@ jobs:
               pods_kb=$((pods_kb + ${dir_kb:-0}))
             fi
           done
-          echo "TestFlight CocoaPods+RN cache size: $((pods_kb / 1024)) MB (guard: 1228 MB)"
-          if [ "$pods_kb" -gt 0 ] && [ "$pods_kb" -le 1258291 ]; then
+          pods_mb=$((pods_kb / 1024))
+          max_kb=1258291
+          max_mb=$((max_kb / 1024))
+          echo "TestFlight CocoaPods+RN cache size: ${pods_mb} MB (${pods_kb} KB; limit: ${max_mb} MB)"
+          if [ "$pods_kb" -gt 0 ] && [ "$pods_kb" -le "$max_kb" ]; then
             echo "save=true" >> "$GITHUB_OUTPUT"
           else
+            echo "::warning::Skipping TestFlight CocoaPods+RN cache save: measured ${pods_mb} MB (${pods_kb} KB; allowed: 1 KB..${max_mb} MB)."
             echo "save=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -848,6 +866,7 @@ jobs:
       - name: Check Xcode compilation cache size
         id: cas_size
         if: >-
+          env.SQUIRMY_TESTFLIGHT_CAS == '1' &&
           steps.cas_cache.outcome == 'success' &&
           steps.cas_cache.outputs.cache-hit != 'true' &&
           steps.cas_cache.outputs.cache-primary-key != ''
@@ -857,16 +876,20 @@ jobs:
             cas_kb=$(du -sk "$HOME/Library/Caches/squirmy-testflight-cas" 2>/dev/null | awk '{print $1}' || true)
             cas_kb=${cas_kb:-0}
           fi
+          cas_mb=$((cas_kb / 1024))
           max_kb=${{ matrix.cas_max_kb }}
-          echo "TestFlight Xcode CAS size (${{ matrix.name }}): $((cas_kb / 1024)) MB (guard: $((max_kb / 1024)) MB)"
+          max_mb=$((max_kb / 1024))
+          echo "TestFlight Xcode CAS size (${{ matrix.name }}): ${cas_mb} MB (${cas_kb} KB; limit: ${max_mb} MB)"
           if [ "$cas_kb" -gt 0 ] && [ "$cas_kb" -le "$max_kb" ]; then
             echo "save=true" >> "$GITHUB_OUTPUT"
           else
+            echo "::warning::Skipping TestFlight Xcode CAS cache save (${{ matrix.name }}): measured ${cas_mb} MB (${cas_kb} KB; allowed: 1 KB..${max_mb} MB; COMPILATION_CACHE_LIMIT_SIZE=${{ matrix.cas_limit }} is advisory)."
             echo "save=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Save Xcode compilation cache
         if: >-
+          env.SQUIRMY_TESTFLIGHT_CAS == '1' &&
           steps.cas_cache.outcome == 'success' &&
           steps.cas_cache.outputs.cache-hit != 'true' &&
           steps.cas_cache.outputs.cache-primary-key != '' &&

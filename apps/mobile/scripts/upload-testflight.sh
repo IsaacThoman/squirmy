@@ -31,23 +31,95 @@ if [[ "$prebuilt" != "$platform" ]]; then
   exit 1
 fi
 
+resolve_and_check_cas_path() {
+  node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+
+    function canonicalize(input, depth = 0) {
+      if (depth > 40) {
+        throw new Error(`Too many levels of symbolic links while resolving ${input}`);
+      }
+      const abs = path.isAbsolute(input) ? input : path.resolve(input);
+      const root = path.parse(abs).root;
+      const parts = abs.slice(root.length).split(path.sep).filter(Boolean);
+      let current = fs.existsSync(root) ? fs.realpathSync(root) : root;
+      let existing = true;
+
+      for (const part of parts) {
+        if (part === ".") continue;
+        if (part === "..") {
+          current = path.dirname(current);
+          existing = fs.existsSync(current);
+          continue;
+        }
+        const next = path.join(current, part);
+        if (existing) {
+          let stat = null;
+          try {
+            stat = fs.lstatSync(next);
+          } catch {
+            stat = null;
+          }
+          if (stat && stat.isSymbolicLink()) {
+            const target = fs.readlinkSync(next);
+            const resolvedTarget = path.isAbsolute(target) ? target : path.resolve(current, target);
+            current = canonicalize(resolvedTarget, depth + 1);
+            existing = fs.existsSync(current);
+            continue;
+          }
+          if (stat) {
+            current = fs.realpathSync(next);
+            continue;
+          }
+          existing = false;
+        }
+        current = next;
+      }
+      return current;
+    }
+
+    function overlaps(a, b) {
+      if (a === b) return true;
+      const aPrefix = a === "/" ? "/" : `${a}/`;
+      const bPrefix = b === "/" ? "/" : `${b}/`;
+      return a.startsWith(bPrefix) || b.startsWith(aPrefix);
+    }
+
+    const cas = canonicalize(process.argv[1]);
+    for (const protectedPath of process.argv.slice(2)) {
+      if (!protectedPath) continue;
+      const resolvedProtected = canonicalize(protectedPath);
+      if (overlaps(cas, resolvedProtected)) {
+        console.error(`SQUIRMY_XCODE_CAS_PATH (${cas}) must not overlap ${resolvedProtected}.`);
+        process.exit(1);
+      }
+    }
+    process.stdout.write(cas);
+  ' "$@"
+}
+
 cas_mode=disabled
+cas_path=""
 cas_args=()
 if [[ -n "${SQUIRMY_XCODE_CAS_PATH:-}" ]]; then
+  if [[ -n "${SQUIRMY_XCODE_CAS_LIMIT_SIZE:-}" ]]; then
+    if [[ ! "${SQUIRMY_XCODE_CAS_LIMIT_SIZE}" =~ ^[1-9][0-9]*[KMG]?$ ]]; then
+      echo "Invalid SQUIRMY_XCODE_CAS_LIMIT_SIZE (expected positive integer with optional uppercase K/M/G suffix): ${SQUIRMY_XCODE_CAS_LIMIT_SIZE}" >&2
+      exit 1
+    fi
+  fi
+  cas_path="$(resolve_and_check_cas_path "${SQUIRMY_XCODE_CAS_PATH}" "${RUNNER_TEMP:?}")"
   cas_mode=enabled
   cas_args=(
     COMPILATION_CACHE_ENABLE_CACHING=YES
-    "COMPILATION_CACHE_CAS_PATH=${SQUIRMY_XCODE_CAS_PATH}"
+    "COMPILATION_CACHE_CAS_PATH=${cas_path}"
     SWIFT_ENABLE_PREFIX_MAPPING=YES
     SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES
     CLANG_ENABLE_PREFIX_MAPPING=YES
     CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES
   )
   if [[ -n "${SQUIRMY_XCODE_CAS_LIMIT_SIZE:-}" ]]; then
-    if [[ ! "${SQUIRMY_XCODE_CAS_LIMIT_SIZE}" =~ ^[0-9]+[KMGkmg]?$ ]]; then
-      echo "Invalid SQUIRMY_XCODE_CAS_LIMIT_SIZE: ${SQUIRMY_XCODE_CAS_LIMIT_SIZE}" >&2
-      exit 1
-    fi
     cas_args+=("COMPILATION_CACHE_LIMIT_SIZE=${SQUIRMY_XCODE_CAS_LIMIT_SIZE}")
   fi
 fi
@@ -59,13 +131,8 @@ keychain_path="$signing_dir/signing.keychain-db"
 trap 'security delete-keychain "$keychain_path" >/dev/null 2>&1 || true; rm -rf "$signing_dir"' EXIT
 
 if [[ "$cas_mode" == enabled ]]; then
-  case "${SQUIRMY_XCODE_CAS_PATH}" in
-    "$RUNNER_TEMP"|"$RUNNER_TEMP"/*|"$signing_dir"|"$signing_dir"/*)
-      echo "SQUIRMY_XCODE_CAS_PATH must not be inside RUNNER_TEMP or the temporary signing directory." >&2
-      exit 1
-      ;;
-  esac
-  mkdir -p "${SQUIRMY_XCODE_CAS_PATH}"
+  cas_path="$(resolve_and_check_cas_path "${cas_path}" "${RUNNER_TEMP}" "${signing_dir}")"
+  mkdir -p "${cas_path}"
 fi
 
 keychain_password="$(openssl rand -base64 32)"
