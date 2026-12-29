@@ -6,7 +6,15 @@ import { renderToString } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { similarSongsId, similarSongsSeed } from '../library/similarSongs';
 import { splitId } from '../library/pageIds';
+import { restoreCache, saveCache } from './cache';
 import { libraryMatchLimit, useGenres, useHome, useLibraryMatches, usePagePrefetch, useLyrics, useSimilarMix, useUpdateSettings, type KeptLyrics } from './queries';
+
+const disk = vi.hoisted(() => new Map<string, string>());
+vi.mock('expo-sqlite/kv-store', () => ({ default: {
+  getItemAsync: async (key: string) => disk.get(key) ?? null,
+  setItemAsync: async (key: string, value: string) => { disk.set(key, value); },
+} }));
+vi.mock('react-native', () => ({ AppState: { addEventListener: () => ({ remove: vi.fn() }) } }));
 
 const fake = vi.hoisted(() => ({
   radio: { mix: vi.fn(), presetMix: vi.fn(), trackMix: vi.fn(), albumMix: vi.fn(), artistMix: vi.fn() },
@@ -253,6 +261,82 @@ describe('useUpdateSettings', () => {
     }
     expect(client.getQueryData(queryKeys.settings())).toEqual(next);
     expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it('restores confirmed sharing settings after switching away and back before the server refuses', async () => {
+    const client = new QueryClient();
+    const key = queryKeys.settings();
+    const response = Promise.withResolvers<unknown>();
+    fake.userdata.updateSettings.mockReturnValue(response.promise);
+    client.setQueryData(key, { shareActivity: true });
+    const pending = renderUpdate(client)({ shareActivity: false });
+    await vi.waitFor(() => expect(fake.userdata.updateSettings).toHaveBeenCalledOnce());
+    disk.clear();
+    saveCache(client, 'first').flush();
+    expect(client.getQueryData(key)).toEqual({ shareActivity: false });
+    client.clear();
+    client.setQueryData(key, { shareNowPlaying: false });
+    await vi.waitFor(() => expect(disk.size).toBe(1));
+    client.clear();
+    await restoreCache(client, 'first');
+    response.reject(new Error('refused'));
+    await expect(pending).rejects.toThrow('refused');
+    expect(client.getQueryData(key)).toEqual({ shareActivity: true });
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  });
+
+  it('saves only confirmed changes while another settings request is pending', async () => {
+    const client = new QueryClient();
+    const key = queryKeys.settings();
+    const first = Promise.withResolvers<unknown>();
+    const second = Promise.withResolvers<unknown>();
+    fake.userdata.updateSettings.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    client.setQueryData(key, { shareActivity: true, shareNowPlaying: true });
+    const update = renderUpdate(client);
+    const one = update({ shareActivity: false });
+    await vi.waitFor(() => expect(fake.userdata.updateSettings).toHaveBeenCalledOnce());
+    const two = update({ shareNowPlaying: false });
+    await vi.waitFor(() => expect(fake.userdata.updateSettings).toHaveBeenCalledTimes(2));
+    const confirmed = { shareActivity: false, shareNowPlaying: true };
+    first.resolve(confirmed);
+    await one;
+    disk.clear();
+    saveCache(client, 'pending').flush();
+    await vi.waitFor(() => expect(disk.size).toBe(1));
+    const restored = new QueryClient();
+    await restoreCache(restored, 'pending');
+    expect(restored.getQueryData(key)).toEqual(confirmed);
+    const final = { ...confirmed, shareNowPlaying: false };
+    expect(client.getQueryData(key)).toEqual(final);
+    second.resolve(final);
+    await two;
+    saveCache(client, 'complete').flush();
+    await vi.waitFor(() => expect(disk.size).toBe(2));
+    restored.clear();
+    await restoreCache(restored, 'complete');
+    expect(restored.getQueryData(key)).toEqual(final);
+    expect(restored.getQueryState(key)?.isInvalidated).toBe(false);
+  });
+
+  it('rolls back overlapping refusals without discarding a pending edit or restoring a refused one', async () => {
+    const client = new QueryClient();
+    const key = queryKeys.settings();
+    const first = Promise.withResolvers<unknown>();
+    const second = Promise.withResolvers<unknown>();
+    fake.userdata.updateSettings.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const original = { shareActivity: true, shareNowPlaying: true };
+    client.setQueryData(key, original);
+    const update = renderUpdate(client);
+    const one = update({ shareActivity: false });
+    await vi.waitFor(() => expect(fake.userdata.updateSettings).toHaveBeenCalledOnce());
+    const two = update({ shareNowPlaying: false });
+    await vi.waitFor(() => expect(fake.userdata.updateSettings).toHaveBeenCalledTimes(2));
+    first.reject(new Error('refused'));
+    await expect(one).rejects.toThrow('refused');
+    expect(client.getQueryData(key)).toEqual({ ...original, shareNowPlaying: false });
+    second.reject(new Error('refused'));
+    await expect(two).rejects.toThrow('refused');
+    expect(client.getQueryData(key)).toEqual(original);
   });
 
   it('leaves an empty cache empty after signing out before the first settings response', async () => {

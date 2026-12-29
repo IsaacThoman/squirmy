@@ -5,6 +5,7 @@ import { getCarPlayState, subscribeCarPlay } from '../carplay/state';
 import { libraryStoreOf } from '../library-store/registry';
 import { firstPagesOnly, isDetailKey, keptPages, type SavedPage } from './cacheBudget';
 import { dataSerialiser, decodeSaved, encodeSaved, hydrateSaved, saveLimits, serialiseQueries, withSavedParts, type SavedQueries } from './cacheFormat';
+import { confirmedState } from './confirmed';
 
 /** How long a saved library stays usable; list queries keep their data at least this long. */
 export const cacheMaxAgeMs = 7 * 24 * 3600_000;
@@ -229,7 +230,8 @@ export function saveCache(queryClient: QueryClient, buster: string): CacheSaver 
       }
       return true;
     };
-    const { lists, pages } = serialiseQueries(firstPagesOnly(dehydrate(queryClient, { shouldDehydrateQuery: saving })), saveLimits, serialise);
+    const state = confirmedState(queryClient, dehydrate(queryClient, { shouldDehydrateQuery: saving }));
+    const { lists, pages } = serialiseQueries(firstPagesOnly(state), saveLimits, serialise);
     const listsPayload = lists.join('\n');
     const listsChanged = listsPayload !== lastListsWrite?.payload || timestamp - lastListsWrite.timestamp >= cacheMaxAgeMs;
     const writingLists = listsChanged ? { payload: listsPayload, timestamp } : undefined;
