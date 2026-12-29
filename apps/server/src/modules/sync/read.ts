@@ -2,6 +2,8 @@ import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { collectionCounts } from '../catalog/availability.js'
 import { albumIsMember, artistIsMember, recordingIsMember } from '../catalog/library.js'
+import { uuidArray } from '../catalog/sql.js'
+import { savedLiveMixTrackIds, savedStoredMixTrackIds } from '../radio/index.js'
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
 import type { SyncEntry } from './log.js'
 
@@ -17,6 +19,25 @@ export async function readLog(userId: string, since: string) {
       select current_seq::text as seq, pruned_through::text as pruned from sync_log_state where id = 1`)
     const seq = state?.seq ?? '0'
     if (BigInt(since) < BigInt(state?.pruned ?? '0') || BigInt(since) > BigInt(seq)) return { seq, entries: null }
+    if (BigInt(since) === BigInt(seq)) return { seq, entries: [] }
+    const [globalTracks] = await tx.execute<{ found: boolean }>(sql`
+      select exists (
+        select 1 from sync_changes where seq > ${BigInt(since)} and user_id is null and entity = 'track'
+      ) as found`)
+    const hasGlobalTracks = Boolean(globalTracks?.found)
+    const liveMixTrackIds = hasGlobalTracks ? await savedLiveMixTrackIds(userId, tx) : []
+    const savedMixTracksCte = hasGlobalTracks
+      ? sql`,
+      saved_mix_tracks as materialized (
+        select distinct recording_id from (
+          ${savedStoredMixTrackIds(userId)}
+          ${liveMixTrackIds.length > 0 ? sql`union all select unnest(${uuidArray(liveMixTrackIds)}) as recording_id` : sql``}
+        ) saved
+      )`
+      : sql``
+    const savedMixTrackPredicate = hasGlobalTracks
+      ? sql`or exists (select 1 from saved_mix_tracks smt where smt.recording_id = g.entity_id)`
+      : sql``
     // Rows for everyone count only where they touch this user's library (or name what is
     // gone, which any library may hold): a busy server's changes elsewhere must neither fill
     // the limit nor be read again on every pull.
@@ -26,7 +47,7 @@ export async function readLog(userId: string, since: string) {
         from sync_changes
         where seq > ${BigInt(since)} and (user_id = ${userId} or user_id is null)
         group by entity, entity_id
-      )
+      )${savedMixTracksCte}
       select g.entity, g.entity_id as id, g.user_targeted as "userTargeted", g.seq::text as seq, g.earliest::text as earliest
       from grouped g
       -- A playlist sent to everyone is a public one, which every library lists, or one that
@@ -39,7 +60,8 @@ export async function readLog(userId: string, since: string) {
           or not exists (select 1 from artists live where live.id = g.entity_id and live.merged_into_id is null)))
         or (g.entity = 'track' and (${recordingIsMember('g.entity_id', userId)}
           or exists (select 1 from playlist_items i join playlists p on p.id = i.playlist_id
-            where i.recording_id = g.entity_id and ${playlistVisibleTo(userId)})))
+            where i.recording_id = g.entity_id and ${playlistVisibleTo(userId)})
+          ${savedMixTrackPredicate}))
       order by g.seq
       limit ${changeLimit + 5}`)
     if (entries.some((entry) => entry.entity === 'resync') || entries.filter((entry) => entry.id !== null).length > changeLimit) {

@@ -27,11 +27,12 @@
  * mix-shared.ts.
  */
 import type { MixDetail, MixSummary, TrackSummary } from '@squirmy/contracts'
-import { and, asc, eq, gt, sql } from 'drizzle-orm'
-import { db } from '../../database/client.js'
+import { and, asc, eq, gt, sql, type SQL } from 'drizzle-orm'
+import { db, type Executor } from '../../database/client.js'
 import { customMixes, mixes, presetMixes, similarMixes } from '../../database/schema.js'
 import { notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
+import { artistSongIds } from '../catalog/artist-songs.js'
 import { blockedArtistIds, blockedRecordingsFor, recordingNotBlocked } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { resolveMerged } from '../catalog/redirects.js'
@@ -39,7 +40,7 @@ import { isoTime, placeholderArtist, playArtist, tastePlay, uuidArray } from '..
 import { alignedTrackSummaries, trackSummaries } from '../catalog/summaries.js'
 import { sonicPoints } from '../sonic/index.js'
 import { artistMixDetails, artistMixRows, hydrateArtistMixRows } from './artist-mixes.js'
-import { homeMixDetail, homeMixDetails, homeMixId, homeMixSlugOf, homeMixTitle, mixOwnedByUser } from './home-mixes.js'
+import { homeMixDetail, homeMixDetails, homeMixId, homeMixSlugOf, homeMixTitle, homeMostPlayedQuery, mixOwnedByUser, mostPlayedWindowFor } from './home-mixes.js'
 import { addGenre, artistLine, cosine, genreKey, MIX_LENGTH, mixDetailOf, mixDetailsOf, onTopic, resolveSeeds, seededRandom, smoothOrder, summaries, type MixTrack, type StoredMix } from './mix-shared.js'
 import { findPresetDefinition } from './preset-catalog.js'
 import { refreshPresetMix } from './preset-mixes.js'
@@ -629,6 +630,67 @@ export async function storedMixDetails(userId: string, ids?: readonly string[]):
   const storedDetails = await mixDetailsOf(userId, storedRows)
   const storedDetailById = new Map(storedDetails.map((detail) => [detail.id, detail]))
   return allIds.flatMap((id) => builtInById.get(id) ?? storedDetailById.get(id) ?? [])
+}
+
+/**
+ * SQL query yielding the recording ids stored in `userId`'s library mixes (custom mixes,
+ * saved daily/similar/preset mixes, and saved Rediscover). Used by library sync's `readLog`
+ * to materialize saved-mix track membership once before filtering global track events.
+ */
+export function savedStoredMixTrackIds(userId: string): SQL {
+  const rediscoverId = homeMixId(userId, 'rediscover')
+  return sql`
+    select (elem->>'id')::uuid as recording_id
+    from (
+      select cm.tracks from custom_mixes cm where cm.user_id = ${userId}
+      union all
+      select m.tracks from likes l join mixes m on m.id = l.entity_id and m.user_id = l.user_id
+      where l.user_id = ${userId} and l.entity_type = 'mix'
+      union all
+      select sm.tracks from likes l join similar_mixes sm on sm.id = l.entity_id and sm.user_id = l.user_id
+      where l.user_id = ${userId} and l.entity_type = 'mix'
+      union all
+      select pm.tracks from likes l join preset_mixes pm on pm.id = l.entity_id and pm.user_id = l.user_id
+      where l.user_id = ${userId} and l.entity_type = 'mix'
+      union all
+      select hp.rediscover as tracks from likes l join home_picks hp on hp.user_id = l.user_id
+      where l.user_id = ${userId} and l.entity_type = 'mix' and l.entity_id = ${rediscoverId}
+    ) saved
+    cross join lateral jsonb_array_elements(saved.tracks) elem
+    where elem->>'id' is not null`
+}
+
+/**
+ * Recording ids currently listed by `userId`'s saved live mixes (`Most played` and saved
+ * artist `top` / `most-listened` lists; `liked` artist lists are already covered by
+ * `recordingIsMember`). Runs on `executor` so `readLog` stays inside its repeatable-read
+ * snapshot, reusing `homeMostPlayedQuery` and `artistSongIds` rather than duplicating
+ * their ranking, fallback and limit rules.
+ */
+export async function savedLiveMixTrackIds(userId: string, executor: Executor = db): Promise<string[]> {
+  const mostPlayedId = homeMixId(userId, 'most-played')
+  const rows = await executor.execute<{ kind: 'most-played' | 'top' | 'most-listened'; artistId: string | null }>(sql`
+    select 'most-played' as kind, null::uuid as "artistId"
+    from likes l
+    where l.user_id = ${userId} and l.entity_type = 'mix' and l.entity_id = ${mostPlayedId}
+    union all
+    select am.kind, am.artist_id as "artistId"
+    from likes l
+    join artist_song_mixes am on am.id = l.entity_id and am.user_id = l.user_id
+    where l.user_id = ${userId} and l.entity_type = 'mix' and am.kind in ('top', 'most-listened')`)
+  if (rows.length === 0) return []
+  const ids = new Set<string>()
+  for (const row of rows) {
+    if (row.kind === 'most-played') {
+      const window = await mostPlayedWindowFor(userId, executor)
+      const played = await executor.execute<{ id: string }>(homeMostPlayedQuery(userId, window))
+      for (const item of played) ids.add(item.id)
+    } else if (row.artistId) {
+      const list = await artistSongIds(userId, row.artistId, row.kind, executor)
+      for (const id of list) ids.add(id)
+    }
+  }
+  return [...ids]
 }
 
 /** Track refs in the user's library mixes that name any of `recordingIds`, for library sync deltas. */

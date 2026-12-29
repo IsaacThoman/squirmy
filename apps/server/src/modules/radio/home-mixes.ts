@@ -10,7 +10,7 @@ import {
 } from '@squirmy/contracts'
 import { createHash } from 'node:crypto'
 import { eq, sql, type SQL } from 'drizzle-orm'
-import { db } from '../../database/client.js'
+import { db, type Executor } from '../../database/client.js'
 import { homePicks, users } from '../../database/schema.js'
 import { blockedArtistIds, blockedRecordingsFor, recordingNotBlocked } from '../catalog/blocked.js'
 import { explicitAllowed, recordingExplicit } from '../catalog/explicit.js'
@@ -83,8 +83,8 @@ export function mixOwnedByUser(idExpr: SQL, userId: string): SQL {
 }
 
 /** The lookback window configured for `userId`'s built-in Most played mix. */
-export async function mostPlayedWindowFor(userId: string): Promise<MostPlayedWindow> {
-  const [row] = await db.select({ settings: users.settings }).from(users).where(eq(users.id, userId))
+export async function mostPlayedWindowFor(userId: string, executor: Executor = db): Promise<MostPlayedWindow> {
+  const [row] = await executor.select({ settings: users.settings }).from(users).where(eq(users.id, userId))
   return row ? parseUserSettings(row.settings).mostPlayedWindow : DEFAULT_MOST_PLAYED_WINDOW
 }
 

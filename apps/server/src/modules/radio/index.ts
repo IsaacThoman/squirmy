@@ -22,7 +22,7 @@ export {
 } from './custom-mixes.js'
 export { computeNextRunAt } from './custom-schedule.js'
 export { homeMixId, homeMixIds, homeMixSummaryOf, homeMostPlayedQuery, mixOwnedByUser, mostPlayedWindowFor, type HomeMixSlug } from './home-mixes.js'
-export { listMixes, makeMixes, mixSummaries, savedMixCollectionRows, savedMixTrackRefs, saveMixes, storedMixDetails, userMixExists } from './mixes.js'
+export { listMixes, makeMixes, mixSummaries, savedLiveMixTrackIds, savedMixCollectionRows, savedMixTrackRefs, savedStoredMixTrackIds, saveMixes, storedMixDetails, userMixExists } from './mixes.js'
 export { buildMadeForYou, discoverMixes, madeForYouMixes, openPresetMix, prunePresetMixes, searchMixesForQuery, type ArtistSearchCandidate, type MadeForYouMix, type MixSearchResult } from './preset-mixes.js'
 export { isRequester } from './ranking.js'
 export { guestSimilarMix } from './similar-mixes.js'

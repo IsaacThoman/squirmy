@@ -1,6 +1,6 @@
 import type { ArtistSongsQuery, PageQuery, TrackPage } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
-import { db } from '../../database/client.js'
+import { db, type Executor } from '../../database/client.js'
 import { notFound } from '../../lib/errors.js'
 import { after, cursorKeys, orderBy, toPage, type Ordering } from './pagination.js'
 import { resolveOne } from './redirects.js'
@@ -14,8 +14,8 @@ const TOP_TRACKS = 10
  * the row they became, a title listed twice shown once), else its tracks ranked by
  * completed plays on this server, then popularity.
  */
-export async function topTrackIds(artistId: string): Promise<string[]> {
-  const listed = await db.execute<{ id: string; titleKey: string }>(sql`
+export async function topTrackIds(artistId: string, executor: Executor = db): Promise<string[]> {
+  const listed = await executor.execute<{ id: string; titleKey: string }>(sql`
     select coalesce(r.merged_into_id, r.id) as id, r.title_key as "titleKey" from artist_top_tracks t
     join recordings r on r.id = t.recording_id
     -- A list stored under a row merged into this one counts until the artist is fetched again.
@@ -33,7 +33,7 @@ export async function topTrackIds(artistId: string): Promise<string[]> {
     }
     return ids
   }
-  const rows = await db.execute<{ id: string }>(sql`
+  const rows = await executor.execute<{ id: string }>(sql`
     select r.id from recordings r
     where r.merged_into_id is null
       and r.id in (${artistRecordings(artistId)})
@@ -49,8 +49,8 @@ function artistRecordings(artistId: string) {
     union select led.id from recordings led where led.primary_artist_id = ${artistId}`
 }
 
-export async function artistSongIds(userId: string, artistId: string, kind: ArtistSongsQuery['kind']): Promise<string[]> {
-  if (kind === 'top') return topTrackIds(artistId)
+export async function artistSongIds(userId: string, artistId: string, kind: ArtistSongsQuery['kind'], executor: Executor = db): Promise<string[]> {
+  if (kind === 'top') return topTrackIds(artistId, executor)
   const personal = kind === 'liked'
     ? sql`select l.entity_id as id, l.created_at as recent, 1 as plays from likes l
         where l.user_id = ${userId} and l.entity_type = 'recording'
@@ -59,7 +59,7 @@ export async function artistSongIds(userId: string, artistId: string, kind: Arti
         where p.user_id = ${userId} and ${completedPlay('p')}
           and p.recording_id in (${artistRecordings(artistId)})
         group by p.recording_id`
-  const rows = await db.execute<{ id: string }>(sql`
+  const rows = await executor.execute<{ id: string }>(sql`
     select r.id from (${personal}) songs join recordings r on r.id = songs.id
     where r.merged_into_id is null
     order by songs.plays desc, songs.recent desc, r.id desc`)
