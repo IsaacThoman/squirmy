@@ -100,6 +100,7 @@ function seedGitFixtureRepo(dir) {
     'package.json',
     'scripts/ci-test-lanes.mjs',
     'scripts/ci-changes.mjs',
+    'scripts/run-workspaces.mjs',
     '.github/actions/ci-changes/action.yml',
   ]
   for (const rel of toCopy) {
@@ -509,6 +510,39 @@ describe('repository and workflow contracts', () => {
     const releaseJob = extractJobBlock(workflow, 'release')
     assert.match(releaseJob, /if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/)
     assert.match(releaseJob, /needs:\n\s+- lint\n\s+- typecheck\n\s+- build\n\s+- docs\n\s+- test\n\s+- image/)
+  })
+
+  it('covers local helpers transitively imported by scripts/ci-changes.mjs in sparse-checkout and routing', () => {
+    const changesJob = extractJobBlock(workflow, 'changes')
+    const sparseSet = new Set(
+      extractBlockScalar(changesJob, /sparse-checkout:\s*\|\n/)
+        .split('\n')
+        .map(line => line.trim())
+        .filter(Boolean),
+    )
+
+    const seen = new Set()
+    const stack = ['scripts/ci-changes.mjs']
+    while (stack.length > 0) {
+      const relPath = stack.pop()
+      if (seen.has(relPath)) continue
+      seen.add(relPath)
+
+      assert.ok(sparseSet.has(`/${relPath}`), `changes sparse-checkout must include "/${relPath}"`)
+      assert.equal(decide([relPath], workspaces).everything, true)
+
+      const source = readFileSync(path.join(repoRoot, relPath), 'utf8')
+      for (const match of source.matchAll(/(?:import|export)\s+[^'"]*?\s+from\s+['"](\.[^'"]+)['"]/g)) {
+        stack.push(
+          path.relative(repoRoot, path.resolve(path.dirname(path.join(repoRoot, relPath)), match[1]))
+            .split(path.sep)
+            .join('/'),
+        )
+      }
+    }
+
+    assert.ok(seen.has('scripts/ci-test-lanes.mjs'))
+    assert.ok(seen.has('scripts/run-workspaces.mjs'))
   })
 })
 

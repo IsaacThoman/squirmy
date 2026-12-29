@@ -47,12 +47,12 @@ import { invalidate, publish } from '../../realtime/index.js'
 import { resolveMerged, resolveOne } from '../catalog/redirects.js'
 import { uuidArray } from '../catalog/sql.js'
 import { commitImport, createImport, failImport, getImport, importCopies, refileImport } from '../imports/index.js'
-import { resolveImportRoot } from '../imports/service.js'
+import { incomingFolder, resolveImportRoot } from '../imports/service.js'
 import { albumWithTracks, ownedRecordings, providerAlbumQuery } from './catalog.js'
 import { acquire, busyWaitSeconds, jobStatus, ProviderCallError, resolveItems, saysBusy, type ProviderTrace } from './client.js'
 import { announceOutcome, stillWorking } from './outcomes.js'
 import { discardUnrequested, evictWhenOver } from './evict.js'
-import { backOffHolding, coveredHoldings, HOLDING_RETRY_MS } from './holdings.js'
+import { backOffHolding, coveredHoldings, HOLDING_RETRY_MS, isHoldingCovered } from './holdings.js'
 import { placeDelivery } from './place.js'
 import { deliveryUrls, getAcquisitionPolicy } from './policy.js'
 import { noteProviderDelivered, noteProviderFailure, recordProviderFailure } from './health.js'
@@ -371,7 +371,15 @@ async function createJob(input: NewJob, upcoming?: readonly RecordingTarget[]): 
         tier: input.tier, spatial: input.tier === 'dolby_atmos' ? 'dolby_atmos' : null,
         holdingFileId: input.holding?.fileId ?? null, offer: input.holding?.offer ?? null,
       }).onConflictDoNothing({ target: acquisitionJobs.idempotencyKey }).returning()
-      if (row) await enqueue<StartJob>('acquisition.start', { jobId: id, upcoming }, { singletonKey: id, tx })
+      if (!row) return undefined
+      if (input.holding) {
+        // Revalidate after taking the unique key: a concurrent finishJob that just backed
+        // off this holding committed before our insert could succeed.
+        const covered = input.recordingId !== null
+          && await isHoldingCovered(tx, { fileId: input.holding.fileId, providerId: input.providerId, recordingId: input.recordingId })
+        if (!covered) throw notFound('No provider can supply this track right now', 'not_available')
+      }
+      await enqueue<StartJob>('acquisition.start', { jobId: id, upcoming }, { singletonKey: id, tx })
       return row
     })
     if (created) {
@@ -994,6 +1002,7 @@ export async function finishDelivery(jobId: string, signal?: AbortSignal) {
       if (error instanceof AppError && error.code === 'import_not_found') return null
       throw error
     }) : null
+    if (signal?.aborted) return
     if (!done) {
       await finishJob(jobId, { status: 'failed', error: 'The import of the delivery is gone', cause: 'error' })
       return
@@ -1005,6 +1014,7 @@ export async function finishDelivery(jobId: string, signal?: AbortSignal) {
     }
     if (done.status === 'completed') {
       const ready = await verifyDelivery(job, { copies: await importCopies(job.importId!) })
+      if (signal?.aborted) return
       const unmatched = job.recordingIds.filter((id) => !ready.includes(id))
       // Import counts cannot distinguish a damaged file from an I/O or analysis failure.
       // Only a fully checked delivery can tell us the provider omitted a recording.
@@ -1020,7 +1030,8 @@ export async function finishDelivery(jobId: string, signal?: AbortSignal) {
       } else {
         // Place files on the requested album before announcing ready so `selectFile` sees the
         // new format on that album immediately instead of falling back to an older copy.
-        await placeLate(job)
+        await placeLate(job, signal)
+        if (signal?.aborted) return
         const error = unmatched.length > 0 ? importError ?? `${unmatched.length} of ${job.recordingIds.length} tracks were not in the delivery` : null
         await finishJob(jobId, { status: 'completed', error, ready, ...failure })
       }
@@ -1086,16 +1097,33 @@ async function hasCompetingAlbumFile(job: JobRow, recordingIds: readonly string[
   return Boolean(row?.ok)
 }
 
+async function hasUnfiledMatched(importId: string): Promise<boolean> {
+  const folder = `${incomingFolder(importId)}/`
+  const [row] = await db.execute<{ ok: boolean }>(sql`
+    select exists (
+      select 1 from media_files
+      where import_id = ${importId} and missing_since is null
+        and match_status = 'matched' and album_id is not null and release_track_id is not null
+        and starts_with(rel_path, ${folder})
+    ) as ok`)
+  return Boolean(row?.ok)
+}
+
 /**
  * Places what the import finished without placing (its album's track list arrived late, or
- * the import ran out of time) and files it. The job has ended, so a failure here is only
- * reported; the repair looks at the delivery again.
+ * the import ran out of time) and files it. A failure here is only reported; the repair
+ * looks at the delivery again.
  */
-async function placeLate(job: JobRow) {
+async function placeLate(job: JobRow, signal?: AbortSignal) {
+  if (signal?.aborted) return
   try {
     const { placed } = await placeDelivery(job)
-    if (placed.length > 0 && job.importId) await refileImport(job.importId)
+    if (signal?.aborted || !job.importId) return
+    if (placed.length > 0 || await hasUnfiledMatched(job.importId)) {
+      await refileImport(job.importId, { signal })
+    }
   } catch (error) {
+    if (signal?.aborted) return
     report(error)
   }
 }

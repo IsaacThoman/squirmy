@@ -24,7 +24,7 @@ import { INCOMING_FOLDER, queryKeys, type ImportStep } from '@squirmy/contracts'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
 import { db, type Transaction } from '../../database/client.js'
 import { withSessionLock } from '../../database/locks.js'
-import { imports, libraryRoots, mediaFiles } from '../../database/schema.js'
+import { imports, libraryRoots, mediaFiles, organizeBatches } from '../../database/schema.js'
 import { enqueue, enqueueMany } from '../../jobs/index.js'
 import { AppError } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
@@ -516,7 +516,10 @@ async function removeDuplicateFiles(row: ImportRow, root: Root, paths: string[])
  * stays in `_Incoming/<importId>/`; the folder is removed once no audio is left in it. Then
  * the counts are taken and, while the wantlist is on, wants are refreshed.
  */
-async function file(row: ImportRow, root: Root, stats: Stats, work: ImportWork, options: ResolvedProcessOptions) {
+async function file(
+  row: ImportRow, root: Root, stats: Stats, work: ImportWork, options: ResolvedProcessOptions,
+  { reconcileOnAbort = false }: { reconcileOnAbort?: boolean } = {},
+): Promise<{ applied: boolean }> {
   const folder = incomingFolder(row.id)
   if (!work.batchId) {
     const albums = await db.selectDistinct({ albumId: mediaFiles.albumId }).from(mediaFiles).where(and(
@@ -524,12 +527,13 @@ async function file(row: ImportRow, root: Root, stats: Stats, work: ImportWork, 
       sql`starts_with(${mediaFiles.relPath}, ${`${folder}/`})`,
     ))
     if (albums.length > 0) {
+      if (options.signal?.aborted) return { applied: false }
       work.batchId = await planOrganize({ rootId: root.id, albumIds: albums.map((album) => album.albumId!), importId: row.id, includeIncoming: true, userId: row.userId })
       await saveWork(row.id, work)
     }
   }
-  if (work.batchId) await applyWhenFree(work.batchId, options)
-  if (options.signal?.aborted) return
+  const applied = work.batchId ? await applyWhenFree(work.batchId, options) : false
+  if (options.signal?.aborted && !(reconcileOnAbort && applied)) return { applied }
 
   const destination = path.join(root.realPath, INCOMING_FOLDER, row.id)
   // Counted on disk: when identification ran out of time, some files may have no row yet.
@@ -548,7 +552,8 @@ async function file(row: ImportRow, root: Root, stats: Stats, work: ImportWork, 
   }).from(mediaFiles).where(ofImport(row))
   Object.assign(stats, counts, { filesLeftForReview: audioLeft })
   // A switched-off wantlist is left as it was; listing wants catches up once it is back on.
-  if ((await getServerSettings()).wantlistEnabled) await refreshWants()
+  if (!options.signal?.aborted && (await getServerSettings()).wantlistEnabled) await refreshWants()
+  return { applied }
 }
 
 /**
@@ -560,16 +565,37 @@ async function file(row: ImportRow, root: Root, stats: Stats, work: ImportWork, 
  * returns at once.
  */
 export async function refileImport(importId: string, options: ProcessOptions = {}): Promise<void> {
+  if (options.signal?.aborted) return
   await withSessionLock(importLockKey(importId), async () => {
+    if (options.signal?.aborted) return
     const row = await load(importId)
     if (row?.status !== 'completed') return
     const root = await targetRoot(row).catch(() => null)
-    if (!root) return
+    if (!root || options.signal?.aborted) return
     const stats: Stats = { ...row.stats }
-    const work: ImportWork = { ...(row.work as ImportWork | null), refiledAt: new Date().toISOString() }
+    const work: ImportWork = { ...(row.work as ImportWork | null) }
+    const previousBatchId = work.batchId
     delete work.batchId
     // The caller is a sweep or a job that just ended: neither waits half an hour for a busy root.
-    await file(row, root, stats, work, { ...defaults, organizeWaitMs: 60_000, ...options })
+    const { applied } = await file(row, root, stats, work, { ...defaults, organizeWaitMs: 60_000, ...options }, { reconcileOnAbort: true })
+    if (options.signal?.aborted) {
+      if (applied) {
+        await db.update(imports).set({ stats, work, updatedAt: new Date() })
+          .where(and(eq(imports.id, importId), eq(imports.status, 'completed')))
+      } else if (work.batchId) {
+        // Dispose only the never-applied plan created by this invocation, leaving prior history intact.
+        const [deleted] = await db.delete(organizeBatches)
+          .where(and(eq(organizeBatches.id, work.batchId), eq(organizeBatches.status, 'planned')))
+          .returning({ id: organizeBatches.id })
+        if (deleted) {
+          if (previousBatchId) work.batchId = previousBatchId
+          else delete work.batchId
+          await saveWork(row.id, work)
+        }
+      }
+      return
+    }
+    work.refiledAt = new Date().toISOString()
     const [updated] = await db.update(imports).set({ stats, work, updatedAt: new Date() })
       .where(and(eq(imports.id, importId), eq(imports.status, 'completed'))).returning()
     if (!updated) return
@@ -579,20 +605,20 @@ export async function refileImport(importId: string, options: ProcessOptions = {
 }
 
 /** Applies a batch, waiting while another batch holds the root. Gives up quietly after `organizeWaitMs`. */
-async function applyWhenFree(batchId: string, options: ResolvedProcessOptions) {
+async function applyWhenFree(batchId: string, options: ResolvedProcessOptions): Promise<boolean> {
   const deadline = Date.now() + options.organizeWaitMs
   const maxPollMs = Math.max(options.pollMs, Math.min(2000, options.pollMs * 8))
   let pollDelay = options.pollMs
   for (;;) {
-    if (options.signal?.aborted) return
+    if (options.signal?.aborted) return false
     try {
       await applyBatch(batchId)
-      return
+      return true
     } catch (error) {
       if (!(error instanceof AppError && error.code === 'organize_busy')) throw error
-      if (Date.now() >= deadline) return
+      if (Date.now() >= deadline) return false
     }
-    if (!await sleepUnlessAborted(pollDelay, options.signal)) return
+    if (!await sleepUnlessAborted(pollDelay, options.signal)) return false
     pollDelay = Math.min(maxPollMs, pollDelay * 2)
   }
 }

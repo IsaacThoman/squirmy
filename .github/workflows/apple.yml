@@ -2,13 +2,23 @@ name: Apple apps
 
 on:
   pull_request:
-    # Only what changes the native build. TypeScript in apps/mobile and the shared packages is
-    # covered by the typecheck and tests in ci.yml; run this workflow by hand when unsure.
+    # Only what changes the native Apple build. TypeScript in apps/mobile and the shared packages
+    # is covered by the typecheck and tests in ci.yml; run this workflow by hand when unsure.
     paths:
       - 'apps/mobile/modules/**'
+      - '!apps/mobile/modules/*/android/**'
+      - '!apps/mobile/modules/*/*.test.ts'
+      - '!apps/mobile/modules/*/*.test.tsx'
+      - '!apps/mobile/modules/**/*.md'
       - 'apps/watch/**'
+      - '!apps/watch/UITests/**'
+      - '!apps/watch/**/*.md'
       - 'apps/clip/**'
+      - '!apps/clip/bridge/**'
+      - '!apps/clip/**/*.md'
       - 'apps/mobile/assets/**'
+      - '!apps/mobile/assets/adaptive-icon.png'
+      - '!apps/mobile/assets/adaptive-icon-monochrome.png'
       - 'apps/mobile/app.config.js'
       - 'apps/mobile/app.json'
       - 'apps/mobile/index.ts'
@@ -19,6 +29,8 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/apple.yml'
+      - '.github/scripts/apple-changes.mjs'
+      - '.github/scripts/apple-changes.test.mjs'
       - '.github/scripts/launch-check.sh'
       - '.github/scripts/check-clip-privacy.sh'
       - '.github/scripts/strip-app-clip-target.sh'
@@ -32,25 +44,53 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Conservative router: skips Apple jobs only when changed paths are provably irrelevant to them
+  # (e.g., iOS-only Watch/Clip/CarPlay changes skip tvOS and audio-engine tests; Android-only module
+  # changes skip all Apple jobs). Fails open to all four jobs on workflow_dispatch, ambiguous/unknown
+  # paths, or diff errors.
+  changes:
+    name: Detect Apple changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ios: ${{ steps.route.outputs.ios }}
+      tvos: ${{ steps.route.outputs.tvos }}
+      audio_engine: ${{ steps.route.outputs.audio_engine }}
+      watch_kit: ${{ steps.route.outputs.watch_kit }}
+      simulator: ${{ steps.route.outputs.simulator }}
+      simulator_matrix: ${{ steps.route.outputs.simulator_matrix }}
+    steps:
+      - name: Check out router and diff metadata
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/apple-changes.mjs
+            .github/scripts/apple-changes.test.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Verify router tests and classify changed paths
+        id: route
+        run: |
+          node --test .github/scripts/apple-changes.test.mjs
+          node .github/scripts/apple-changes.mjs
+
   simulator:
     # Both apps share apps/mobile and its native modules, so a change to one can break the other.
     # Each is compiled for the simulator and opened there once (.github/scripts/launch-check.sh):
     # an app that compiles can still crash or deadlock as it starts.
     name: ${{ matrix.name }} launch check
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.simulator != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: iOS
-            platform: iOS
-            sdk: iphonesimulator
-            tv: '0'
-          - name: tvOS
-            platform: tvOS
-            sdk: appletvsimulator
-            tv: '1'
+        include: ${{ fromJSON(needs.changes.outputs.simulator_matrix || '[{"name":"iOS","platform":"iOS","sdk":"iphonesimulator","tv":"0"},{"name":"tvOS","platform":"tvOS","sdk":"appletvsimulator","tv":"1"}]') }}
     env:
       EXPO_TV: ${{ matrix.tv }}
       # Exercise the opt-in App Clip on the unsigned simulator build.
@@ -77,9 +117,15 @@ jobs:
         run: npx expo prebuild --platform ios --clean
 
       # Release, so the JavaScript is bundled in, for the simulator's architecture only.
+      # DEBUG_INFORMATION_FORMAT=dwarf skips dsymutil on ephemeral simulator builds and stays
+      # aligned with the non-App Clip rebuild below so Xcode reuses the built Pods.
       - name: Compile and bundle the app
         working-directory: apps/mobile
         run: |
+          set -euo pipefail
+          build_log="$RUNNER_TEMP/sim-build-${{ matrix.sdk }}.log"
+          trap 'rm -f "$build_log"' EXIT
+          started=$(date +%s)
           xcodebuild \
             -workspace ios/Squirmy.xcworkspace \
             -scheme Squirmy \
@@ -88,7 +134,17 @@ jobs:
             -derivedDataPath ios/build \
             ARCHS="$(uname -m)" \
             CODE_SIGNING_ALLOWED=NO \
-            build
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            build 2>&1 | tee "$build_log"
+          elapsed=$(($(date +%s) - started))
+          app="ios/build/Build/Products/Release-${{ matrix.sdk }}/Squirmy.app"
+          test -x "$app/Squirmy"
+          test -s "$app/main.jsbundle"
+          bundle_bytes=$(stat -f %z "$app/main.jsbundle")
+          app_bytes=$(stat -f %z "$app/Squirmy")
+          app_sha=$(shasum -a 256 "$app/Squirmy" | awk '{print $1}')
+          dsym_count=$(grep -c '^GenerateDSYMFile ' "$build_log" || true)
+          echo "::notice::Simulator build evidence (${{ matrix.platform }}): elapsed=${elapsed}s debug_format=dwarf dsym_runs=${dsym_count} jsbundle_bytes=${bundle_bytes} binary_bytes=${app_bytes} binary_sha256=${app_sha:0:12}"
 
       # The watch app and its widgets, from apps/watch, inside the phone app with the phone's bundle id.
       - name: Check the embedded Apple Watch app
@@ -134,30 +190,106 @@ jobs:
           echo "App Clip size is $bytes bytes out of 15000000"
           test "$bytes" -lt 15000000
 
+      # Build SquirmyPlaybackControls before booting the simulator so SwiftPM resolution and
+      # compilation do not overlap first-boot simulator work on the 3-vCPU runner.
+      - name: Build SquirmyPlaybackControls for simulator testing
+        if: matrix.tv == '0'
+        id: playback_build
+        working-directory: apps/mobile/modules/now-playing
+        run: |
+          set -euo pipefail
+          dd="$RUNNER_TEMP/playback-controls-dd"
+          rm -rf "$dd"
+          arch=$(uname -m)
+          xcodebuild build-for-testing \
+            -scheme SquirmyPlaybackControls \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath "$dd" \
+            ARCHS="$arch" \
+            DEBUG_INFORMATION_FORMAT=dwarf
+          shopt -s nullglob
+          runs=("$dd/Build/Products/"*.xctestrun)
+          test "${#runs[@]}" -eq 1
+          test_bin="$dd/Build/Products/Debug-iphonesimulator/SquirmyPlaybackControlsTests.xctest/SquirmyPlaybackControlsTests"
+          test -x "$test_bin"
+          lipo -archs "$test_bin" | grep -qw "$arch"
+          echo "xctestrun=${runs[0]}" >> "$GITHUB_OUTPUT"
+
       # Only now: a new simulator's first boot keeps the runner busy for minutes, which more
       # than doubled the compile's time when it booted alongside.
-      - name: Open the app in a simulator and check that it starts
+      - name: Boot ${{ matrix.name }} simulator
+        id: sim_boot
         run: |
+          set -euo pipefail
           udid=$(bash .github/scripts/launch-check.sh boot ${{ matrix.platform }})
-          if [ "${{ matrix.tv }}" = 0 ]; then
-            (cd apps/mobile/modules/now-playing && xcodebuild test -scheme SquirmyPlaybackControls \
-              -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO)
-            bash .github/scripts/launch-check.sh clip "$udid" \
-              apps/mobile/ios/build/Build/Products/Release-iphonesimulator/Squirmy.app/AppClips/SquirmyClip.app
-          fi
-          bash .github/scripts/launch-check.sh run "$udid" apps/mobile/ios/build/Build/Products/Release-${{ matrix.sdk }}/Squirmy.app
+          test -n "$udid"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          xcrun simctl bootstatus "$udid" -b
+
+      - name: Run SquirmyPlaybackControls simulator tests
+        if: matrix.tv == '0'
+        id: playback_test
+        run: |
+          set -euo pipefail
+          dd="$RUNNER_TEMP/playback-controls-dd"
+          test_log="$RUNNER_TEMP/playback-controls-test.log"
+          trap 'rm -rf "$dd" "$test_log"' EXIT
+          xcodebuild test-without-building \
+            -xctestrun "${{ steps.playback_build.outputs.xctestrun }}" \
+            -destination "platform=iOS Simulator,id=${{ steps.sim_boot.outputs.udid }}" \
+            -derivedDataPath "$dd" \
+            -parallel-testing-enabled NO 2>&1 | tee "$test_log"
+          executed=$(grep -wEo 'Executed (1 test|[0-9]+ tests), with 0 failures' "$test_log" | tail -n 1 | awk '{print $2}')
+          test -n "$executed"
+          test "${executed:-0}" -ge 1
+          echo "::notice::SquirmyPlaybackControls tests executed=$executed"
+
+      - name: Check App Clip launch in simulator
+        if: matrix.tv == '0'
+        id: clip_launch
+        run: |
+          bash .github/scripts/launch-check.sh clip "${{ steps.sim_boot.outputs.udid }}" \
+            apps/mobile/ios/build/Build/Products/Release-iphonesimulator/Squirmy.app/AppClips/SquirmyClip.app
+
+      - name: Check ${{ matrix.name }} app launch in simulator
+        id: app_launch
+        run: |
+          bash .github/scripts/launch-check.sh run "${{ steps.sim_boot.outputs.udid }}" \
+            apps/mobile/ios/build/Build/Products/Release-${{ matrix.sdk }}/Squirmy.app
+
+      - name: Clean up simulator on failure
+        if: (failure() || cancelled()) && steps.sim_boot.outputs.udid != ''
+        run: |
+          udid="${{ steps.sim_boot.outputs.udid }}"
+          xcrun simctl shutdown "$udid" 2>/dev/null || true
+          xcrun simctl delete "$udid" 2>/dev/null || true
 
       # The job sets SQUIRMY_IOS_APP_CLIP_DOMAINS, so `#if !SQUIRMY_APP_CLIP` paths in the
       # app target (SquirmyReactHost.swift) would otherwise never compile in CI. Strip the App Clip
       # target and flags from the generated project and rebuild against the already-built Pods.
+      # Pass SKIP_BUNDLING in the process environment instead of as an xcodebuild build-setting
+      # override: xcodebuild forwards it to react-native-xcode.sh without changing Pod script-phase
+      # environments, so Pods stay incremental while the stripped Squirmy target still recompiles.
       - name: Check the iOS app compiles without the App Clip
         if: matrix.tv == '0'
         working-directory: apps/mobile
         env:
           SQUIRMY_IOS_APP_CLIP_DOMAINS: ''
+          SKIP_BUNDLING: '1'
         run: |
+          set -euo pipefail
+          app="ios/build/Build/Products/Release-iphonesimulator/Squirmy.app"
+          app_bin="$app/Squirmy"
+          build_log="$RUNNER_TEMP/ios-no-clip-rebuild.log"
+          trap 'rm -f "$build_log"' EXIT
+          test -x "$app_bin"
+          before_bytes=$(stat -f %z "$app_bin")
+          before_sha=$(shasum -a 256 "$app_bin" | awk '{print $1}')
           bash "$GITHUB_WORKSPACE/.github/scripts/strip-app-clip-target.sh" ios/Squirmy.xcodeproj/project.pbxproj
-          rm -rf ios/build/Build/Products/Release-iphonesimulator/Squirmy.app/AppClips
+          # Remove the App Clip and previous executable so an unchanged build cannot leave the old variant behind.
+          rm -rf "$app/AppClips"
+          rm -f "$app_bin"
+          started=$(date +%s)
           xcodebuild \
             -workspace ios/Squirmy.xcworkspace \
             -scheme Squirmy \
@@ -166,15 +298,40 @@ jobs:
             -derivedDataPath ios/build \
             ARCHS="$(uname -m)" \
             CODE_SIGNING_ALLOWED=NO \
-            SKIP_BUNDLING=1 \
-            build
-          test -x ios/build/Build/Products/Release-iphonesimulator/Squirmy.app/Squirmy
-          test ! -e ios/build/Build/Products/Release-iphonesimulator/Squirmy.app/AppClips/SquirmyClip.app
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            build 2>&1 | tee "$build_log"
+          elapsed=$(($(date +%s) - started))
+          test -x "$app_bin"
+          test ! -e "$app/AppClips/SquirmyClip.app"
+          after_bytes=$(stat -f %z "$app_bin")
+          after_sha=$(shasum -a 256 "$app_bin" | awk '{print $1}')
+          if [ "$after_sha" = "$before_sha" ]; then
+            echo "::error::Non-App Clip rebuild produced the exact same executable as the App Clip build ($after_sha)."
+            exit 1
+          fi
+          skip_bundling=no
+          if grep -qF "SKIP_BUNDLING enabled; skipping." "$build_log"; then
+            skip_bundling=yes
+          else
+            echo "::warning::SKIP_BUNDLING=1 from env was not logged by the React Native bundling phase."
+          fi
+          react_host_compiled=no
+          if grep -qE 'SwiftCompile.*SquirmyReactHost\.swift' "$build_log"; then
+            react_host_compiled=yes
+          fi
+          pods_swift=$(grep -cE "^SwiftDriver\\\\ Compilation .*from project 'Pods'" "$build_log" || true)
+          pods_c=$(grep -cE "^CompileC .*from project 'Pods'" "$build_log" || true)
+          pods_libtool=$(grep -cE "^Libtool .*from project 'Pods'" "$build_log" || true)
+          pods_compat=$(grep -cF 'PhaseScriptExecution Copy\ generated\ compatibility\ header' "$build_log" || true)
+          dsym_count=$(grep -c '^GenerateDSYMFile ' "$build_log" || true)
+          echo "::notice::Non-Clip rebuild evidence: elapsed=${elapsed}s skip_bundling=${skip_bundling} react_host_compiled=${react_host_compiled} pods_swift=${pods_swift} pods_c=${pods_c} pods_libtool=${pods_libtool} pods_compat_headers=${pods_compat} dsym_runs=${dsym_count} binary_bytes=${before_bytes}->${after_bytes} binary_sha256=${before_sha:0:12}->${after_sha:0:12}"
 
   audio-engine:
     # The native audio engine's core (decoders, byte cache, timeline, feed loop) needs no app:
     # it runs on macOS, which has the same AVFoundation and AudioToolbox, against committed fixtures.
     name: Audio engine tests
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.audio_engine != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
@@ -190,6 +347,8 @@ jobs:
     # Everything in the watch app that is not UI (models, the API and socket clients, the session
     # reducer, downloads) is a Swift package whose tests run on macOS.
     name: Watch & Clip tests
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.watch_kit != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
