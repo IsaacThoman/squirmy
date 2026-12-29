@@ -1,12 +1,12 @@
 import type { AlbumDetail, MixDetail, PlaybackContext, PlaylistDetail } from '@squirmy/contracts';
 import { queryKeys } from '@squirmy/contracts/runtime';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useRouter, type Href } from 'expo-router';
 import { useCallback, useMemo, useRef } from 'react';
 import { Platform, Share } from 'react-native';
 import { useServerUrl, useSignedInApi, type Api } from '../account/AccountProvider';
 import { useTrackStore } from '../data/library';
-import { presetMixQuery } from '../data/queries';
+import { presetMixQuery, similarMixQuery } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useViewer } from '../downloads/DownloadsProvider';
 import { useLibraryStore } from '../library-store/hooks';
@@ -89,10 +89,24 @@ export function usePinCollection() {
   };
 }
 
-/** A discovery tile has an id before the server has generated the mix behind it. */
-function pendingPreset(item: Collection) {
+/** A discovery or artist preview may have a temporary id until the server generates it. */
+function previewLoader(item: Collection) {
   const preview = item.preview;
-  return preview?.kind === 'mix' && preview.summary.trackCount === 0 ? preview.summary.presetSlug : undefined;
+  if (preview?.kind !== 'mix' || preview.summary.trackCount !== 0) return;
+  const { presetSlug, seed } = preview.summary;
+  if (presetSlug) return (api: Api, client: QueryClient) => client.ensureQueryData(presetMixQuery(api, client, presetSlug));
+  if (seed?.type === 'artist') return (api: Api, client: QueryClient) => client.ensureQueryData(similarMixQuery(api, client, seed));
+}
+
+/** Save the generated mix by its playback id, sharing any pending request from the page or tile. */
+export function useMixSnapshot(snapshot: ReturnType<typeof useMixCommands>['snapshot'], open: (id: string) => void) {
+  const starts = useCollectionStart();
+  return (item: Collection) => {
+    const load = previewLoader(item);
+    if (!load) return snapshot({ id: item.key, name: item.title }, open);
+    starts.run(item.key, api => load(api, starts.queryClient), mix => snapshot(mix, open),
+      `Couldn’t save “${item.title}” as a playlist`, 'snapshot');
+  };
 }
 
 /** A song as the playback actions take it. */
@@ -171,8 +185,8 @@ export function useCollectionPlayer(): CollectionPlayer {
       }
       case 'mix': {
         const stored = !api.external && store?.serves() ? store.index.mix(item.key) : undefined;
-        const slug = pendingPreset(item);
-        const mix: MixDetail = stored ?? (slug ? await queryClient.ensureQueryData(presetMixQuery(api, queryClient, slug))
+        const preview = previewLoader(item);
+        const mix: MixDetail = stored ?? (preview ? await preview(api, queryClient)
           : await queryClient.ensureQueryData({ queryKey: queryKeys.mix(item.key), queryFn: () => api.radio.mix(item.key) }));
         return { songs: mix.tracks, context: { type: 'mix', id: mix.id, title: mix.name } };
       }
@@ -236,19 +250,12 @@ export function useCollectionActions(): (item: Collection) => RowAction[] {
   const viewer = useViewer();
   const capabilities = useCapabilities();
   const albumPlayer = useAlbumPlayer();
-  const snapshots = useCollectionStart();
   const mixCommands = useMixCommands();
   const tab = useCurrentTab();
   const pin = usePinCollection();
   const player = useCollectionPlayer();
   const share = useTileShare();
-  const snapshot = (item: Collection) => {
-    const save = (mix: Pick<MixDetail, 'id' | 'name'>) => mixCommands.snapshot(mix, playlistId => router.navigate(pageHref(tab, 'playlist', playlistId)));
-    const slug = pendingPreset(item);
-    if (!slug) return save({ id: item.key, name: item.title });
-    snapshots.run(item.key, api => snapshots.queryClient.ensureQueryData(presetMixQuery(api, snapshots.queryClient, slug)), save,
-      `Couldn’t save “${item.title}” as a playlist`, 'snapshot');
-  };
+  const snapshot = useMixSnapshot(mixCommands.snapshot, id => router.navigate(pageHref(tab, 'playlist', id)));
   const current = { albumPlayer, mixCommands, pin, player, router, share, snapshot };
   const latest = useRef(current);
   latest.current = current;

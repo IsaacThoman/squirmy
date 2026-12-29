@@ -6,18 +6,19 @@ import type { PropsWithChildren } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { attachLibraryStore } from '../library-store/registry';
 import { mix, playlist, track } from '../library-store/testRows';
+import { useCollectionMenu } from '../tv/menus';
 import { useCollectionActions } from './collectionActions';
 import { likedCollection, mixCollection, playlistCollection, recentCollection } from './collections';
 
 const mocks = vi.hoisted(() => ({
   enqueue: vi.fn(), playTracks: vi.fn(), announce: vi.fn(), haptic: vi.fn(), push: vi.fn(), share: vi.fn(),
   history: vi.fn(), playlist: vi.fn(), likes: vi.fn(), likedTracks: vi.fn(), prime: vi.fn(),
-  platform: { OS: 'android', isTV: false }, presetMix: vi.fn(), mix: vi.fn(), snapshot: vi.fn(),
+  platform: { OS: 'android', isTV: false }, presetMix: vi.fn(), artistMix: vi.fn(), mix: vi.fn(), snapshot: vi.fn(),
   storedPlaylist: vi.fn(), serves: vi.fn(() => true),
 }));
 
 const account = vi.hoisted(() => ({ api: {
-  radio: { presetMix: mocks.presetMix, mix: mocks.mix },
+  radio: { presetMix: mocks.presetMix, artistMix: mocks.artistMix, mix: mocks.mix },
   userdata: { history: mocks.history, playlist: mocks.playlist, likes: mocks.likes },
   external: undefined as { kind: 'subsonic' | 'jellyfin'; canDownload: boolean } | undefined,
 } }));
@@ -27,7 +28,9 @@ const library = vi.hoisted(() => ({
 }));
 
 vi.mock('react-native', () => ({ Platform: mocks.platform }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: mocks.push }) }));
+vi.mock('../tv/Focusable', () => ({ focusClock: { previous: 0 } }));
+vi.mock('./trackActions', () => ({}));
+vi.mock('expo-router', () => ({ useNavigationContainerRef: () => ({}), useRouter: () => ({ push: mocks.push }) }));
 vi.mock('expo-haptics', () => ({ notificationAsync: mocks.haptic, NotificationFeedbackType: { Success: 'success' } }));
 vi.mock('../account/AccountProvider', () => ({
   useAccount: () => ({ state: { status: 'signedIn', server: { external: account.api.external } }, api: account.api }),
@@ -35,7 +38,7 @@ vi.mock('../account/AccountProvider', () => ({
   useServerUrl: () => 'https://music.example',
 }));
 vi.mock('../library-store/hooks', () => ({ useLibraryStore: () => account.api.external ? null : library }));
-vi.mock('../data/library', () => ({ useTrackStore: () => ({ prime: mocks.prime }) }));
+vi.mock('../data/library', () => ({ usePlaylistActions: () => ({}), useTrackStore: () => ({ prime: mocks.prime }) }));
 vi.mock('../data/realtime', () => ({ useRealtime: () => ({ offline: false }) }));
 vi.mock('../downloads/DownloadsProvider', () => ({ useViewer: () => null }));
 vi.mock('../playback', () => ({ usePlaybackActions: () => ({
@@ -89,6 +92,57 @@ describe('unopened discovery mixes', () => {
     } else {
       expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith([first], title === 'Play next' ? 'next' : 'last');
     }
+  });
+
+  const seed = { type: 'artist' as const, id: 'artist-1' };
+  const preview = mix('8', [], { liked: false, seed });
+  const artistMix = { ...mix('9', [first], { seed }), tracks: [first] };
+
+  it('shares a generated artist mix across playback, queue and save, using its real id', async () => {
+    mocks.platform.OS = 'ios';
+    mocks.artistMix.mockResolvedValueOnce(artistMix);
+    mocks.mix.mockRejectedValue(new Error('No such mix'));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { result } = renderMenu(client);
+    const actions = result.current(mixCollection(preview, link));
+    for (const title of ['Play', 'Play next', 'Save as Playlist']) {
+      await act(async () => { actions.find(action => action.title === title)!.onPress(); });
+    }
+    expect(mocks.artistMix).toHaveBeenCalledExactlyOnceWith(seed.id);
+    expect(mocks.mix).not.toHaveBeenCalled();
+    expect(client.getQueryData(queryKeys.similarMix(seed.type, seed.id))).toEqual(artistMix);
+    expect(mocks.playTracks).toHaveBeenCalledWith([first], {
+      shuffle: false, context: { type: 'mix', id: artistMix.id, title: artistMix.name },
+    });
+    expect(mocks.enqueue).toHaveBeenCalledWith([first], 'next');
+    expect(mocks.snapshot).toHaveBeenCalledWith(expect.objectContaining({ id: artistMix.id }), expect.any(Function));
+  });
+
+  it('opens a materialized artist mix by its existing id', async () => {
+    mocks.platform.OS = 'ios';
+    mocks.mix.mockResolvedValueOnce(artistMix);
+    const { result } = renderMenu();
+    const menu = result.current(mixCollection(artistMix, link));
+    await act(async () => { menu.find(action => action.title === 'Play')!.onPress(); });
+    expect(mocks.mix).toHaveBeenCalledExactlyOnceWith(artistMix.id);
+    expect(mocks.artistMix).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['preset', summary, generated, mocks.presetMix],
+    ['artist', preview, artistMix, mocks.artistMix],
+  ] as const)('waits for the %s preview before saving from the TV tile menu', async (_, tile, resolved, generate) => {
+    const client = new QueryClient();
+    const request = Promise.withResolvers<typeof resolved>();
+    generate.mockReturnValueOnce(request.promise);
+    const { result } = renderHook(useCollectionMenu, {
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    });
+    const menu = result.current(mixCollection(tile, link));
+    act(() => { menu.onAction(menu.actions.find(action => action.title === 'Save as playlist')!.id); });
+    expect(mocks.snapshot).not.toHaveBeenCalled();
+    await act(async () => { request.resolve(resolved); });
+    expect(mocks.snapshot).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: resolved.id }), expect.any(Function));
   });
 
   it('joins a cover prefetch and ignores the save after switching accounts', async () => {

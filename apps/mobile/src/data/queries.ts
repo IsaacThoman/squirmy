@@ -186,7 +186,7 @@ export function useMix(id: string, enabled = true) {
 }
 
 /** The request behind a song's, album's or artist's Similar songs mix, shared by its page and by `usePagePrefetch`. */
-function similarMixQuery(api: Api, queryClient: QueryClient, prime: ReturnType<typeof usePrime>, { type, id }: MixSeed) {
+export function similarMixQuery(api: Api, queryClient: QueryClient, { type, id }: MixSeed, prime?: ReturnType<typeof usePrime>) {
   return {
     queryKey: queryKeys.similarMix(type, id),
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
@@ -194,7 +194,7 @@ function similarMixQuery(api: Api, queryClient: QueryClient, prime: ReturnType<t
       if (!signal.aborted) {
         // A request from a closed page or account must not write to the active cache.
         queryClient.setQueryData(queryKeys.mix(mix.id), mix);
-        prime(mix, value => value.tracks);
+        prime?.(mix, value => value.tracks);
       }
       return mix;
     },
@@ -212,7 +212,7 @@ export function useSimilarMix(seed: MixSeed, { enabled = true, quiet = false }: 
   const active = enabled && Boolean(api);
   useScreenQueries(...active ? [queryKeys.similarMix(seed.type, seed.id)] : []);
   return useQuery({
-    ...similarMixQuery(api!, queryClient, prime, seed), enabled: active,
+    ...similarMixQuery(api!, queryClient, seed, prime), enabled: active,
     ...quiet ? { notifyOnChangeProps: [] } : {},
   });
 }
@@ -604,7 +604,7 @@ export function usePagePrefetch(availability?: { offline: boolean; viewer: Viewe
         // does, and a mix it refuses is only an error the page does not show.
         const album = (stored as AlbumDetail | undefined) ?? queryClient.getQueryData<AlbumDetail>(queryKeys.album(id));
         if (!album || albumMixAvailable(album, availability.viewer)) {
-          void queryClient.prefetchQuery(similarMixQuery(api, queryClient, prime, { type: 'album', id }));
+          void queryClient.prefetchQuery(similarMixQuery(api, queryClient, { type: 'album', id }, prime));
         }
       }
       return;
