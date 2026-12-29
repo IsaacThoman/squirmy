@@ -2,7 +2,7 @@ import { headingTitle, mixCoverName } from '@squirmy/client-core';
 import type { Artwork, HomeSection, MixSeed, MixSummary, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { useCallback, useMemo, type ReactElement, type ReactNode } from 'react';
 import { useLibraryActions, useLiked, useLikeFailure } from '../../data/library';
-import { useArtist, useHome, useMix, useSimilarMix } from '../../data/queries';
+import { useArtist, useHome, useMix, usePresetMix, useSimilarMix } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
 import { useCapabilities } from '../../library/capabilities';
 import { heartButton } from '../../library/heart';
@@ -30,6 +30,7 @@ import { artSize, ListButtons, ListEmptyMessage, TrackListPage } from './TrackLi
 export function SongsPage({ id }: { id: string }) {
   const [source, ref] = splitId(id);
   if (source === 'mix') return <SavedMixSongs mixId={ref} />;
+  if (source === 'preset') return <PresetMixSongs slug={ref} />;
   const seed = similarSongsSeed(source, ref);
   if (seed) return <SimilarMixSongs seed={seed} />;
   return source === 'home' ? <HomeSongs sectionId={ref} /> : <TopSongs artistId={ref} />;
@@ -37,6 +38,10 @@ export function SongsPage({ id }: { id: string }) {
 
 function SavedMixSongs({ mixId }: { mixId: string }) {
   return <MixSongs mix={useMix(mixId)} />;
+}
+
+function PresetMixSongs({ slug }: { slug: string }) {
+  return <MixSongs mix={usePresetMix(slug)} />;
 }
 
 function SimilarMixSongs({ seed }: { seed: MixSeed }) {
@@ -71,7 +76,7 @@ function useMixControls(mix: MixSummary | undefined) {
  * menu refreshes it now too (it is edited on the phone or the web).
  */
 function MixSongs({ mix }: { mix: ReturnType<typeof useMix> }) {
-  const loaded = mix.data;
+  const loaded = mix.isPlaceholderData ? undefined : mix.data;
   const { extraButtons, more, busy } = useMixControls(loaded);
   const context = useMemo((): PlaybackContext | null => (loaded ? { type: 'mix', id: loaded.id, title: loaded.name } : null), [loaded]);
   if (!loaded || !context) {
