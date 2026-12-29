@@ -7,7 +7,12 @@
 set -euo pipefail
 
 packages=(ffmpeg libchromaprint-tools)
-runner_apt_options=(-o APT::Update::Error-Mode=any)
+runner_apt_options=(
+  -o APT::Update::Error-Mode=any
+  -o Acquire::Languages=none
+  -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false
+  -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
+)
 
 download() {
   # Bound the total fetch time even if the mirror keeps transferring slowly.
