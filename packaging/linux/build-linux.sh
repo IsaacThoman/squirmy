@@ -82,13 +82,22 @@ OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 CLEAN_VERSION="${VERSION#v}"
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/squirmy-linux-pkg.XXXXXX")"
-trap 'rm -rf "$WORK_DIR"' EXIT
-
-# Build .tar.gz, .deb, and .rpm concurrently from the same immutable staging inputs.
 PIDS=()
 NAMES=()
 
-# 1. Portable .tar.gz bundle
+cleanup() {
+  local pid
+  if (( ${#PIDS[@]} > 0 )); then
+    for pid in "${PIDS[@]}"; do
+      wait "$pid" 2>/dev/null || true
+    done
+  fi
+  rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT
+
+# Prepare all immutable staging inputs synchronously before launching workers
+# so a setup failure under `set -e` never triggers cleanup while a worker runs.
 TAR_STAGE="${WORK_DIR}/squirmy-server-${CLEAN_VERSION}-linux-${ARCH}"
 mkdir -p "$TAR_STAGE"
 cp "$BINARY" "${TAR_STAGE}/squirmy-tray"
@@ -97,6 +106,22 @@ cp -a "$RUNTIME_DIR" "${TAR_STAGE}/runtime"
 cp "${SCRIPT_DIR}/squirmy.desktop" "${TAR_STAGE}/squirmy.desktop"
 cp "${SCRIPT_DIR}/squirmy.service" "${TAR_STAGE}/squirmy.service"
 
+HAS_NFPM=0
+NFPM_CFG="${WORK_DIR}/nfpm.yaml"
+if command -v nfpm >/dev/null 2>&1; then
+  HAS_NFPM=1
+  sed \
+    -e "s|__ARCH__|${NFPM_ARCH}|g" \
+    -e "s|__VERSION__|${CLEAN_VERSION}|g" \
+    -e "s|__BINARY__|${BINARY}|g" \
+    -e "s|__RUNTIME_DIR__|${RUNTIME_DIR}|g" \
+    -e "s|__DESKTOP_FILE__|${SCRIPT_DIR}/squirmy.desktop|g" \
+    -e "s|__ICON_FILE__|${ICON_PNG}|g" \
+    -e "s|__SERVICE_FILE__|${SCRIPT_DIR}/squirmy.service|g" \
+    "${SCRIPT_DIR}/nfpm.yaml.template" > "$NFPM_CFG"
+fi
+
+# Build .tar.gz, .deb, and .rpm concurrently from the prepared staging inputs.
 TAR_PATH="${OUT_DIR}/Squirmy-Server-${CLEAN_VERSION}-linux-${ARCH}.tar.gz"
 echo "Creating portable tarball: ${TAR_PATH}"
 (
@@ -109,19 +134,7 @@ echo "Creating portable tarball: ${TAR_PATH}"
 PIDS+=($!)
 NAMES+=("tar.gz")
 
-# 2. .deb and .rpm packages via nfpm
-if command -v nfpm >/dev/null 2>&1; then
-  NFPM_CFG="${WORK_DIR}/nfpm.yaml"
-  sed \
-    -e "s|__ARCH__|${NFPM_ARCH}|g" \
-    -e "s|__VERSION__|${CLEAN_VERSION}|g" \
-    -e "s|__BINARY__|${BINARY}|g" \
-    -e "s|__RUNTIME_DIR__|${RUNTIME_DIR}|g" \
-    -e "s|__DESKTOP_FILE__|${SCRIPT_DIR}/squirmy.desktop|g" \
-    -e "s|__ICON_FILE__|${ICON_PNG}|g" \
-    -e "s|__SERVICE_FILE__|${SCRIPT_DIR}/squirmy.service|g" \
-    "${SCRIPT_DIR}/nfpm.yaml.template" > "$NFPM_CFG"
-
+if (( HAS_NFPM == 1 )); then
   DEB_PATH="${OUT_DIR}/squirmy-server-${CLEAN_VERSION}-linux-${ARCH}.deb"
   RPM_PATH="${OUT_DIR}/squirmy-server-${CLEAN_VERSION}-linux-${ARCH}.rpm"
 
@@ -138,12 +151,18 @@ else
   echo "nfpm not found on PATH; skipping .deb and .rpm generation."
 fi
 
+FAILED_STAGES=()
 for i in "${!PIDS[@]}"; do
   if ! wait "${PIDS[$i]}"; then
-    echo "Error: Linux ${NAMES[$i]} packaging failed." >&2
-    exit 1
+    FAILED_STAGES+=("${NAMES[$i]}")
   fi
 done
+PIDS=()
+
+if (( ${#FAILED_STAGES[@]} > 0 )); then
+  echo "Error: Linux packaging failed for stage(s): ${FAILED_STAGES[*]}." >&2
+  exit 1
+fi
 
 # 3. AppImage when appimagetool is available
 if command -v appimagetool >/dev/null 2>&1; then
