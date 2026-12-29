@@ -6,25 +6,25 @@ import { createMockProvider, type MockProvider } from '@squirmy/adapter-mock'
 import { FakeEngine, SessionClient } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
 import { AlbumDetail, JamJoined, JamLink, JamSnapshot, PlaybackDescriptor, TrackSummary, type QueueEntry, type ServerEvent } from '@squirmy/contracts'
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { io as connect } from 'socket.io-client'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
 import { acquisitionJobs, acquisitionProviders, libraryRoots, mediaFiles, recordings, releases, releaseTracks, versionPicks } from '../../database/schema.js'
-import { drainJobs, jobs, startJobs, stopJobs } from '../../jobs/index.js'
+import { jobs, startJobs, stopJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { startRealtime } from '../../realtime/index.js'
 import { body, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum } from '../../test/factories.js'
-import { attachFetchGate, flushSocket, type FetchGate } from '../../test/mock-sync.js'
+import { attachFetchGate, cleanupAcquisitionWork, createFetchGate, flushSocket, type FetchGate } from '../../test/mock-sync.js'
 import { listenRealtime } from '../../test/realtime.js'
 import { OUTAGE_REASON } from '../acquisition/health.js'
 import { acquisitionModule } from '../acquisition/index.js'
-import { configureAcquisition, finishJob } from '../acquisition/jobs.js'
+import { configureAcquisition } from '../acquisition/jobs.js'
 import { currentMisses } from '../acquisition/misses.js'
 import { updateAcquisitionPolicy } from '../acquisition/policy.js'
 import { createProvider } from '../acquisition/providers.js'
@@ -86,34 +86,30 @@ describe('sessions with on-demand tracks', () => {
     mock = createMockProvider({ secret, onError: () => {} })
     await createProvider({ name: 'Mock', baseUrl: await mock.listen(), secret, enabled: true, priority: 0 })
   }, 60_000)
-  /** Ends open acquisition jobs, aborts active fetch gates, and clears deferred retries. */
-  async function drainHeldWork() {
-    const open = await db.select({ id: acquisitionJobs.id }).from(acquisitionJobs).where(isNull(acquisitionJobs.completedAt))
-    for (const job of open) await finishJob(job.id, { status: 'failed', error: 'Ended by the test' })
-    for (const gate of gates.splice(0)) gate.abort()
-    await Promise.allSettled([...mock.jobs.values()].map((job) => job.done))
-    await db.execute(sql`delete from pgboss.job where name = 'acquisition.start' and state = 'created' and start_after > now()`)
-    await drainJobs()
+  const resetMockSettings = () => {
+    Object.assign(mock.settings, { beforeFetch: undefined, has: () => true, fail: false, delayMs: 0, busyTimes: 0, rateLimitedTimes: 0 })
   }
 
-  afterEach(async () => {
-    // A test that failed half way must not leave the provider lacking songs or failing for the next.
-    Object.assign(mock.settings, { beforeFetch: undefined, has: () => true, fail: false, delayMs: 0 })
+  afterEach(async (ctx) => {
     for (const device of devices.splice(0)) {
       device.client.dispose()
       device.socket.disconnect()
     }
     await sessionsModule.stop!()
-    // Clean up held fetch gates immediately so gated jobs never occupy provider slots in the next test or afterAll.
-    if (gates.length > 0) await drainHeldWork()
+    // Clean up held fetch gates and any failed test's in-flight work before restoring settings
+    // so neither newly-woken tone synthesis nor deferred retries leak into the next test.
+    if (gates.length > 0 || ctx.task.result?.state === 'fail') {
+      await cleanupAcquisitionWork({ mock, gates, restoreSettings: resetMockSettings })
+    } else {
+      resetMockSettings()
+    }
     // Nor may the server still count it failing (acquisition/health.ts): each test starts
     // from a provider that delivers, as a test that fails it would otherwise depend on
     // whether the one before ended an outage.
     await db.update(acquisitionProviders).set({ failingSince: null, failingRecordings: [], lastError: null })
   })
   afterAll(async () => {
-    Object.assign(mock.settings, { beforeFetch: undefined, has: () => true, fail: false, delayMs: 0 })
-    await drainHeldWork()
+    await cleanupAcquisitionWork({ mock, gates, restoreSettings: resetMockSettings })
     await mock.close()
     await acquisitionModule.stop!()
     await stopJobs()
@@ -458,23 +454,41 @@ describe('sessions with on-demand tracks', () => {
 
     // Five ahead, as in the shared session.
     const ahead = await remoteAlbum(13, (index) => `Detached ${index + 1}`)
-    const aheadGate = holdFetch((item) => item.kind === 'recording' && item.recording.title.startsWith('Detached '))
+    const isDetached = (item: Parameters<MockProvider['settings']['has']>[0]) =>
+      item.kind === 'recording' && item.recording.title.startsWith('Detached ')
+    const aheadGate = holdFetch(isDetached)
     play(phone, ahead)
     await eventually(async () => expect((await jobsFor(ahead.ids)).map((job) => job.recordingId)).toEqual(ahead.ids.slice(0, 6)), 10_000)
     await backgroundSettled()
     expect((await jobsFor(ahead.ids)).map((job) => job.recordingId)).toEqual(ahead.ids.slice(0, 6))
 
-    mock.settings.beforeFetch = undefined
-    mock.settings.fail = true
-    const album = await remoteAlbum(20)
+    // Hold Phase 2's album while Phase 1's detached jobs are ended and drained so late
+    // `ahead` fetches cannot synthesize tones or contaminate Phase 2's provider outage count.
+    const album = await remoteAlbum(20, (index) => `Outage ${index + 1}`)
+    const albumGate = createFetchGate((item) => item.kind === 'recording' && item.recording.title.startsWith('Outage '))
+    gates.push(albumGate)
+    mock.settings.beforeFetch = (item, context) => {
+      if (isDetached(item)) return Promise.reject(new Error('Detached phase fetch discarded'))
+      return albumGate.beforeFetch(item, context)
+    }
     play(phone, album)
-    // Wait for `phone` to move onto `album`, then free `ahead`'s held slots so `album` starts at once.
     await eventually(() => expect(phone.client.getSnapshot().session.current?.trackId).toBe(album.ids[0]), 5_000)
-    const openAhead = await db.select({ id: acquisitionJobs.id }).from(acquisitionJobs)
-      .where(and(isNull(acquisitionJobs.completedAt), inArray(acquisitionJobs.recordingId, ahead.ids)))
-    for (const job of openAhead) await finishJob(job.id, { status: 'failed', error: 'Ended by the test' })
-    aheadGate.abort()
-    await Promise.allSettled(openAhead.map((job) => mock.jobs.get(job.id)?.done))
+
+    await cleanupAcquisitionWork({
+      mock,
+      gates: [aheadGate],
+      recordingIds: ahead.ids,
+      rejectMatch: isDetached,
+    })
+    const aheadIdx = gates.indexOf(aheadGate)
+    if (aheadIdx >= 0) gates.splice(aheadIdx, 1)
+    await db.update(acquisitionProviders).set({ failingSince: null, failingRecordings: [], lastError: null })
+
+    mock.settings.beforeFetch = (item) => {
+      if (isDetached(item)) return Promise.reject(new Error('Detached phase fetch discarded'))
+    }
+    mock.settings.fail = true
+    albumGate.release()
 
     await eventually(() => expect(phone.client.getSnapshot().session).toMatchObject({ playing: false, current: { state: 'failed' } }))
     const current = phone.client.getSnapshot().session.current!
