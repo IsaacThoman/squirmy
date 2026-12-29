@@ -29,7 +29,7 @@ import { importsModule } from '../imports/index.js'
 import { libraryModule } from '../library/index.js'
 import { insertRoot } from '../library/roots.js'
 import { matchingModule } from '../matching/index.js'
-import { sessionsModule } from '../sessions/index.js'
+import { getSnapshot, sessionsModule } from '../sessions/index.js'
 import { deleteCachedFile } from './evict.js'
 import { OUTAGE_REASON } from './health.js'
 import { acquisitionModule } from './index.js'
@@ -118,13 +118,15 @@ describe('playing a holding', () => {
     archiveUrl = await archive.listen()
     provider = await createHoldingProvider({ baseUrl: archiveUrl, secret })
     invalidateProviders()
-    member = await signIn({ canAcquire: false, settings: { libraryIncludesServerMusic: true } })
   }, 60_000)
 
-  beforeEach(() => {
+  beforeEach(async () => {
     failing = false
     resolved.length = 0
     fetched.length = 0
+    listing = []
+    // Isolate each test's playback session so autoplay from earlier tests cannot prefetch later tracks.
+    member = await signIn({ canAcquire: false, settings: { libraryIncludesServerMusic: true } })
   })
   afterEach(async () => {
     for (const device of devices.splice(0)) {
@@ -171,6 +173,7 @@ describe('playing a holding', () => {
   const play = (target: Device, trackId: string, albumId: string) => target.client.dispatch({
     type: 'playTracks', tracks: [{ trackId, albumId, durationMs: 0 }], seed: 1,
   })
+  const serverCurrent = async (user: User = member) => (await getSnapshot(user.id)).state.current
   const summaryOf = async (id: string, user: User = member) => body(await app.inject({ url: `/api/v1/tracks/${id}`, headers: user.headers }), TrackSummary)
   const jobsFor = (recordingId: string) => db.select().from(acquisitionJobs).where(sql`${acquisitionJobs.recordingIds} @> array[${recordingId}]::uuid[]`).orderBy(acquisitionJobs.id)
   const settle = async (recordingId: string) => {
@@ -213,12 +216,18 @@ describe('playing a holding', () => {
     const phone = await device(member)
     play(phone, track.recordingId, track.albumId)
     await eventually(() => expect(phone.client.getSnapshot().session.current).toMatchObject({ trackId: track.recordingId, state: 'preparing' }), 5000)
-    await eventually(() => expect(phone.client.getSnapshot().session.current).toMatchObject({ trackId: track.recordingId, state: 'ready' }))
-    await eventually(() => expect(phone.engine.getStatus().state).toBe('playing'), 5000)
+    await eventually(async () => {
+      const current = await serverCurrent()
+      expect(current).toMatchObject({ trackId: track.recordingId, state: 'ready' })
+      expect(phone.client.getSnapshot().session.current).toMatchObject({ id: current!.id, trackId: track.recordingId, state: 'ready' })
+      expect(phone.engine.loaded?.entryId).toBe(current!.id)
+      expect(phone.engine.getStatus().state).toBe('playing')
+    })
     await settle(track.recordingId)
 
-    const [job] = await jobsFor(track.recordingId)
-    expect(job).toMatchObject({
+    const firstJobs = await jobsFor(track.recordingId)
+    expect(firstJobs).toHaveLength(1)
+    expect(firstJobs[0]).toMatchObject({
       status: 'completed', error: null, providerId: provider.id, requestedBy: member.id, recordingId: track.recordingId, albumId: track.albumId,
       holdingFileId: track.fileId, tier: null, offer: { offerId: track.itemId },
     })
@@ -239,10 +248,18 @@ describe('playing a holding', () => {
     expect((await listLibraryTracks(member.id, { limit: 200, sort: 'recent' })).items.map((item) => item.id)).toContain(track.recordingId)
     expect((await db.select().from(mediaFiles).where(eq(mediaFiles.id, track.fileId)))).toHaveLength(1)
 
+    const previousEntryId = (await serverCurrent())!.id
     play(phone, track.recordingId, track.albumId)
-    await eventually(async () => expect(await jobsFor(track.recordingId)).toHaveLength(2))
-    await eventually(() => expect(phone.client.getSnapshot().session.current).toMatchObject({ trackId: track.recordingId, state: 'ready' }))
+    await eventually(async () => expect((await jobsFor(track.recordingId)).map((row) => row.status)).toEqual(['completed', 'completed']))
     await settle(track.recordingId)
+    await eventually(async () => {
+      const current = await serverCurrent()
+      expect(current).toMatchObject({ trackId: track.recordingId, state: 'ready' })
+      expect(current!.id).not.toBe(previousEntryId)
+      expect(phone.client.getSnapshot().session.current).toMatchObject({ id: current!.id, trackId: track.recordingId, state: 'ready' })
+      expect(phone.engine.loaded?.entryId).toBe(current!.id)
+      expect(phone.engine.getStatus().state).toBe('playing')
+    })
     expect((await jobsFor(track.recordingId)).map((row) => row.status)).toEqual(['completed', 'completed'])
     expect(await cachedOf(track.recordingId)).toHaveLength(1)
     expect((await summaryOf(track.recordingId)).availability).toBe('server')
@@ -259,6 +276,7 @@ describe('playing a holding', () => {
     expect(asked.items).toHaveLength(1)
     expect(asked.items[0]).toMatchObject({ trackId: track.recordingId })
     await settle(track.recordingId)
+    expect((await jobsFor(track.recordingId)).map((row) => row.status)).toEqual(['completed'])
     expect((await summaryOf(track.recordingId)).availability).toBe('server')
   })
 
@@ -287,8 +305,9 @@ describe('playing a holding', () => {
     await eventually(() => expect(phone.events).toContainEqual({ type: 'playback.failed', trackId: track.recordingId, failure: 'unavailable' }))
     await settle(track.recordingId)
 
-    const [job] = await jobsFor(track.recordingId)
-    expect(job).toMatchObject({ status: 'failed', holdingFileId: track.fileId })
+    const failedJobs = await jobsFor(track.recordingId)
+    expect(failedJobs).toHaveLength(1)
+    expect(failedJobs[0]).toMatchObject({ status: 'failed', holdingFileId: track.fileId })
     // Let any background lookup from the availability change finish before checking for misses.
     await flushResolves()
     await drainJobs()
@@ -315,10 +334,20 @@ describe('playing a holding', () => {
     await announceHoldingRetry({ fileId: track.fileId })
     await eventually(() => expect(announced().at(-1)).toBe('remote'), 5000)
     failing = false
+    const failedEntryId = (await serverCurrent())?.id
     play(phone, track.recordingId, track.albumId)
-    await eventually(async () => expect(await jobsFor(track.recordingId)).toHaveLength(2))
-    await eventually(() => expect(phone.client.getSnapshot().session.current).toMatchObject({ trackId: track.recordingId, state: 'ready' }))
+    await eventually(async () => expect((await jobsFor(track.recordingId)).map((row) => row.status)).toEqual(['failed', 'completed']))
     await settle(track.recordingId)
+    await eventually(async () => {
+      const current = await serverCurrent()
+      expect(current).toMatchObject({ trackId: track.recordingId, state: 'ready' })
+      expect(current!.id).not.toBe(failedEntryId)
+      expect(phone.client.getSnapshot().session.current).toMatchObject({ id: current!.id, trackId: track.recordingId, state: 'ready' })
+      expect(phone.engine.loaded?.entryId).toBe(current!.id)
+      expect(phone.engine.getStatus().state).toBe('playing')
+    })
+    expect((await jobsFor(track.recordingId)).map((row) => row.status)).toEqual(['failed', 'completed'])
+    expect(await cachedOf(track.recordingId)).toHaveLength(1)
     expect((await summaryOf(track.recordingId)).availability).toBe('server')
   })
 
@@ -331,7 +360,9 @@ describe('playing a holding', () => {
       play(phone, track.recordingId, track.albumId)
       await eventually(() => expect(phone.client.getSnapshot()).toMatchObject({ session: { playing: false }, outage: { kind: 'outage', reason: OUTAGE_REASON } }))
       await settle(track.recordingId)
-      expect((await jobsFor(track.recordingId))[0]).toMatchObject({ status: 'failed', holdingFileId: track.fileId })
+      const outageJobs = await jobsFor(track.recordingId)
+      expect(outageJobs).toHaveLength(1)
+      expect(outageJobs[0]).toMatchObject({ status: 'failed', holdingFileId: track.fileId })
       expect(await missesOf(track.recordingId)).toEqual([])
       expect(await holdingOf(track.fileId)).toMatchObject({ retryAfter: null, version: '1' })
       expect((await trackAvailability([track.recordingId])).get(track.recordingId)).toBe('remote')
@@ -347,7 +378,9 @@ describe('playing a holding', () => {
     expect(asked.statusCode, asked.body).toBe(202)
     await settle(track.recordingId)
 
-    expect((await jobsFor(track.recordingId))[0]).toMatchObject({ status: 'completed', error: null })
+    const doneJobs = await jobsFor(track.recordingId)
+    expect(doneJobs).toHaveLength(1)
+    expect(doneJobs[0]).toMatchObject({ status: 'completed', error: null })
     const cached = await cachedOf(track.recordingId)
     expect(cached).toHaveLength(1)
     // On the holding's recording and album, by the request, not by its own tags.
@@ -368,7 +401,9 @@ describe('playing a holding', () => {
     expect(asked.statusCode, asked.body).toBe(202)
     await settle(track.recordingId)
 
-    expect((await jobsFor(track.recordingId))[0]).toMatchObject({ status: 'failed', error: 'The delivered files are not what was asked for' })
+    const mismatchJobs = await jobsFor(track.recordingId)
+    expect(mismatchJobs).toHaveLength(1)
+    expect(mismatchJobs[0]).toMatchObject({ status: 'failed', error: 'The delivered files are not what was asked for' })
     expect(await missesOf(track.recordingId)).toEqual([])
     await drainJobs()
     // The sync the failure queued read the listing and changed nothing: the wait holds, and the match stays.
