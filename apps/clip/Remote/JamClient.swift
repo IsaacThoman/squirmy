@@ -446,6 +446,7 @@ final class JamClient: ObservableObject {
   private let leaveTimeout: Duration
   private let hydrationBaseBackoff: Duration
   private let hydrationMaxBackoff: Duration
+  private let hydrationRetrySleep: @Sendable (ContinuousClock.Instant, Duration) async throws -> Void
   private(set) var api: JamAPI
   private(set) var participant: String?
   private var commandTail: Task<Void, Never>?
@@ -516,7 +517,10 @@ final class JamClient: ObservableObject {
     heartSettleDelay: Duration = .seconds(1),
     leaveTimeout: Duration = .seconds(2.5),
     hydrationBaseBackoff: Duration = .seconds(3),
-    hydrationMaxBackoff: Duration = .seconds(30)
+    hydrationMaxBackoff: Duration = .seconds(30),
+    hydrationRetrySleep: @escaping @Sendable (ContinuousClock.Instant, Duration) async throws -> Void = { start, delay in
+      try await Task.sleep(until: start + delay, clock: .continuous)
+    }
   ) {
     self.invitation = invitation
     self.memory = memory
@@ -524,6 +528,7 @@ final class JamClient: ObservableObject {
     self.leaveTimeout = leaveTimeout
     self.hydrationBaseBackoff = hydrationBaseBackoff
     self.hydrationMaxBackoff = hydrationMaxBackoff
+    self.hydrationRetrySleep = hydrationRetrySleep
     api = JamAPI(invitation, session: session)
     artworkAPI = JamAPI(invitation, session: session)
   }
@@ -863,9 +868,9 @@ final class JamClient: ObservableObject {
           } else {
             backoff
           }
-          let deadline = ContinuousClock.now + delay
-          self.hydrationBackoffUntil = deadline
-          self.scheduleHydrationRetry(until: deadline)
+          let start = ContinuousClock.now
+          self.hydrationBackoffUntil = start + delay
+          self.scheduleHydrationRetry(from: start, delay: delay)
           return
         }
       }
@@ -877,11 +882,12 @@ final class JamClient: ObservableObject {
     return min(hydrationBaseBackoff * (1 << shift), hydrationMaxBackoff)
   }
 
-  private func scheduleHydrationRetry(until deadline: ContinuousClock.Instant) {
+  private func scheduleHydrationRetry(from start: ContinuousClock.Instant, delay: Duration) {
     hydrationRetry?.cancel()
+    let sleep = hydrationRetrySleep
     hydrationRetry = trackTask { [weak self] in
       do {
-        try await Task.sleep(until: deadline, clock: .continuous)
+        try await sleep(start, delay)
       } catch {
         return
       }
