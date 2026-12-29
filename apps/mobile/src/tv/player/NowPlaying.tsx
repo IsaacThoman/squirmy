@@ -17,6 +17,7 @@ import { Artwork } from '../Artwork';
 import { ExplicitMark } from '../ExplicitMark';
 import { Focusable } from '../Focusable';
 import { Menu } from '../Menu';
+import { nowPlayingMenu } from '../menuModel';
 import { useTrackMenu } from '../menus';
 import { Ambience } from './Ambience';
 import { QueuePane } from './QueuePane';
@@ -83,7 +84,7 @@ function Playing() {
     focusScrubber();
   }, [wake, focusScrubber]);
   const inStage = useRef(false);
-  const menu = useTrackMenu(track);
+  const menu = nowPlayingMenu(track?.id, useTrackMenu(track));
   const addedBy = useAddedBy(session.current ?? {});
   const elsewhere = remote && !output.isThisDevice;
   const where = whereItPlays(output, session.playing ? 'Playing' : 'Paused');
