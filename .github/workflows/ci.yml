@@ -24,6 +24,13 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          install-args: --include=dev --workspaces=false
+          ignore-scripts: 'true'
+          rebuild-packages: esbuild
+          cache-node-modules: 'true'
+          cache-scope: root
+          save-cache: 'false'
 
       - name: Lint
         run: npm run lint
@@ -37,6 +44,11 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          skip-electron-download: 'true'
+          cache-node-modules: 'true'
+          cache-scope: all
+          save-cache: ${{ github.event_name == 'push' }}
 
       - name: Typecheck
         run: npm run typecheck
@@ -50,6 +62,11 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          skip-electron-download: 'true'
+          cache-node-modules: 'true'
+          cache-scope: all
+          save-cache: 'false'
 
       - name: Build
         run: npm run build
@@ -64,13 +81,24 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          install-args: --include=dev --workspaces=false
+          ignore-scripts: 'true'
+          rebuild-packages: esbuild
+          cache-node-modules: 'true'
+          cache-scope: root
+          save-cache: ${{ github.event_name == 'push' }}
 
       - name: Docs
         run: npm run docs:build && npm run docs:check
 
-  test:
-    name: Tests
+  test-server:
+    name: Tests (server ${{ matrix.shard }}/2)
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     services:
       postgres:
         image: postgres:17
@@ -79,6 +107,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=2g
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s
           --health-timeout 5s
@@ -89,14 +118,112 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install audio tools
-        run: bash .github/scripts/setup-audio-tools.sh
+      - name: Resolve audio tools cache key
+        id: audio_tools_key
+        run: |
+          os_ver=$(. /etc/os-release && echo "${VERSION_ID:-ubuntu}")
+          echo "key=audio-tools-debs-${RUNNER_OS}-${RUNNER_ARCH}-${os_ver}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore audio tools cache
+        id: audio_tools_cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/audio-tools-debs
+          key: ${{ steps.audio_tools_key.outputs.key }}-${{ hashFiles('.github/scripts/setup-audio-tools.sh') }}
+
+      - name: Start installing audio tools
+        env:
+          AUDIO_TOOLS_CACHE_DIR: ${{ runner.temp }}/audio-tools-debs
+        run: |
+          (
+            set +e
+            bash .github/scripts/setup-audio-tools.sh
+            status=$?
+            printf '%s\n' "$status" > "$RUNNER_TEMP/audio-tools.status.tmp"
+            mv "$RUNNER_TEMP/audio-tools.status.tmp" "$RUNNER_TEMP/audio-tools.status"
+          ) > "$RUNNER_TEMP/audio-tools.log" 2>&1 < /dev/null &
+
+      - name: Tune disposable Postgres for tests
+        run: |
+          psql_bin=$(command -v psql || find /usr/lib/postgresql -name psql -type f -print -quit)
+          test -n "$psql_bin"
+          "$psql_bin" "$SQUIRMY_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          ALTER SYSTEM SET fsync = off;
+          ALTER SYSTEM SET synchronous_commit = off;
+          ALTER SYSTEM SET full_page_writes = off;
+          ALTER SYSTEM SET checkpoint_timeout = '1h';
+          ALTER SYSTEM SET work_mem = '32MB';
+          SELECT pg_reload_conf();
+          SQL
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
 
-      - name: Test
-        run: npm test
+      - name: Wait for audio tools
+        timeout-minutes: 10
+        run: |
+          for _ in $(seq 540); do test -s "$RUNNER_TEMP/audio-tools.status" && break; sleep 1; done
+          cat "$RUNNER_TEMP/audio-tools.log"
+          test -s "$RUNNER_TEMP/audio-tools.status" || { echo "::error::setup-audio-tools.sh did not finish in 540s"; exit 1; }
+          exit "$(cat "$RUNNER_TEMP/audio-tools.status")"
+
+      # Single-writer save on push keeps PR fan-out from evicting shared caches.
+      - name: Save audio tools cache
+        if: github.event_name == 'push' && matrix.shard == 1 && steps.audio_tools_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/audio-tools-debs
+          key: ${{ steps.audio_tools_cache.outputs.cache-primary-key }}
+
+      - name: Test server shard ${{ matrix.shard }}/2
+        run: node scripts/ci-test-lanes.mjs server --shard ${{ matrix.shard }}/2
+
+  test-web:
+    name: Tests (web)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js and install dependencies
+        uses: ./.github/actions/setup-node
+
+      - name: Test web
+        run: node scripts/ci-test-lanes.mjs web
+
+  test-client:
+    name: Tests (mobile & packages)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js and install dependencies
+        uses: ./.github/actions/setup-node
+
+      - name: Verify test lane coverage and audio tools script
+        run: node --test scripts/ci-test-lanes.test.mjs scripts/setup-audio-tools.test.mjs
+
+      - name: Test mobile and packages
+        run: node scripts/ci-test-lanes.mjs client
+
+  test:
+    # Preserves the `Tests` check identity and the `release` job dependency.
+    # Runs with `always()` so cancelled or failed upstream lanes still fail closed.
+    name: Tests
+    if: ${{ always() }}
+    needs:
+      - test-server
+      - test-web
+      - test-client
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all test lanes to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e 'length == 3 and all(to_entries[]; .value.result == "success")' > /dev/null
 
   image:
     name: Docker image
