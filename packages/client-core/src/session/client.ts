@@ -1223,8 +1223,11 @@ export class SessionClient {
       this.heldQueue = null
     }
     this.server = { version: update.version, session: this.serverSession(update.state, queue) }
-    // The server acknowledges our command before publishing the matching state.
-    const allowRetime = this.pending.some(item => item.ackVersion === update.version && PLAYBACK_COMMANDS.has(item.command.type))
+    // A downloaded copy may already be playing when the server finishes preparing
+    // the same recording and starts its clock. That update is not a remote seek.
+    const ready = previous.current?.state === 'preparing' && update.state.current?.state === 'ready'
+      && previous.current.id === update.state.current.id && previous.current.trackId === update.state.current.trackId
+    const allowRetime = ready || this.pending.some(item => item.ackVersion === update.version && PLAYBACK_COMMANDS.has(item.command.type))
     this.prune(previous)
     this.recompute({ allowRetime })
   }
@@ -1673,8 +1676,8 @@ export class SessionClient {
       // The same position, anchored later: the server heard this device's own seek or play (or
       // its return after the connection dropped) a while after the engine acted on it, and
       // anchors it on arrival. The engine is ahead of that anchor by the time it took, not off.
-      // Only the matching acknowledgement or hello qualifies. Another device can
-      // restart the song from that same position immediately afterwards.
+      // A matching acknowledgement, hello or readiness update qualifies. Another
+      // device can restart the song from that same position immediately afterwards.
       const retimed = !forceSeek && allowRetime
         && previous.current?.id === current.id
         && previous.activeDeviceId === this.device.id
