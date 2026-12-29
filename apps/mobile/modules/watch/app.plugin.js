@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { addCopyPhase, addGroup, addTarget, settingsByConfiguration } = require('../apple-target');
+const { addCopyPhase, addGroup, addTarget, findTarget, settingsByConfiguration, syncConfigurations } = require('../apple-target');
 const plist = require('@expo/plist').default;
 const { IOSConfig, withInfoPlist, withXcodeProject } = require('expo/config-plugins');
 
@@ -46,7 +46,10 @@ module.exports = (config, { enabled = true, widgets = true } = {}) => {
   return withXcodeProject(config, mod => {
     const project = mod.modResults;
     const { projectRoot, platformProjectRoot } = mod.modRequest;
-    addHost(project, projectRoot);
+    const projectName = IOSConfig.XcodeUtils.getProjectName(projectRoot);
+    const app = findTarget(project, projectName);
+    if (!app) throw new Error(`Could not find the ${projectName} app target.`);
+    addHost(project, projectRoot, app.uuid);
 
     const spec = readSpec(projectRoot);
     const targets = embeddedTargets(spec);
@@ -56,14 +59,20 @@ module.exports = (config, { enabled = true, widgets = true } = {}) => {
       return mod;
     }
 
-    const app = IOSConfig.XcodeUtils.getApplicationNativeTarget({ project, projectName: IOSConfig.XcodeUtils.getProjectName(projectRoot) });
     const naming = bundleNaming(spec, mod.ios.bundleIdentifier);
     const files = copySources(targets, projectRoot, path.join(platformProjectRoot, folder), naming);
     const entitlements = writeEntitlements(targets, projectRoot, path.join(platformProjectRoot, folder), naming, widgets);
-    // Prebuild without --clean: the files are new, the targets stay as they were (a new file needs --clean).
-    if (existing.length) return mod;
-    const group = addGroup(project, folder, [...files.values()].flat());
     const appSettings = settingsByConfiguration(project, app.target.buildConfigurationList);
+    const settingsFor = target => configurationsFor(spec, target, { mod, appSettings, naming, entitlements: entitlements.get(target.name) });
+    // The copied files may no longer contain entitlements after the widgets flag changes.
+    if (existing.length) {
+      if (existing.length !== targets.length) throw new Error('Run prebuild with --clean to update the watch targets.');
+      for (const target of targets) {
+        syncConfigurations(project, project.pbxTargetByName(target.name), settingsFor(target), { removeIfMissing: ['CODE_SIGN_ENTITLEMENTS'] });
+      }
+      return mod;
+    }
+    const group = addGroup(project, folder, [...files.values()].flat());
 
     // `addTargetDependency` quietly does nothing without these sections.
     const objects = project.hash.project.objects;
@@ -71,9 +80,8 @@ module.exports = (config, { enabled = true, widgets = true } = {}) => {
     objects.PBXContainerItemProxy ??= {};
     const made = new Map();
     for (const target of targets) {
-      const settings = configurationsFor(spec, target, { mod, appSettings, naming, entitlements: entitlements.get(target.name) });
       const sources = target.spec.sources.flatMap(source => files.get(sourcePath(source)));
-      made.set(target.name, addTarget(project, target, settings, group, sources));
+      made.set(target.name, addTarget(project, target, settingsFor(target), group, sources));
     }
     // The extensions go into the watch app's PlugIns, the watch app into the phone app's Watch folder.
     for (const target of targets) {
@@ -255,12 +263,12 @@ function configurationsFor(spec, target, { mod, appSettings, naming, entitlement
 }
 
 /** The app target's way for the bridge to start React Native (`app/SquirmyWatchReactHost.swift`). */
-function addHost(project, projectRoot) {
+function addHost(project, projectRoot, targetUuid) {
   const sourceRoot = IOSConfig.Paths.getSourceRoot(projectRoot);
   const groupName = path.basename(sourceRoot);
   fs.copyFileSync(path.join(__dirname, 'app', hostSource), path.join(sourceRoot, hostSource));
   const filepath = path.posix.join(groupName, hostSource);
-  if (!project.hasFile(filepath)) IOSConfig.XcodeUtils.addBuildSourceFileToGroup({ filepath, groupName, project });
+  if (!project.hasFile(filepath)) IOSConfig.XcodeUtils.addBuildSourceFileToGroup({ filepath, groupName, project, targetUuid });
 }
 
 // For app.plugin.test.ts.

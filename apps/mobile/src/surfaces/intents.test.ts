@@ -26,7 +26,7 @@ const page = <T>(items: T[], nextCursor: string | null = null) => ({ items, next
 function setup(api: Record<string, Record<string, unknown>> = {}, parts: Partial<IntentDeps> = {}) {
   const actions = {
     playPause: vi.fn(), play: vi.fn(), pause: vi.fn(), next: vi.fn(), previous: vi.fn(),
-    playTracks: vi.fn(), playHere: vi.fn(), resumeHere: vi.fn(),
+    playTracks: vi.fn(), playHere: vi.fn(() => true), resumeHere: vi.fn(() => true),
   };
   const deps: IntentDeps = {
     api: api as unknown as Api,
@@ -159,7 +159,7 @@ describe('search for Shortcuts and Siri', () => {
   it('uses the same server-wide search as the Search tab for external accounts', async () => {
     const find = vi.fn(async () => ({ library: results({}), catalog: null, catalogStatus: 'ready' }));
     await search('album', setup({ external: {}, search: { find } }).deps);
-    expect(find).toHaveBeenCalledWith(expect.objectContaining({ scope: 'server' }));
+    expect(find).toHaveBeenCalledWith(expect.objectContaining({ scope: 'server' }), expect.anything());
   });
 
   it('lists what plays from the library and the catalog, in Search’s order, with covers from the server', async () => {
@@ -236,5 +236,47 @@ describe('donations to Siri', () => {
       artwork: `${art.id}.jpg`,
       artworkUrl: 'file:///downloads/a1.jpg',
     });
+  });
+});
+
+describe('CarPlay music requests', () => {
+  it('routes explicit selections, Liked Songs and Shuffle Library here while keeping transport shared', async () => {
+    const song = track('requested');
+    const { deps, actions } = setup({
+      catalog: { track: async () => song, tracks: async () => page([song]) },
+      userdata: { likes: async () => page([song]) },
+    }, { carPlay: true });
+    await runIntent('play', { item: { kind: 'track', id: 'track:requested' } }, deps);
+    await runIntent('play', { item: { kind: 'liked', id: 'liked' } }, deps);
+    await runIntent('shuffleLibrary', {}, deps);
+    expect(actions.playHere).toHaveBeenCalledTimes(3);
+    expect(actions.playHere).toHaveBeenLastCalledWith([song], expect.objectContaining({ shuffle: true }));
+    expect(actions.playTracks).not.toHaveBeenCalled();
+    await runIntent('resume', {}, deps);
+    expect(actions.play).toHaveBeenCalledOnce();
+    expect(actions.resumeHere).not.toHaveBeenCalled();
+  });
+
+  it('declines rejected playHere and resumeHere commands without falling back to the active device', async () => {
+    const { deps, actions } = setup({ catalog: { track: async () => track('1') } });
+    actions.playHere.mockReturnValue(false);
+    actions.resumeHere.mockReturnValue(false);
+    await expect(runIntent('resumeHere', {}, deps)).rejects.toThrow(intentText.failed);
+    await expect(runIntent('playSuggestion', { item: { kind: 'track', id: 'track:1' } }, deps)).rejects.toThrow(intentText.failed);
+    expect(actions.playTracks).not.toHaveBeenCalled();
+    expect(actions.play).not.toHaveBeenCalled();
+  });
+
+  it('searches and plays a SiriKit fallback as a single request, still respecting cancellation', async () => {
+    const song = track('1');
+    const controller = new AbortController();
+    const find = vi.fn(async () => ({ library: results({ tracks: [song] }), catalog: null, catalogStatus: 'ready' }));
+    const { deps, actions } = setup({ search: { find }, catalog: { track: async () => song } }, { signal: controller.signal });
+    await runIntent('playSearch', { query: song.title }, deps);
+    expect(actions.playHere).toHaveBeenCalledOnce();
+    const cancelled = runIntent('playSearch', { query: song.title }, deps);
+    controller.abort();
+    await expect(cancelled).rejects.toThrow(intentText.failed);
+    expect(actions.playHere).toHaveBeenCalledOnce();
   });
 });

@@ -4,6 +4,8 @@ import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { getCarPlayState, publishCarPlayState } from '../carplay/state';
+import { track as song } from '../library-store/testRows';
 import { useHome } from '../data/queries';
 import { ChangeRefetch } from '../data/refetchThrottle';
 import { isShownQuery, ownQuery } from '../screenVisibility';
@@ -11,6 +13,10 @@ import type { CollectionDownload } from '../downloads/model';
 import { inspectRootNav, SystemSurfaces } from './SystemSurfaces';
 
 type FakeDownloads = {
+  ready?: Promise<void>;
+  tracks?: () => TrackSummary[];
+  isDownloaded?: (id: string) => boolean;
+  collectionTracks?: (id: string) => TrackSummary[];
   summary: () => { collections: { id: string; title: string }[]; pending?: number };
   collection: (id: string) => CollectionDownload | undefined;
   subscribe: (listener: () => void) => () => void;
@@ -20,7 +26,8 @@ type FakeDownloads = {
 const fake = vi.hoisted(() => ({
   accountStatus: 'signedIn' as 'restoring' | 'signedIn' | 'signedOut',
   downloads: null as FakeDownloads | null,
-  catalog: { home: vi.fn() },
+  catalog: { home: vi.fn(), track: vi.fn() },
+  release: vi.fn(),
   mediaSuggestions: false,
   mediaSuggestionListeners: new Set<() => void>(),
   initialUrl: null as string | null,
@@ -33,7 +40,8 @@ const fake = vi.hoisted(() => ({
   offline: false,
   tracks: new Map<string, TrackSummary>(),
   trackListeners: new Set<() => void>(),
-  requestListener: null as ((req: { id: string; action: string; payload: Record<string, unknown> }) => void) | null,
+  requestListener: null as ((req: { id: string; action: string; payload: Record<string, unknown>; expiresAt: number }) => void) | null,
+  cancelListener: null as ((event: { id: string }) => void) | null,
   present: vi.fn(),
   settle: vi.fn(),
   close: vi.fn(),
@@ -45,6 +53,8 @@ const fake = vi.hoisted(() => ({
     next: vi.fn(),
     previous: vi.fn(),
     playTracks: vi.fn(),
+    playHere: vi.fn(),
+    resumeHere: vi.fn(),
   },
   runtime: null as null | {
     thisDeviceId: string;
@@ -65,9 +75,10 @@ const fake = vi.hoisted(() => ({
     takePendingURLs: vi.fn(async () => [] as string[]),
     respond: vi.fn(),
     setListening: vi.fn(),
-    addListener: (_event: string, listener: (req: { id: string; action: string; payload: Record<string, unknown> }) => void) => {
-      fake.requestListener = listener;
-      return { remove: () => { if (fake.requestListener === listener) fake.requestListener = null; } };
+    addListener: (event: string, listener: () => void) => {
+      const key = event === 'onCancel' ? 'cancelListener' : 'requestListener';
+      fake[key] = listener;
+      return { remove: () => { if (fake[key] === listener) fake[key] = null; } };
     },
   },
 }));
@@ -112,6 +123,7 @@ vi.mock('react-native-worklets', () => ({
 }));
 vi.mock('../account/AccountProvider', () => ({
   useAccount: () => ({ state: { status: fake.accountStatus } }),
+  useAccountKey: () => fake.accountStatus === 'signedIn' ? 'account-1' : null,
   useServerUrl: () => 'https://music.example.com',
   useSignedInApi: () => ({ catalog: fake.catalog }),
 }));
@@ -127,7 +139,7 @@ vi.mock('../data/library', () => {
   return { useTrackStore: () => tracks };
 });
 vi.mock('../data/realtime', () => ({
-  useRealtime: () => ({ offline: fake.offline, holdOpen: () => () => undefined }),
+  useRealtime: () => ({ offline: fake.offline, holdOpen: () => fake.release }),
 }));
 vi.mock('../downloads/DownloadsProvider', () => ({
   useAvailabilityNow: () => ({ canPlay: () => true }),
@@ -137,7 +149,7 @@ vi.mock('../downloads/DownloadsProvider', () => ({
 const fakePlayback = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
   snapshot: {
-    session: { current: null as { id: string; trackId: string; albumId: string | null; durationMs?: number } | null, playing: false, stalled: false, positionMs: 0, anchorAt: 0, context: null, activeDeviceId: null as string | null, volumes: {} as Record<string, number> },
+    session: { current: null as { id: string; trackId: string; albumId: string | null; durationMs?: number; state?: 'ready' | 'failed' } | null, playing: false, stalled: false, positionMs: 0, anchorAt: 0, context: null, activeDeviceId: null as string | null, volumes: {} as Record<string, number> },
     queue: { manual: [] as unknown[], queue: [] as unknown[], autoplayQueue: [] as unknown[], history: [] as unknown[], playedInCycle: [] as unknown[] },
     devices: [] as { id: string; name: string }[],
     isActiveDevice: true,
@@ -199,6 +211,10 @@ beforeEach(() => {
   fake.actions.next.mockReset();
   fake.actions.previous.mockReset();
   fake.actions.playTracks.mockReset();
+  fake.actions.playHere.mockReset().mockReturnValue(true);
+  fake.actions.resumeHere.mockReset().mockReturnValue(true);
+  fake.catalog.track.mockReset();
+  fake.release.mockReset();
   fake.motion = { active: { value: 0 } };
   fake.present.mockReset();
   fake.settle.mockReset();
@@ -705,7 +721,7 @@ it('writes fresh live runtime state after a widget button intent before answerin
     fake.native.setSnapshot.mockClear();
 
     await act(async () => {
-      fake.requestListener?.({ id: 'req-1', action: 'pause', payload: {} });
+      fake.requestListener?.({ id: 'req-1', action: 'pause', payload: {}, expiresAt: Date.now() + 9000 });
       await Promise.resolve();
     });
     expect(fake.native.setSnapshot).toHaveBeenCalledWith(
@@ -789,4 +805,112 @@ it('subscribes Live Activity to subscribeState and skips inspecting collections 
   } finally {
     act(() => root.unmount());
   }
+});
+
+async function withCarRequests(run: (send: (action: string, payload?: Record<string, unknown>) => Promise<void>) => Promise<void>) {
+  const before = getCarPlayState();
+  publishCarPlayState({ ...before, generation: before.generation + 1, connected: true });
+  fake.native.hasWidgets = false;
+  fake.runtime = {
+    thisDeviceId: 'phone',
+    snapshot: () => fakePlayback.snapshot,
+    subscribe: listener => {
+      fakePlayback.listeners.add(listener);
+      return () => { fakePlayback.listeners.delete(listener); };
+    },
+    positionMs: () => 0,
+    settled: vi.fn(async () => true),
+  };
+  const client = new QueryClient();
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await run(async (action, payload = {}) => {
+      await act(async () => {
+        fake.requestListener?.({ id: 'req', action, payload, expiresAt: Date.now() + 9000 });
+      });
+    });
+  } finally {
+    act(() => root.unmount());
+    publishCarPlayState(before);
+  }
+}
+
+it('waits for offline downloads and audio before reporting success for a car shortcut', async () => {
+  fake.offline = true;
+  fakePlayback.snapshot.connection = 'offline';
+  const downloaded = song('1', 'album', { liked: true });
+  let hydrated = false;
+  let ready!: () => void;
+  let settle!: (ok: boolean) => void;
+  fake.downloads = {
+    ready: new Promise<void>(resolve => { ready = () => { hydrated = true; resolve(); }; }),
+    tracks: () => hydrated ? [downloaded] : [],
+    collectionTracks: () => hydrated ? [downloaded] : [],
+    isDownloaded: key => hydrated && key === downloaded.id,
+    collection: () => undefined,
+    summary: () => ({ collections: [] }),
+    subscribe: () => () => undefined,
+  };
+  await withCarRequests(async send => {
+    fake.runtime!.settled = vi.fn(() => new Promise<boolean>(resolve => { settle = resolve; }));
+    await send('play', { item: { id: 'liked', kind: 'liked', title: 'Liked Songs' } });
+    expect(fake.actions.playHere).not.toHaveBeenCalled();
+    await act(async () => ready());
+    expect(fake.actions.playHere).toHaveBeenCalledWith([downloaded], expect.objectContaining({ shuffle: false }));
+    expect(fake.actions.playTracks).not.toHaveBeenCalled();
+    expect(fake.native.respond).not.toHaveBeenCalled();
+    expect(fake.runtime!.settled).toHaveBeenCalledWith('playback', expect.any(Number));
+    fakePlayback.snapshot.session.current = { id: 'e1', trackId: downloaded.id, albumId: null, state: 'ready' };
+    fakePlayback.snapshot.session.playing = true;
+    await act(async () => settle(true));
+    expect(fake.native.respond).toHaveBeenCalledWith('req', {}, null);
+    expect(fake.release).toHaveBeenCalledOnce();
+    await send('shuffleLibrary');
+    expect(fake.actions.playHere).toHaveBeenLastCalledWith([downloaded], expect.objectContaining({ shuffle: true }));
+    await act(async () => settle(true));
+  });
+});
+
+it.each(['pause', 'resumeHere'])('reports a failed %s settlement to iOS', async action => {
+  fakePlayback.snapshot.session.current = { id: 'e1', trackId: 't1', albumId: null };
+  fakePlayback.snapshot.session.playing = true;
+  await withCarRequests(async send => {
+    fake.runtime!.settled = vi.fn(async () => false);
+    await send(action);
+    expect(fake.runtime!.settled).toHaveBeenCalledOnce();
+    expect(fake.native.respond).toHaveBeenCalledWith('req', null, expect.any(String));
+    expect(fake.release).toHaveBeenCalledOnce();
+  });
+});
+
+it('declines local playback if the settled session is still on another device', async () => {
+  fakePlayback.snapshot.session.current = { id: 'e1', trackId: 't1', albumId: null };
+  fakePlayback.snapshot.session.playing = true;
+  fakePlayback.snapshot.isActiveDevice = false;
+  fake.catalog.track.mockResolvedValue(song('1', null));
+  await withCarRequests(async send => {
+    await send('play', { item: { id: 'track:1', kind: 'track', title: 'Track' } });
+    expect(fake.actions.playHere).toHaveBeenCalledOnce();
+    expect(fake.actions.playTracks).not.toHaveBeenCalled();
+    expect(fake.native.respond).toHaveBeenCalledWith('req', null, expect.any(String));
+  });
+});
+
+it.each(['cancel', 'expire', 'disconnect'])('does not start a late lookup after car requests %s', async reason => {
+  let finish!: (value: TrackSummary) => void;
+  fake.catalog.track.mockReturnValue(new Promise<TrackSummary>(resolve => { finish = resolve; }));
+  await withCarRequests(async send => {
+    await send('play', { item: { id: 'track:1', kind: 'track', title: 'Track' } });
+    expect(fake.catalog.track).toHaveBeenCalledOnce();
+    if (reason === 'cancel') fake.cancelListener?.({ id: 'req' });
+    if (reason === 'expire') await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
+    if (reason === 'disconnect') publishCarPlayState({ ...getCarPlayState(), connected: false });
+    await act(async () => finish(song('1', null)));
+    expect(fake.actions.playHere).not.toHaveBeenCalled();
+    expect(fake.actions.playTracks).not.toHaveBeenCalled();
+    expect(fake.release).toHaveBeenCalledOnce();
+    if (reason === 'disconnect') expect(fake.native.respond).toHaveBeenCalledWith('req', null, expect.any(String));
+    else expect(fake.native.respond).not.toHaveBeenCalled();
+  });
 });
