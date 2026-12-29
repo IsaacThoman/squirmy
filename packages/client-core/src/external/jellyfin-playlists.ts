@@ -33,17 +33,17 @@ export function jellyfinPlaylists(client: JellyfinClient) {
 
   // CanDelete on a list is unreliable on some Jellyfin versions. Resolve the actual
   // playlist and the current user's item-edit permission before any destructive action.
-  async function metadata(playlistId: string) {
-    const item = await client.item(playlistId)
+  async function metadata(playlistId: string, opts?: CallOptions) {
+    const item = await client.item(playlistId, opts)
     if (item.Type !== 'Playlist' || item.Id !== remote(playlistId)) throw new ApiError(404, 'not_found', 'Playlist not found.')
     if (emby) return { result: summary(item), ids: undefined }
     const url = path(playlistId)
     const [data, edit] = await Promise.all([
-      request(url, details).catch(error => {
+      request(url, details, opts).catch(error => {
         if (error instanceof ApiError && (error.status === 404 || error.status === 403)) return null
         throw error
       }),
-      request(url + '/Users/' + encodeURIComponent(userId), permission).catch(error => {
+      request(url + '/Users/' + encodeURIComponent(userId), permission, opts).catch(error => {
         if (error instanceof ApiError && (error.status === 404 || error.status === 403)) return null
         throw error
       }),
@@ -52,10 +52,10 @@ export function jellyfinPlaylists(client: JellyfinClient) {
     return { result: summary(item), ids: data?.ItemIds }
   }
 
-  async function readPlaylist(playlistId: string): Promise<{ detail: PlaylistDetail; slots: Map<string, string> }> {
+  async function readPlaylist(playlistId: string, opts?: CallOptions): Promise<{ detail: PlaylistDetail; slots: Map<string, string> }> {
     const [{ result }, data] = await Promise.all([
-      metadata(playlistId),
-      request(path(playlistId) + '/Items', itemResult, { query: { userId, fields: 'DateCreated,PlayAccess,ProviderIds', enableUserData: true } }),
+      metadata(playlistId, opts),
+      request(path(playlistId) + '/Items', itemResult, { ...opts, query: { userId, fields: 'DateCreated,PlayAccess,ProviderIds', enableUserData: true } }),
     ])
     // On Jellyfin 12 the PlaylistItemId can be the song ID, including for duplicates.
     // Compute ephemeral entry IDs locally without persisting them to account storage;
@@ -77,7 +77,7 @@ export function jellyfinPlaylists(client: JellyfinClient) {
     return { detail, slots }
   }
 
-  const playlist = async (playlistId: string): Promise<PlaylistDetail> => (await readPlaylist(playlistId)).detail
+  const playlist = async (playlistId: string, opts?: CallOptions): Promise<PlaylistDetail> => (await readPlaylist(playlistId, opts)).detail
 
   function requireAccess(result: PlaylistSummary, ownerOnly = false) {
     if (result.ownerId !== localUserId && (ownerOnly || !result.collaboratorRole)) {
@@ -164,7 +164,7 @@ export function jellyfinPlaylists(client: JellyfinClient) {
   }
 
   const operations: Partial<ApiClient['userdata']> = {
-    playlists, playlist, createPlaylist, updatePlaylist,
+    playlists: (query, opts) => playlists(query, undefined, opts), playlist, createPlaylist, updatePlaylist,
     async deletePlaylist(playlistId) {
       requireAccess((await metadata(playlistId)).result, true)
       await request('/Items/' + encodeURIComponent(remote(playlistId)), z.unknown(), { method: 'DELETE' })

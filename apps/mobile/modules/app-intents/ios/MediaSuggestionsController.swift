@@ -10,7 +10,6 @@ import Intents
 final class MediaSuggestionsController {
   static let shared = MediaSuggestionsController()
 
-  static let itemIdentifierPrefix = "squirmy:item:"
   private static let donationGroupIdentifier = "com.squirmy.mediaSuggestions"
   private static let maxSuggestions = 8
 
@@ -58,7 +57,7 @@ final class MediaSuggestionsController {
         self.queue.async {
           defer { done() }
           guard self.generation == current else { return }
-          Self.publishUserContext(subscribed: true)
+          Self.publishUserContext(.subscribed)
           INUpcomingMediaManager.shared.setSuggestedMediaIntents(NSOrderedSet(array: intents))
         }
       }
@@ -79,11 +78,11 @@ final class MediaSuggestionsController {
             done()
             return
           }
-          Self.publishUserContext(subscribed: true)
+          Self.publishUserContext(.subscribed)
           let response = INPlayMediaIntentResponse(code: .success, userActivity: nil)
           let interaction = INInteraction(intent: intent, response: response)
           interaction.groupIdentifier = Self.donationGroupIdentifier
-          interaction.identifier = Self.itemIdentifierPrefix + item.id
+          interaction.identifier = MediaSuggestionID.prefix + item.id
           interaction.direction = .outgoing
           interaction.donate { _ in done() }
         }
@@ -99,14 +98,16 @@ final class MediaSuggestionsController {
     queue.async {
       self.generation &+= 1
       INUpcomingMediaManager.shared.setSuggestedMediaIntents(NSOrderedSet())
-      Self.publishUserContext(subscribed: false)
+      // Clearing suggestions says nothing about access to music. Reset any previous
+      // status, including .notSubscribed from older builds, without sharing account state.
+      Self.publishUserContext(.unknown)
       INInteraction.delete(with: Self.donationGroupIdentifier) { _ in done() }
     }
   }
 
-  private static func publishUserContext(subscribed: Bool) {
+  private static func publishUserContext(_ status: INMediaUserContext.SubscriptionStatus) {
     let context = INMediaUserContext()
-    context.subscriptionStatus = subscribed ? .subscribed : .notSubscribed
+    context.subscriptionStatus = status
     context.becomeCurrent()
   }
 
@@ -129,7 +130,7 @@ final class MediaSuggestionsController {
     // playlists, mixes and artists carry their title alone.
     let artist = (item.kind == "album" || item.kind == "track") ? item.subtitle : nil
     let mediaItem = INMediaItem(
-      identifier: itemIdentifierPrefix + item.id,
+      identifier: MediaSuggestionID.prefix + item.id,
       title: item.title,
       type: mediaType(for: item.kind),
       artwork: artwork,

@@ -72,6 +72,17 @@ function fixture(handle: Handler = () => undefined) {
 }
 
 describe('Plex music library', () => {
+  it('carries cancellation through track, favorites and playlist reads', async () => {
+    const { catalog, userdata, calls, id } = fixture()
+    const signal = new AbortController().signal
+    const lists = await userdata.playlists!({}, { signal })
+    await userdata.playlist!(lists.items[0]!.id, { signal })
+    await catalog.track!(id('track', song.ratingKey), {}, { signal })
+    const first = await userdata.likes!('track', { limit: 1 }, { signal })
+    if (first.nextCursor) await userdata.likes!('track', { cursor: first.nextCursor }, { signal })
+    for (const call of calls) expect(call.init.signal).toBe(signal)
+  })
+
   it('normalizes numeric IDs and media fields without retaining server paths', () => {
     const parsed = PlexContainer.parse({
       size: '1', allowSync: '0',
