@@ -8,12 +8,16 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook } from '../../test/render';
 import { announce } from '../inlineFeedback';
+import { useMixCommands } from '../library/useMixCommands';
+import { playbackStatus } from '../player/usePlaybackStatus';
+import { useAddToPlaylist, useCollectionMenu } from '../tv/menus';
 import { PlaylistReorder } from '../library/reorder';
 import { LibraryIndex } from '../library-store/model';
 import { attachLibraryStore } from '../library-store/registry';
 import { artist, track } from '../library-store/testRows';
+import { forgetSavedPages, peekSavedPage, restorePages, saveCache, stopRestoring } from './cache';
 import { HttpReach } from './reachability';
-import { LibraryProvider, useLibraryActions, useLikeFailure, useLiked, usePlaylistActions, useTrack, useTrackStore } from './library';
+import { LibraryProvider, useCustomMixActions, useLibraryActions, useLikeFailure, useLiked, usePlaylistActions, useTrack, useTrackStore } from './library';
 import { RealtimeProvider } from './realtime';
 
 const mocks = vi.hoisted(() => ({
@@ -22,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   library: null as { index: LibraryIndex } | null,
   signedInApi: vi.fn(),
   io: vi.fn(),
+  disk: new Map<string, string>(),
 }));
 
 vi.mock('../account/AccountProvider', () => ({
@@ -35,7 +40,19 @@ vi.mock('expo-network', () => ({
   addNetworkStateListener: () => ({ remove: () => undefined }),
   getNetworkStateAsync: () => Promise.resolve({ isConnected: true }),
 }));
-vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) } }));
+vi.mock('expo-haptics', () => ({ notificationAsync: vi.fn(), NotificationFeedbackType: { Success: 'success' } }));
+vi.mock('../dialog', () => ({
+  showAlert: (_title: string, _message: string, buttons: { onPress?: () => void }[]) => buttons[1]?.onPress?.(),
+}));
+vi.mock('expo-router', () => ({ useRouter: () => ({}), useNavigationContainerRef: () => ({}) }));
+vi.mock('../downloads/DownloadsProvider', () => ({ useViewer: () => null }));
+vi.mock('../library/collectionActions', () => ({
+  useAlbumPlayer: () => ({}), useCollectionPlayer: () => ({}), usePinCollection: () => vi.fn(), useMixSnapshot: () => vi.fn(),
+}));
+vi.mock('../library/capabilities', () => ({ useCapabilities: () => ({ playlists: true }) }));
+vi.mock('../library/trackActions', () => ({}));
+vi.mock('../tv/Focusable', () => ({}));
+vi.mock('react-native', () => ({ Platform: { OS: 'ios', isTV: false }, AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) } }));
 vi.mock('./nativeSocket', () => ({ socketTransports: () => undefined }));
 vi.mock('../carplay/bridge', () => ({ getCarPlayState: () => ({ connected: false }), subscribeCarPlay: () => () => undefined }));
 vi.mock('../screenVisibility', () => ({ useShownSubscription: <T,>(subscribe: T) => subscribe, isShownQuery: () => true }));
@@ -65,7 +82,17 @@ vi.mock('./accountStorage', () => ({
     };
   },
 }));
-vi.mock('./cache', () => ({ forgetSavedPages: vi.fn() }));
+vi.mock('expo-sqlite/kv-store', () => ({
+  default: {
+    getItemSync: (key: string) => mocks.disk.get(key) ?? null,
+    getItemAsync: async (key: string) => mocks.disk.get(key) ?? null,
+    setItemAsync: async (key: string, value: string) => { mocks.disk.set(key, value); },
+  },
+}));
+vi.mock('./cache', async importOriginal => ({
+  ...await importOriginal<typeof import('./cache')>(),
+  forgetSavedPages: vi.fn(),
+}));
 vi.mock('../library-store/hooks', () => ({ useLibraryStore: () => mocks.library }));
 
 class Socket extends EventEmitter {
@@ -559,6 +586,10 @@ describe('usePlaylistActions move serialization', () => {
   });
 
   afterEach(() => {
+    mocks.accountKey = 'http://localhost|u1';
+    playbackStatus.clear();
+    mocks.disk.clear();
+    stopRestoring();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
@@ -587,6 +618,154 @@ describe('usePlaylistActions move serialization', () => {
       })),
     } as unknown as PlaylistDetail;
   }
+
+  function editingAccount() {
+    const client = new QueryClient();
+    const request = deferred();
+    const send = vi.fn(() => request.promise);
+    mocks.signedInApi.mockReturnValue({
+      catalog: { album: send },
+      userdata: { movePlaylistItem: send, deletePlaylist: send, addPlaylistItems: send },
+      radio: { refreshMix: send, snapshotMix: send, deleteMix: send },
+    });
+    const playlist = queryKeys.playlist('pl-1');
+    const mix = queryKeys.mix('mix-1');
+    client.setQueryData(playlist, playlistWith('pl-1', ['a', 'b']));
+    const open = () => renderHook(() => ({
+      playlist: usePlaylistActions(), mix: useCustomMixActions(), commands: useMixCommands(), tvAdd: useAddToPlaylist(), menu: useCollectionMenu(),
+    }), {
+      wrapper: ({ children }) => <QueryClientProvider client={client}><LibraryProvider>{children}</LibraryProvider></QueryClientProvider>,
+    });
+    const view = open();
+    const switchAccount = (render: boolean | 'remount' = true) => {
+      stopRestoring();
+      client.clear();
+      mocks.accountKey = 'http://localhost|u2';
+      mocks.signedInApi.mockReturnValue({ userdata: {}, radio: {} });
+      playbackStatus.clear();
+      if (render === 'remount') {
+        view.unmount();
+        open();
+      } else if (render) view.rerender();
+      // The same shared playlist can have different contents and permissions for the new listener.
+      const next = { ...playlistWith('pl-1', ['other']), role: 'viewer' };
+      client.setQueryData(playlist, next);
+      const invalidate = vi.spyOn(client, 'invalidateQueries');
+      return () => {
+        expect(client.getQueryData(playlist)).toEqual(next);
+        expect(client.getQueryData(mix)).toBeUndefined();
+        expect(invalidate).not.toHaveBeenCalled();
+        expect(forgetSavedPages).not.toHaveBeenCalled();
+        expect(announce).not.toHaveBeenCalled();
+      };
+    };
+    return { client, actions: view.result.current, request, send, switchAccount };
+  }
+
+  it('saves only the confirmed order when an edit is refused after switching listeners and back', async () => {
+    const { client, actions, request, switchAccount } = editingAccount();
+    const key = queryKeys.playlist('pl-1');
+    const original = client.getQueryData(key);
+    await restorePages(client, 'first');
+    const saver = saveCache(client, 'first');
+    await act(async () => actions.playlist.move('pl-1', 'a', 1));
+    saver.flush();
+    expect(client.getQueryData<PlaylistDetail>(key)?.items.map(item => item.itemId)).toEqual(['b', 'a']);
+    await vi.waitFor(() => expect(mocks.disk.has('squirmy.query-cache.v4.index:first')).toBe(true));
+    const check = switchAccount();
+    check();
+    client.clear();
+    await restorePages(client, 'first');
+    const restored = peekSavedPage(client, key);
+    await act(async () => request.reject(new Error('Refused')));
+    expect(restored).toEqual(original);
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  });
+
+  it('keeps album and playlist names private if a switch cancels a TV album lookup', async () => {
+    const { actions, request, send, switchAccount } = editingAccount();
+    const menu = actions.menu({ key: 'private', kind: 'album', title: 'Private album', href: '/', subtitle: '' }, [playlistWith('pl-1', [])]);
+    await act(async () => menu.onAction('playlist:pl-1'));
+    expect(send).toHaveBeenCalledOnce();
+    const check = switchAccount('remount');
+    await act(async () => request.resolve({ discs: [] }));
+    expect(playbackStatus.current()).toBeNull();
+    check();
+  });
+
+  it.each(['accepted', 'refused'])('leaves the next account alone when a pending move is %s', async outcome => {
+    const { actions, request, send, switchAccount } = editingAccount();
+    await act(async () => actions.playlist.move('pl-1', 'a', 1));
+    expect(send).toHaveBeenCalledOnce();
+    const check = switchAccount();
+    await act(async () => {
+      if (outcome === 'accepted') request.resolve(playlistWith('pl-1', ['b', 'a']));
+      else request.reject(new Error('Refused'));
+    });
+    check();
+  });
+
+  it('keeps a late playlist deletion out of the next account’s memory and saved pages', async () => {
+    const { actions, request, send, switchAccount } = editingAccount();
+    let done!: Promise<unknown>;
+    await act(async () => { done = actions.playlist.remove('pl-1'); });
+    expect(send).toHaveBeenCalledOnce();
+    const check = switchAccount();
+    await act(async () => {
+      request.resolve();
+      await done;
+    });
+    check();
+  });
+
+  it.each([true, false])('keeps late mixes out after clearing the client (next account rendered: %s)', async render => {
+    const { actions, request, send, switchAccount } = editingAccount();
+    const done = actions.mix.refresh('mix-1');
+    expect(send).toHaveBeenCalledOnce();
+    const check = switchAccount(render);
+    request.resolve({ id: 'mix-1', tracks: [] });
+    await done;
+    check();
+  });
+
+  it.each(['refresh', 'refresh failure', 'snapshot', 'delete', 'TV add', 'TV add failure'])(
+    'keeps late %s feedback and navigation out of the next account', async operation => {
+      const { actions, request, send, switchAccount } = editingAccount();
+      const mix = { id: 'mix-1', name: 'Private mix' };
+      const navigate = vi.fn();
+      await act(async () => {
+        if (operation === 'snapshot') actions.commands.snapshot(mix, navigate);
+        else if (operation === 'delete') actions.commands.remove(mix, navigate);
+        else if (operation.startsWith('TV')) actions.tvAdd(playlistWith('pl-1', []), [track('a', '1')], 'Private song');
+        else actions.commands.refresh(mix);
+      });
+      expect(send).toHaveBeenCalledOnce();
+      const check = switchAccount('remount');
+      await act(async () => {
+        if (operation.endsWith('failure')) request.reject(new Error('Refused'));
+        else request.resolve({ ...mix, tracks: [], items: [] });
+      });
+      expect(playbackStatus.current()).toBeNull();
+      expect(navigate).not.toHaveBeenCalled();
+      check();
+    },
+  );
+
+  it('shows a saved playlist to the initiating account and retires its Open action on release', async () => {
+    const { actions, request, switchAccount } = editingAccount();
+    const navigate = vi.fn();
+    await act(async () => {
+      actions.commands.snapshot({ id: 'mix-1', name: 'Private mix' }, navigate);
+      request.resolve(playlistWith('saved', []));
+    });
+    const notice = playbackStatus.current();
+    expect(notice?.detail).toBe('Test Playlist');
+    notice?.action?.run();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('saved');
+    switchAccount('remount');
+    notice?.action?.run();
+    expect(navigate).toHaveBeenCalledOnce();
+  });
 
   async function setupPlaylist(initialOrder: readonly string[]) {
     const reach = new HttpReach();

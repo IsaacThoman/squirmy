@@ -7,12 +7,14 @@ import { QueryClient, QueryClientProvider, type InfiniteData } from '@tanstack/r
 import { createContext, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render } from '../../test/render';
+import { showAlert } from '../dialog';
 import { clearHandoffs, handedOff, handOff } from '../data/handoff';
 import { track as makeTrack } from '../library-store/testRows';
 import { AlbumScreen, PlaylistScreen, SongsScreen, syncMaterializedMix, type PageProps } from './Pages';
 
 type DetailPropsCapture = {
   title: string;
+  nav?: { menu?: { title: string; onPress: () => void }[] }[];
   info: string;
   songs?: { sections: readonly unknown[]; footer?: unknown };
   children?: ReactNode;
@@ -20,6 +22,9 @@ type DetailPropsCapture = {
 
 const mocks = vi.hoisted(() => ({
   albumQuery: null as unknown,
+  playlist: undefined as unknown,
+  removePlaylist: vi.fn(),
+  currentSession: vi.fn(),
   likedQuery: null as unknown,
   presetMixQuery: { data: undefined } as unknown,
   similarMixQuery: { data: undefined } as unknown,
@@ -47,7 +52,7 @@ vi.mock('../data/library', () => ({
   useLibraryActions: () => ({ setLiked: vi.fn(), setWanted: vi.fn(), setArtistBlocked: vi.fn() }),
   useLiked: (_type: string, _id: string | undefined, fromServer?: boolean) => Boolean(fromServer),
   useLikeFailure: () => undefined,
-  usePlaylistActions: () => ({ remove: vi.fn(), move: vi.fn(), removeItem: vi.fn(), restoreOrder: vi.fn() }),
+  usePlaylistActions: () => ({ isCurrentSession: mocks.currentSession, remove: mocks.removePlaylist, move: vi.fn(), removeItem: vi.fn(), restoreOrder: vi.fn() }),
   usePlaylistFailure: () => undefined,
   useWanted: () => false,
   useWantFailure: () => undefined,
@@ -69,7 +74,7 @@ vi.mock('../data/queries', () => ({
   useLikedTracks: () => mocks.likedQuery,
   useMix: () => mocks.mixQuery,
   usePagePrefetch: () => vi.fn(),
-  usePlaylist: () => ({ data: undefined, isPlaceholderData: false, error: null }),
+  usePlaylist: () => ({ data: mocks.playlist, isPlaceholderData: false, error: null }),
   usePresetMix: () => mocks.presetMixQuery,
   useSimilarMix: () => mocks.similarMixQuery,
   useUpdateSettings: () => ({ mutate: vi.fn(), isPending: false }),
@@ -457,6 +462,27 @@ describe('AlbumScreen', () => {
     expect(mocks.downloadControlCalls[0]!.tracks).toBe(mocks.downloadControlCalls[1]!.tracks);
     expect(mocks.downloadControlCalls[0]!.tracks).toHaveLength(2);
   });
+});
+
+it.each([true, false])('navigates back after playlist deletion only for the current session (%s)', async current => {
+  const props = baseProps('my-playlist');
+  mocks.playlist = {
+    id: props.id, name: 'Private', ownerId: 'u1', artworks: [], items: [], trackCount: 0,
+    durationMs: 0, updatedAt: '2026-01-01T00:00:00Z',
+  };
+  const request = Promise.withResolvers<void>();
+  mocks.removePlaylist.mockReturnValueOnce(request.promise);
+  mocks.currentSession.mockReturnValue(true);
+  render(<QueryClientProvider client={new QueryClient()}><PlaylistScreen {...props} /></QueryClientProvider>);
+  const menu = mocks.detailProps?.nav?.flatMap(entry => entry?.menu ?? []);
+  menu?.find(action => action.title === 'Delete Playlist')!.onPress();
+  const confirm = vi.mocked(showAlert).mock.lastCall?.[2]?.find(button => button.style === 'destructive');
+  act(() => confirm?.onPress?.());
+  expect(mocks.removePlaylist).toHaveBeenCalledWith(props.id);
+  mocks.currentSession.mockReturnValue(current);
+  await act(async () => { request.resolve(); });
+  expect(props.onBack).toHaveBeenCalledTimes(current ? 1 : 0);
+  mocks.playlist = undefined;
 });
 
 describe('LikedScreen', () => {

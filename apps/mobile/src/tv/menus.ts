@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useNavigationContainerRef, useRouter } from 'expo-router';
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useAccount, useSignedInApi } from '../account/AccountProvider';
+import { cacheLifetime } from '../data/cache';
 import { useRealtime } from '../data/realtime';
 import { useViewer } from '../downloads/DownloadsProvider';
 import { useAlbumPlayer, useCollectionPlayer, useMixSnapshot, usePinCollection } from '../library/collectionActions';
@@ -119,14 +120,18 @@ export function useOpenPage() {
 export function useAddToPlaylist() {
   const playlists = usePlaylistActions();
   return (playlist: PlaylistSummary, tracks: readonly TrackSummary[], what: string) => {
+    if (!playlists.isCurrentSession()) return;
     playlists.add(playlist, tracks).then(
       ({ added, skipped }) => {
+        if (!playlists.isCurrentSession()) return;
         const message = added === 0 ? `“${playlist.name}” already has ${what}`
           : skipped ? `Added ${added} new ${added === 1 ? 'song' : 'songs'} to “${playlist.name}”`
           : `Added ${what} to “${playlist.name}”`;
         playbackStatus.report({ message });
       },
-      () => playbackStatus.report({ message: `Couldn’t add ${what} to “${playlist.name}”` }),
+      () => {
+        if (playlists.isCurrentSession()) playbackStatus.report({ message: `Couldn’t add ${what} to “${playlist.name}”` });
+      },
     );
   };
 }
@@ -225,13 +230,17 @@ function addAlbum(item: Collection, playlist: PlaylistSummary, { api, queryClien
   api: ReturnType<typeof useSignedInApi>; queryClient: ReturnType<typeof useQueryClient>; add: ReturnType<typeof useAddToPlaylist>;
 }) {
   if (!api) return;
+  const current = cacheLifetime();
   void queryClient.ensureQueryData({ queryKey: queryKeys.album(item.key), queryFn: () => api.catalog.album(item.key) })
     .then(album => {
+      if (!current()) return;
       const tracks = album.discs.flatMap(disc => disc.tracks);
       if (!tracks.length) {
         playbackStatus.report({ message: `“${item.title}” has no songs yet` });
         return;
       }
       add(playlist, tracks, `“${item.title}”`);
-    }, () => playbackStatus.report({ message: `Couldn’t add “${item.title}” to “${playlist.name}”` }));
+    }, () => {
+      if (current()) playbackStatus.report({ message: `Couldn’t add “${item.title}” to “${playlist.name}”` });
+    });
 }
