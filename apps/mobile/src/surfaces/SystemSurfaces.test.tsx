@@ -4,9 +4,9 @@ import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { getCarPlayState, publishCarPlayState } from '../carplay/state';
 import { useHome } from '../data/queries';
 import { ChangeRefetch } from '../data/refetchThrottle';
+import { getCarPlayState, publishCarPlayState } from '../carplay/state';
 import { isShownQuery, ownQuery } from '../screenVisibility';
 import type { CollectionDownload } from '../downloads/model';
 import { inspectRootNav, SystemSurfaces } from './SystemSurfaces';
