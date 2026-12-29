@@ -2350,6 +2350,114 @@ describe('SessionClient engine', () => {
     expect(calls('load').at(-1)![1]).toMatchObject({ url: `file:///cache/${track(1)}.flac` })
   })
 
+  it('drops a removed preload immediately even when its replacement cannot be resolved', async () => {
+    const { client, engine, resolvePlayback, settle } = await playingHere()
+    const [removed, replacement] = client.getSnapshot().queue.queue
+    expect(engine.preloaded?.entryId).toBe(removed!.id)
+    resolvePlayback.mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 500))
+      throw new ApiError(404, 'not_available', 'Gone')
+    })
+    client.dispatch({ type: 'removeFromQueue', entryId: removed!.id })
+    expect(engine.preloaded).toBeNull()
+    await vi.advanceTimersByTimeAsync(500)
+    await settle()
+    expect(engine.preloaded).toBeNull()
+    engine.finish()
+    expect(engine.getStatus().state).toBe('ended')
+    await settle()
+    expect(engine.getStatus()).toMatchObject({ entryId: replacement!.id, state: 'playing' })
+  })
+
+  it('discards a blocked preload before the replacement is ready and ignores a superseded lookup', async () => {
+    const { client, server, engine, resolvePlayback, settle } = await playingHere(4)
+    const [, third, fourth] = client.getSnapshot().queue.queue
+    resolvePlayback.mockImplementationOnce(async entry => {
+      await new Promise(resolve => setTimeout(resolve, 500))
+      return descriptor(entry)
+    })
+    server.apply({ type: 'setBlockedTracks', trackIds: [track(2)], blocked: true })
+    await settle()
+    expect(engine.preloaded).toBeNull()
+    client.dispatch({ type: 'removeFromQueue', entryId: third!.id })
+    await settle()
+    await vi.advanceTimersByTimeAsync(500)
+    await settle()
+    engine.finish()
+    expect(engine.getStatus()).toMatchObject({ entryId: fourth!.id, state: 'playing' })
+  })
+
+  it('plays the corrected recording when the server replaces a preload under the same entry id', async () => {
+    const { server, engine, resolvePlayback, settle } = await playingHere()
+    const second = engine.preloaded!.entryId
+    resolvePlayback.mockImplementationOnce(async entry => {
+      await new Promise(resolve => setTimeout(resolve, 500))
+      return descriptor(entry)
+    })
+    server.apply({ type: 'updateTracks', tracks: [{ trackId: track(2), id: track(4), durationMs: 200_000 }] })
+    await settle()
+    engine.finish()
+    await vi.advanceTimersByTimeAsync(500)
+    await settle()
+    expect(engine.loaded).toMatchObject({ entryId: second, url: expect.stringContaining(track(4)) })
+  })
+
+  it('keeps a usable preload through a same-entry refresh, then clears it if the queue changes', async () => {
+    const { client, engine, resolvePlayback, settle } = await playingHere()
+    const kept = engine.preloaded!
+    resolvePlayback.mockRejectedValueOnce(new Error('Offline'))
+    client.forgetPlayback(track(2))
+    await settle()
+    expect(engine.preloaded).toBe(kept)
+    client.dispatch({ type: 'removeFromQueue', entryId: kept.entryId })
+    expect(engine.preloaded).toBeNull()
+  })
+
+  it('disarms a skipped preload while the selected song is still resolving', async () => {
+    const { client, engine, resolvePlayback, settle } = await playingHere()
+    resolvePlayback.mockImplementationOnce(async entry => {
+      await new Promise(resolve => setTimeout(resolve, 500))
+      return descriptor(entry)
+    })
+    const third = client.getSnapshot().queue.queue[1]!
+    client.dispatch({ type: 'playQueueEntry', entryId: third.id })
+    expect(engine.preloaded).toBeNull()
+    engine.finish()
+    expect(engine.getStatus().state).toBe('ended')
+    await vi.advanceTimersByTimeAsync(500)
+    await settle()
+    expect(engine.getStatus()).toMatchObject({ entryId: third.id, state: 'playing' })
+  })
+
+  it('pauses the old audio while a new selection is still resolving', async () => {
+    const { client, engine, resolvePlayback, settle } = await playingHere()
+    resolvePlayback.mockImplementationOnce(async entry => {
+      await new Promise(resolve => setTimeout(resolve, 3000))
+      return descriptor(entry)
+    })
+    const third = client.getSnapshot().queue.queue[1]!
+    client.dispatch({ type: 'playQueueEntry', entryId: third.id })
+    client.dispatch({ type: 'pause' })
+    await settle()
+    expect(engine.getStatus().state).toBe('paused')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(engine.getStatus()).toMatchObject({ entryId: third.id, state: 'paused' })
+  })
+
+  it('ignores a late refusal after returning to the song still loaded', async () => {
+    const { client, engine, resolvePlayback, settle } = await playingHere()
+    const { session, queue } = client.getSnapshot()
+    resolvePlayback.mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 500))
+      throw new ApiError(403, 'forbidden', 'Unavailable')
+    })
+    client.dispatch({ type: 'playQueueEntry', entryId: queue.queue[1]!.id })
+    client.dispatch({ type: 'playQueueEntry', entryId: session.current!.id })
+    await settle()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(engine.getStatus()).toMatchObject({ entryId: session.current!.id, state: 'playing' })
+  })
+
   it('keeps the newer preload when an older resolve of the same entry answers late', async () => {
     const { client, engine, resolvePlayback } = await playingHere()
     let answerLate: (value: PlaybackDescriptor) => void = () => undefined
