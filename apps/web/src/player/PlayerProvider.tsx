@@ -603,11 +603,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         })
       },
       queueEntry: (entryId, track, placement) => {
-        const before = latest().queue.manual.length
-        const result = self.enqueue([track], placement)
-        // The song leaves its own list once it is in Next in queue, rather than playing twice.
-        if (latest().queue.manual.length > before) dispatch({ type: 'removeFromQueue', entryId })
-        return result
+        if (!playable(track)) return Promise.resolve(false)
+        const { manual, queue, autoplayQueue } = latest().queue
+        // Another device may have moved the entry while the menu was open.
+        const fromAutoplay = autoplayQueue.some(entry => entry.id === entryId)
+        if (!fromAutoplay && !queue.some(entry => entry.id === entryId)) return Promise.resolve(false)
+        if (fromAutoplay && !hasRoom(1)) return Promise.resolve(false)
+        const next = placement === 'next'
+        const message = next ? `“${track.title}” plays next` : `Added “${track.title}” to the queue`
+        undoable({ type: 'moveInQueue', entryId, toList: 'manual', toIndex: next ? 0 : manual.length }, message)
       },
       playEntry: entryId => {
         const { queue: lists } = latest()
