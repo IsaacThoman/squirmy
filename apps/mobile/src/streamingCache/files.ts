@@ -1,7 +1,7 @@
 import { uuid } from 'expo';
 import { Directory, DownloadTask, File, Paths } from 'expo-file-system';
 import { fileSizes } from '../../modules/folders';
-import { fetchCoverFile, verifyMedia } from '../downloads/mediaFile';
+import { fetchCoverFile, transferTotalTracker, verifyMedia } from '../downloads/mediaFile';
 import type { CacheFiles } from './manager';
 
 /**
@@ -29,11 +29,14 @@ export function cacheFiles({ external = false } = {}): CacheFiles {
   const ensuredFile = (name: string) => new File(ensureFolder(directory), name);
   return {
     fetch: (url, name) => {
+      const trackTotal = transferTotalTracker();
       let total = -1;
       const task = new DownloadTask(url, ensuredFile(name), {
         sessionType: 'foreground',
         // The native events carry 64-bit integers, which arrive as BigInt whatever the types say.
-        onProgress: ({ totalBytes }) => { total = Number(totalBytes); },
+        onProgress: ({ bytesWritten, totalBytes }) => {
+          total = trackTotal(Number(bytesWritten), Number(totalBytes));
+        },
       });
       const done = task.downloadAsync().then(result => {
         if (!result) throw new Error('The fetch stopped.');
