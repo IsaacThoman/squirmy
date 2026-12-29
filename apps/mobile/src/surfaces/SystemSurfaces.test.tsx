@@ -249,7 +249,7 @@ it.each([true, false])('only refreshes hidden Home for the widget when widgets a
   }
   try {
     await act(async () => root.render(<QueryClientProvider client={client}>
-      <SystemSurfaces /><DisabledLibraryHome />
+      <SystemSurfaces phoneMounted /><DisabledLibraryHome />
     </QueryClientProvider>));
     await act(async () => { await vi.advanceTimersByTimeAsync(450); });
     expect(fake.catalog.home).not.toHaveBeenCalled();
@@ -284,7 +284,7 @@ it('ignores unrelated session updates such as queue edits and volume changes', a
   client.setQueryData(queryKeys.home(), { sections: [] });
   const root = createRoot(document.createElement('div'));
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
     await act(async () => { await vi.advanceTimersByTimeAsync(450); });
     expect(fake.native.setSnapshot).toHaveBeenCalledTimes(1);
     fake.native.setSnapshot.mockClear();
@@ -327,7 +327,7 @@ it('dismisses leftover download Live Activities on cold launch when no downloads
   client.setQueryData(queryKeys.home(), { sections: [] });
   const root = createRoot(document.createElement('div'));
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
     // First update must still send null so native adopts and ends any stale/active activity from a prior launch.
     expect(fake.native.setDownloadActivity).toHaveBeenCalledTimes(1);
     expect(fake.native.setDownloadActivity).toHaveBeenCalledWith(null);
@@ -362,11 +362,11 @@ it('waits until account restoration settles before dismissing a leftover Live Ac
   client.setQueryData(queryKeys.home(), { sections: [] });
   const root = createRoot(document.createElement('div'));
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
     expect(fake.native.setDownloadActivity).not.toHaveBeenCalled();
 
     fake.accountStatus = 'signedOut';
-    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
     expect(fake.native.setDownloadActivity).toHaveBeenCalledTimes(1);
     expect(fake.native.setDownloadActivity).toHaveBeenCalledWith(null);
   } finally {
@@ -378,7 +378,7 @@ it('waits until account restoration settles before dismissing a leftover Live Ac
   fake.accountStatus = 'signedIn';
   const noWidgetsRoot = createRoot(document.createElement('div'));
   try {
-    await act(async () => noWidgetsRoot.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => noWidgetsRoot.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
     expect(fake.native.setDownloadActivity).not.toHaveBeenCalled();
   } finally {
     act(() => noWidgetsRoot.unmount());
@@ -410,7 +410,7 @@ it('only feeds SiriKit media suggestions and donations while opted in, and clear
     for (const listener of fake.mediaSuggestionListeners) listener();
   };
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
     await act(async () => { await vi.advanceTimersByTimeAsync(450); });
     expect(fake.native.clearMediaSuggestions).toHaveBeenCalledTimes(1);
     expect(fake.native.setMediaSuggestions).not.toHaveBeenCalled();
@@ -463,7 +463,7 @@ it('keeps a cold-start squirmy://now-playing deep link until playback.current ar
   client.setQueryData(queryKeys.home(), { sections: [] });
   const root = createRoot(document.createElement('div'));
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
     // Session hasn't hydrated `current` yet: Now Playing doesn't open yet, and link is NOT dropped.
     expect(fake.present).not.toHaveBeenCalled();
 
@@ -491,7 +491,7 @@ it('expires a pending squirmy://now-playing deep link if the session stays empty
   client.setQueryData(queryKeys.home(), { sections: [] });
   const root = createRoot(document.createElement('div'));
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
     // Wait past the expiry window with an empty session.
     await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
 
@@ -516,7 +516,7 @@ it('captures deep links arriving while account restoration is still in flight', 
   client.setQueryData(queryKeys.home(), { sections: [] });
   const root = createRoot(document.createElement('div'));
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
     // URL arrives while still restoring: must be buffered instead of dropped.
     await act(async () => {
       fake.urlListener?.({ url: 'squirmy://album/a42' });
@@ -524,7 +524,7 @@ it('captures deep links arriving while account restoration is still in flight', 
     expect(fake.routerPush).not.toHaveBeenCalled();
 
     fake.accountStatus = 'signedIn';
-    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
     expect(fake.routerPush).toHaveBeenCalledWith({ pathname: '/(tabs)/(home)/album/[id]', params: { id: 'a42' } });
   } finally {
     act(() => root.unmount());
@@ -551,7 +551,7 @@ it('dismisses open root modal sheets before following widget deep links and avoi
   client.setQueryData(queryKeys.home(), { sections: [] });
   const root = createRoot(document.createElement('div'));
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
 
     // Opening a different album while /account is open dismisses /account first.
     await act(async () => { fake.urlListener?.({ url: 'squirmy://album/a2' }); });
@@ -589,10 +589,40 @@ it('switches back to the matching Home page route without pushing a duplicate wh
   client.setQueryData(queryKeys.home(), { sections: [] });
   const root = createRoot(document.createElement('div'));
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
     await act(async () => { fake.urlListener?.({ url: 'squirmy://album/a1' }); });
     expect(fake.routerNavigate).toHaveBeenCalledWith({ pathname: '/(tabs)/(home)/album/[id]', params: { id: 'a1' } });
     expect(fake.routerPush).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it.each(['buffered', 'live'])('holds a %s widget link while CarPlay has only the seeded Expo root', async source => {
+  fake.accountStatus = 'signedIn';
+  // Expo Router seeds both keys before the phone's Stack has registered.
+  fake.navState = { key: 'root', routes: [{ name: '__root', state: { key: 'phone', routes: [{ name: '(tabs)' }] } }] };
+  fake.native.takePendingURLs.mockResolvedValue(['squirmy://downloads']);
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), { sections: [] });
+  const root = createRoot(document.createElement('div'));
+  const render = (phoneMounted: boolean) => root.render(
+    <QueryClientProvider client={client}><SystemSurfaces phoneMounted={phoneMounted} /></QueryClientProvider>,
+  );
+  try {
+    await act(async () => render(false));
+    expect(fake.requestListener).toBeTypeOf('function');
+    if (source === 'live') await act(async () => { fake.urlListener?.({ url: 'squirmy://album/a42' }); });
+    expect(fake.routerPush).not.toHaveBeenCalled();
+    expect(fake.native.takePendingURLs).not.toHaveBeenCalled();
+
+    await act(async () => render(true));
+    await act(async () => render(true));
+    expect(fake.native.takePendingURLs).toHaveBeenCalledOnce();
+    expect(fake.routerPush).toHaveBeenCalledOnce();
+    expect(fake.routerPush).toHaveBeenCalledWith(source === 'live'
+      ? { pathname: '/(tabs)/(home)/album/[id]', params: { id: 'a42' } }
+      : '/downloads');
   } finally {
     act(() => root.unmount());
   }
@@ -609,7 +639,7 @@ it('only releases scene events once the phone navigator exists and prefers the l
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
   client.setQueryData(queryKeys.home(), { sections: [] });
   const root = createRoot(document.createElement('div'));
-  const render = () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>);
+  const render = () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>);
   try {
     await act(async () => render());
     expect(fake.native.takePendingURLs).not.toHaveBeenCalled();
@@ -632,7 +662,7 @@ it('coordinates takePendingURLs and getInitialURL so a cold-start widget link on
   client.setQueryData(queryKeys.home(), { sections: [] });
   const root = createRoot(document.createElement('div'));
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
     expect(fake.routerPush).toHaveBeenCalledTimes(1);
     expect(fake.routerPush).toHaveBeenCalledWith({ pathname: '/(tabs)/(home)/album/[id]', params: { id: 'a99' } });
   } finally {
@@ -652,7 +682,7 @@ it('does not donate a restored session context when runtime finishes hydrating o
   client.setQueryData(queryKeys.home(), { sections: [] });
   const root = createRoot(document.createElement('div'));
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
     expect(fake.native.donate).not.toHaveBeenCalled();
 
     // Runtime attaches and hydrates online with the previously restored album context.
@@ -671,7 +701,7 @@ it('does not donate a restored session context when runtime finishes hydrating o
       connection: 'online',
       session: { ...fakePlayback.snapshot.session, context: { type: 'album', id: 'a1', title: 'Restored' } as never },
     };
-    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
     expect(fake.native.donate).not.toHaveBeenCalled();
 
     // A subsequent user-triggered context change IS donated.
@@ -722,7 +752,7 @@ it('writes fresh live runtime state after a widget button intent before answerin
   client.setQueryData(queryKeys.home(), { sections: [] });
   const root = createRoot(document.createElement('div'));
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
     await act(async () => { await vi.advanceTimersByTimeAsync(450); });
     expect(fake.native.setSnapshot).toHaveBeenLastCalledWith(
       expect.objectContaining({ nowPlaying: expect.objectContaining({ playing: true }) }),
@@ -753,7 +783,7 @@ it.each(['app background', 'CarPlay deactivation', 'covered CarPlay disconnect']
   client.setQueryData(queryKeys.home(), { sections: [] });
   const root = createRoot(document.createElement('div'));
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
     expect(fake.native.setSnapshot).not.toHaveBeenCalled();
 
     // CarPlay can go away without another AppState event on a locked phone.
@@ -810,7 +840,7 @@ it('subscribes Live Activity to subscribeState and skips inspecting collections 
   client.setQueryData(queryKeys.home(), { sections: [] });
   const root = createRoot(document.createElement('div'));
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
     // Uses subscribeState (never 4 Hz progress ticks) and never scans collections while pending === 0.
     expect(stateSub).toHaveBeenCalled();
     expect(progressSub).not.toHaveBeenCalled();

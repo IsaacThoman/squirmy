@@ -53,13 +53,13 @@ type NavState = { key?: string; index?: number; routes?: readonly NavRoute[] };
  * Deep-link listeners stay mounted even while `AccountProvider` is restoring so cold-start
  * and headless-to-foreground widget taps are never dropped.
  */
-export function SystemSurfaces() {
+export function SystemSurfaces({ phoneMounted }: { phoneMounted: boolean }) {
   const { state } = useAccount();
   const [incomingLink, setIncomingLink] = useState<{ link: WidgetLink; seq: number } | null>(null);
   const seq = useRef(0);
   const sawLiveUrl = useRef(false);
-  const navigation = useRootNavigationState();
-  const ready = Boolean(navigation?.key) && state.status !== 'restoring';
+  const navigation = useRootNavigationState() as NavState | null | undefined;
+  const ready = phoneMounted && Boolean(navigation?.key) && state.status !== 'restoring';
   const take = (url: string | null | undefined) => {
     const link = url && widgetLink(url);
     if (!link) return false;
@@ -99,6 +99,7 @@ export function SystemSurfaces() {
   return (
     <Surfaces
       native={AppIntents}
+      rootNavState={ready ? navigation : null}
       incomingLink={incomingLink}
       onConsumeIncomingLink={consumedSeq => {
         setIncomingLink(current => (current?.seq === consumedSeq ? null : current));
@@ -109,10 +110,12 @@ export function SystemSurfaces() {
 
 function Surfaces({
   native,
+  rootNavState,
   incomingLink,
   onConsumeIncomingLink,
 }: {
   native: Native;
+  rootNavState: NavState | null | undefined;
   incomingLink: { link: WidgetLink; seq: number } | null;
   onConsumeIncomingLink: (seq: number) => void;
 }) {
@@ -424,7 +427,6 @@ function Surfaces({
 
   // Links from the widgets and the Live Activity, followed once the app is signed in and its
   // screens are up: a tile's page in the Home tab, Downloads, Now Playing, or bare home.
-  const rootNavState = useRootNavigationState() as NavState | null | undefined;
   const navigationReady = Boolean(rootNavState?.key);
   const pendingLink = useRef<PendingWidgetLink | null>(null);
   const linkTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
