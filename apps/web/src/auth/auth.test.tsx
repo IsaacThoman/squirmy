@@ -1,5 +1,6 @@
 import { ApiError } from '@squirmy/client-core'
 import { queryKeys } from '@squirmy/contracts/runtime'
+import { onlineManager } from '@tanstack/react-query'
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useLocation } from 'react-router'
@@ -224,6 +225,25 @@ describe('signing out', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Account, Alex Rivera' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Log out' }))
   }
+
+  it('signs out without waiting for the browser to come back online', async () => {
+    const { services, api, socket } = fakeServices()
+    api.auth.logout.mockRejectedValueOnce(new ApiError(0, 'network_error', 'Failed to fetch'))
+    const { unmount, queryClient } = renderWithApp(app, '/', services)
+    await screen.findByRole('button', { name: 'Account, Alex Rivera' })
+    act(() => onlineManager.setOnline(false))
+    try {
+      await logOut()
+      expect(await screen.findByRole('heading', { name: 'Sign in to Squirmy' })).toBeInTheDocument()
+      expect(api.auth.logout).toHaveBeenCalledOnce()
+      expect(queryClient.getQueryData(queryKeys.me())).toBeNull()
+      expect(socket.connected).toBe(false)
+      expect(localStorage.getItem('squirmy.signOutPending')).toBe('1')
+    } finally {
+      unmount()
+      onlineManager.setOnline(true)
+    }
+  })
 
   it('signs this browser out when the server can’t be reached, and ends the session there later', async () => {
     const first = fakeServices()
