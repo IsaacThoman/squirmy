@@ -22,7 +22,10 @@ import {
   cacheMaxAgeMs, detailMemoryMs, removeCache, restoreCache, restorePages, saveCache, stopRestoring, type CacheSaver,
 } from '../data/cache';
 import { HttpReach } from '../data/reachability';
+import { removeAccountDownloads } from '../downloads/database';
+import { downloadFiles } from '../downloads/files';
 import { removeLibrary } from '../library-store/database';
+import { removeStreamingCache } from '../streamingCache/database';
 import { announce } from '../inlineFeedback';
 import { accountKey, type AccountChoice, type AccountStore } from './accounts';
 import { hasSession, reduceAuth, ssoRedirectResult, type AuthEvent, type AuthState } from './auth';
@@ -151,6 +154,8 @@ type AccountContextValue = {
   /** The accounts signed in to on this device, the one in use first. */
   accounts: AccountChoice[];
   connect: (server: Server) => void;
+  /** Aborted as soon as this sign-in is abandoned, even if the next one uses the same server. */
+  loginSignal: AbortSignal;
   cancelLogin: () => void;
   activate: (server: Server, token: string, user: User) => Promise<void>;
   /**
@@ -177,10 +182,10 @@ type AccountContextValue = {
   signOut: () => void;
   /**
    * Deletes the account in use on the server, then forgets it here: its token, its saved
-   * library and queued hearts. `removeFiles` runs once the server has deleted it, while the
-   * account is still open, to remove its downloads and streaming cache.
+   * library and queued hearts. `stopTransfers` runs once the server has deleted it, before
+   * its downloads and streaming cache are removed.
    */
-  deleteAccount: (request: DeleteAccountRequest, removeFiles?: () => void) => Promise<void>;
+  deleteAccount: (request: DeleteAccountRequest, stopTransfers?: () => void) => Promise<void>;
   /** Goes to Connect, to sign in to another server or as someone else. The account in use stays signed in. */
   addAccount: () => void;
   /** While adding an account, goes back to the one that was in use; null when there is none to go back to. */
@@ -338,17 +343,18 @@ export function AccountProvider({ children }: PropsWithChildren) {
   const login = useLoginLifetime();
   const value = useMemo<AccountContextValue>(() => {
     // Whatever is cached may belong to whoever signed in before; the account's own saved library comes back.
-    const open = async (user: { id: string }, url = server?.url) => {
+    const open = async (user: { id: string }, url = server?.url, cancelled?: () => boolean) => {
       if (Platform.OS === 'android') Keyboard.dismiss();
       stopRestoring();
       clearHandoffs();
       clearPrefetchQueue();
       queryClient.clear();
       pagesRead.current = null;
-      if (url) await restoreCache(queryClient, accountKey(url, user.id));
+      if (url) await restoreCache(queryClient, accountKey(url, user.id), cancelled);
     };
     const activate = async (target: Server, next: string | null, user: User) => {
       if (switching.current || current !== currentRef.current) return;
+      login.cancel();
       switching.current = true;
       try {
         if (current) release();
@@ -379,14 +385,16 @@ export function AccountProvider({ children }: PropsWithChildren) {
         await open(response.user);
         dispatch({ type: 'signedIn', token: response.token, user: response.user });
       },
-      ...loginActions(server, api, async (target, next, user, cancelled) => {
-        if (login.signal.aborted || cancelled?.() || switching.current) return;
-        await open(user, target.url);
-        if (login.signal.aborted || cancelled?.()) return;
+      ...loginActions(server, api, login.signal, async (target, next, user, cancelled) => {
+        const abandoned = () => login.signal.aborted || Boolean(cancelled?.());
+        if (abandoned() || switching.current) return;
+        await open(user, target.url, abandoned);
+        if (abandoned()) return;
         if (state.status === 'connect') dispatch({ type: 'connected', server: target });
         dispatch({ type: 'signedIn', token: next, user, server: target });
       }),
       activate,
+      loginSignal: login.signal,
       cancelLogin: login.cancel,
       signOut: () => {
         // Best effort: the server may be unreachable, and the token is dropped here either way.
@@ -395,19 +403,25 @@ export function AccountProvider({ children }: PropsWithChildren) {
         release();
         dispatch({ type: 'signedOut' });
       },
-      deleteAccount: async (request, removeFiles) => {
+      deleteAccount: async (request, stopTransfers) => {
         if (!api || !current) return;
         await api.auth.deleteAccount(request);
-        removeFiles?.();
-        release();
+        stopTransfers?.();
+        // A pending account has no live cache, and signing out can beat the index read. Remove
+        // by account after any final writes, preserving covers still used by other accounts.
+        if (!Platform.isTV) void removeAccountDownloads(current, downloadFiles().remove);
+        void removeStreamingCache(current);
+        const active = current === currentRef.current;
+        if (active) release();
         store.remove(current);
         removeCache(current);
         NativeAudio?.clearCache?.(`${current}:`);
         removeLibrary(current);
         removeAccountItems(current);
-        dispatch({ type: 'deleted' });
+        if (active) dispatch({ type: 'deleted' });
       },
       addAccount: () => {
+        login.cancel();
         if (current) {
           setAddingFrom(current);
           release();
@@ -452,7 +466,7 @@ function useLoginLifetime() {
 type Complete = (server: Server, token: string, user: User, cancelled?: () => boolean) => Promise<void>;
 
 /** Sign-in can target a new server without replacing the account playing beneath the sheet. */
-function loginActions(server: Server | null, api: Api | null, complete: Complete): Pick<AccountContextValue,
+function loginActions(server: Server | null, api: Api | null, loginSignal: AbortSignal, complete: Complete): Pick<AccountContextValue,
   'linkPlex' | 'quickConnect' | 'signIn' | 'signInWithPasskey' | 'signInWithSso' | 'signInWithCode' | 'signUp'> {
   // A second Jellyfin or Emby login on the same DeviceId revokes the first library's token.
   const mediaDeviceId = () => server?.external?.deviceId ?? randomUUID();
@@ -467,7 +481,7 @@ function loginActions(server: Server | null, api: Api | null, complete: Complete
         void apiFor(target.url, auth.token, requestTimeoutMs, undefined, undefined, auth.account).auth.logout().catch(() => undefined);
       }
     };
-    if (signal?.aborted) return cancel();
+    if (loginSignal.aborted || signal?.aborted) return cancel();
     const libraries = auth.account.libraries ?? [];
     const select = async (libraryId?: string, check?: AbortSignal) => {
       if (opening || cancelled) return;
@@ -571,10 +585,11 @@ export function AddAccountProvider({ children, close }: PropsWithChildren<{ clos
     return {
       ...account, state, api, accounts: [],
       connect: target => dispatch({ type: 'connected', server: target }),
-      addAccount: () => dispatch({ type: 'switchServer' }),
+      addAccount: () => { login.cancel(); dispatch({ type: 'switchServer' }); },
+      loginSignal: login.signal,
       cancelLogin: login.cancel,
       cancelAdd: () => { login.cancel(); close(); },
-      ...loginActions(server, api, async (target, token, user, cancelled) => {
+      ...loginActions(server, api, login.signal, async (target, token, user, cancelled) => {
         if (!login.signal.aborted && !cancelled?.()) await account.activate(target, token, user);
       }),
     };

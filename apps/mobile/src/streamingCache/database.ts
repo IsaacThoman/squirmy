@@ -29,6 +29,9 @@ let writeQueue: Promise<void> = Promise.resolve();
 let pendingWrites = 0;
 /** Accounts with a queued removal not yet committed, excluded from cached usage immediately. */
 const pendingRemovals = new Map<string, number>();
+// A read already running on the shared connection can finish after a removal commits.
+let removalVersion = 0;
+const removalListeners = new Set<(account: string) => void>();
 /** Latest known per-account cache usage, kept current across async reads and removals. */
 let cachedUsage: Map<string, { bytes: number; count: number }> | null = null;
 /** Usage computed during `load()` for one account so `others()` can merge it in either order. */
@@ -168,23 +171,26 @@ export function cacheUsage(): Map<string, { bytes: number; count: number }> {
 /** `cacheUsage`, read off the JavaScript thread after queued writes finish. */
 export async function cacheUsageAsync(): Promise<Map<string, { bytes: number; count: number }>> {
   await writeQueue;
+  const version = removalVersion;
   const usage = usageOf(await (await openAsync()).getAllAsync<UsageColumns>(usageQuery));
+  if (version !== removalVersion && cachedUsage) return snapshotUsage(cachedUsage);
   cachedUsage = new Map(usage);
   return snapshotUsage(usage);
 }
 
 /**
- * Removes what an account keeps in the cache, when no cache is running to do it (the one
- * running does it with `forgetAccount`). Only that account's files go, so a fetch in flight
+ * Removes what an account keeps in the cache, even if another account started its cache
+ * while deletion was pending. Only that account's files go, so a fetch in flight
  * for another account keeps its file. Serialized on `writeQueue` so it never races queued
  * async mutations on the shared SQLite handle.
  */
 export function removeStreamingCache(account: string): Promise<void> {
   pendingRemovals.set(account, (pendingRemovals.get(account) ?? 0) + 1);
   cachedUsage?.delete(account);
-  return enqueueWrite(async db => {
+  const removal = enqueueWrite(async db => {
     let rows: { file: string; art: string | null }[] = [];
     let referenced: Set<string> = new Set();
+    let usage: ReturnType<typeof usageOf> = new Map();
     try {
       await db.withExclusiveTransactionAsync(async txn => {
         rows = await txn.getAllAsync<{ file: string; art: string | null }>('SELECT file, art FROM cached_tracks WHERE account = ?', account);
@@ -194,7 +200,7 @@ export function removeStreamingCache(account: string): Promise<void> {
           txn.getAllAsync<UsageColumns>(usageQuery),
         ]);
         referenced = namesOf(remainingRows);
-        cachedUsage = usageOf(usageRows);
+        usage = usageOf(usageRows);
       });
     } catch (error) {
       cachedUsage = null;
@@ -204,9 +210,15 @@ export function removeStreamingCache(account: string): Promise<void> {
       if (remaining <= 1) pendingRemovals.delete(account);
       else pendingRemovals.set(account, remaining - 1);
     }
+    removalVersion += 1;
+    cachedUsage = usage;
+    if (loadedAccountUsage?.account === account) loadedAccountUsage = null;
     const files = cacheFiles();
     for (const row of rows) for (const name of [row.file, row.art]) if (name && !referenced.has(name)) files.remove(name);
   });
+  // Stop counting these rows before another cache can evict its own files for them.
+  for (const listener of removalListeners) listener(account);
+  return removal;
 }
 
 type ForeignColumns = {
@@ -219,10 +231,16 @@ type ForeignColumns = {
  */
 export function cacheIndex(account: string): CacheIndex {
   return {
+    onAccountRemoved: listener => {
+      removalListeners.add(listener);
+      return () => removalListeners.delete(listener);
+    },
     load: async () => {
       await writeQueue;
+      const version = removalVersion;
       const rows = await (await openAsync()).getAllAsync<{ data: string }>('SELECT data FROM cached_tracks WHERE account = ?', account);
       const parsed = await parseAll(rows, row => JSON.parse(row.data) as CacheRow);
+      if (version !== removalVersion) return parsed;
       let bytes = 0;
       for (const row of parsed) bytes += row.bytes;
       loadedAccountUsage = { account, bytes, count: parsed.length };
@@ -276,12 +294,14 @@ export function cacheIndex(account: string): CacheIndex {
     },
     others: async () => {
       await writeQueue;
+      const version = removalVersion;
       const rows = (await (await openAsync()).getAllAsync<ForeignColumns>(
         'SELECT account, track_id, quality, file, art, bytes, added_at, played_at FROM cached_tracks WHERE account != ?', account,
       )).map(row => ({
         account: row.account, trackId: row.track_id, quality: row.quality, file: row.file, art: row.art, bytes: row.bytes,
         addedAt: row.added_at, playedAt: row.played_at,
       }));
+      if (version !== removalVersion) return rows;
       const next = new Map<string, { bytes: number; count: number }>();
       const current = cachedUsage?.get(account) ?? (loadedAccountUsage?.account === account && loadedAccountUsage.count > 0 ? loadedAccountUsage : undefined);
       if (current) next.set(account, { bytes: current.bytes, count: current.count });

@@ -586,6 +586,32 @@ describe('StreamingCache', () => {
     expect(cache.summary()).toEqual({ usedBytes: 0, count: 0 });
   });
 
+  it.each(['loading', 'playing'])('cannot restore rows after account deletion while %s', async phase => {
+    const index = new MemoryIndex();
+    const files = new FakeFiles();
+    const seed = row(1);
+    index.put([seed]);
+    files.disk.set(seed.file, seed.bytes);
+    const cache = new StreamingCache({
+      index, files, network: new FakeNetwork(), source: new FakeSource(), downloaded: () => false,
+      settings: { limitBytes: 1_000_000, wifiQuality: 'original', cellularQuality: 'high' },
+    });
+    const started = cache.start();
+    if (phase === 'playing') {
+      await started;
+      cache.setOutlook(outlook('active', 1));
+      expect(cache.summary().count).toBe(1);
+    }
+    cache.dispose();
+    index.remove([seed]);
+    await started;
+    // The player can still have a descriptor request in flight when the account closes.
+    expect(cache.confirm(id(1), 'original', descriptorFor(id(1), 'original'))).toBeNull();
+    cache.dispose();
+    expect(cache.summary().count).toBe(0);
+    expect(await index.load()).toEqual([]);
+  });
+
   it('waits for the queue to settle before fetching', async () => {
     const files = new FakeFiles();
     const index = new MemoryIndex();
