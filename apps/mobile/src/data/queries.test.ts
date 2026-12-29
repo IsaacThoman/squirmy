@@ -112,6 +112,19 @@ describe('usePagePrefetch', () => {
     return prefetch;
   }
 
+  it('keeps an unfinished preset out of the next account’s playback cache', async () => {
+    const client = new QueryClient();
+    const response = Promise.withResolvers<MixDetail>();
+    fake.radio.presetMix.mockReturnValue(response.promise);
+    renderPrefetch(client)('mix', 'preset:chill');
+    expect(fake.radio.presetMix).toHaveBeenCalledOnce();
+    client.clear();
+    response.resolve({ ...detail, presetSlug: 'chill' });
+    await response.promise;
+    expect(client.getQueryCache().getAll()).toEqual([]);
+    expect(fake.prime).not.toHaveBeenCalled();
+  });
+
   it('limits background work for materialized preset and saved mixes together', async () => {
     const client = new QueryClient();
     const prefetch = renderPrefetch(client);

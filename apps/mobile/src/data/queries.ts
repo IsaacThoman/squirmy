@@ -217,6 +217,22 @@ export function useSimilarMix(seed: MixSeed, { enabled = true, quiet = false }: 
   });
 }
 
+// Cover touches, page opens and menu actions all materialize the same discovery preset.
+export function presetMixQuery(api: Api, queryClient: QueryClient, slug: string, prime?: ReturnType<typeof usePrime>) {
+  return {
+    queryKey: queryKeys.presetMix(slug),
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const mix = await api.radio.presetMix(slug);
+      if (!signal.aborted) {
+        queryClient.setQueryData(queryKeys.mix(mix.id), mix);
+        patchDiscoverMix(queryClient, mix);
+        prime?.(mix, value => value.tracks);
+      }
+      return mix;
+    },
+  };
+}
+
 /** Opens a lazy preset mix by slug (`GET /mixes/preset/:slug`), generating it for today if needed. */
 export function usePresetMix(slug: string, enabled = true) {
   const api = useSignedInApi();
@@ -230,13 +246,7 @@ export function usePresetMix(slug: string, enabled = true) {
   const active = enabled && Boolean(api) && slug.length > 0;
   useScreenQueries(...active ? [queryKeys.presetMix(slug)] : []);
   return useQuery({
-    queryKey: queryKeys.presetMix(slug),
-    queryFn: async () => {
-      const mix = await api!.radio.presetMix(slug);
-      queryClient.setQueryData(queryKeys.mix(mix.id), mix);
-      patchDiscoverMix(queryClient, mix);
-      return prime(mix, value => value.tracks);
-    },
+    ...presetMixQuery(api!, queryClient, slug, prime),
     enabled: active,
     placeholderData: placeholder,
   });
@@ -561,17 +571,17 @@ export function usePagePrefetch(availability?: { offline: boolean; viewer: Viewe
     if (kind === 'mix') {
       const slug = id.startsWith('preset:') ? id.slice('preset:'.length) : null;
       if (slug === '' || (!slug && store?.index.mix(id))) return;
-      const queryKey = slug ? queryKeys.presetMix(slug) : queryKeys.mix(id);
-      const fetch = () => queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching' ? Promise.resolve() : queryClient.prefetchQuery({
-        queryKey,
+      const options = slug ? presetMixQuery(api, queryClient, slug, prime) : {
+        queryKey: queryKeys.mix(id),
         queryFn: async () => {
-          const mix = await (slug ? api.radio.presetMix(slug) : api.radio.mix(id));
-          if (slug) queryClient.setQueryData(queryKeys.mix(mix.id), mix);
-          else store?.absorbMix(mix);
-          if (slug || mix.presetSlug) patchDiscoverMix(queryClient, mix);
+          const mix = await api.radio.mix(id);
+          store?.absorbMix(mix);
+          if (mix.presetSlug) patchDiscoverMix(queryClient, mix);
           return prime(mix, value => value.tracks);
         },
-      });
+      };
+      const fetch = () => queryClient.getQueryState(options.queryKey)?.fetchStatus === 'fetching'
+        ? Promise.resolve() : queryClient.prefetchQuery<MixDetail>(options);
       if (background) enqueuePrefetch(`mix:${id}`, fetch);
       else void fetch();
       return;

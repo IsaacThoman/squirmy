@@ -6,6 +6,7 @@ import { useCallback, useMemo, useRef } from 'react';
 import { Platform, Share } from 'react-native';
 import { useServerUrl, useSignedInApi, type Api } from '../account/AccountProvider';
 import { useTrackStore } from '../data/library';
+import { presetMixQuery } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useViewer } from '../downloads/DownloadsProvider';
 import { useLibraryStore } from '../library-store/hooks';
@@ -88,24 +89,10 @@ export function usePinCollection() {
   };
 }
 
-/**
- * Plays a mix from its tile: its songs from the cached page when there is one, otherwise from
- * the server, as `useAlbumPlayer` does for an album.
- */
-export function useMixPlayer() {
-  const tracks = useTrackStore();
-  const actions = usePlaybackActions();
-  const starts = useCollectionStart();
-  return (mixId: string, shuffle = false) => {
-    starts.run(mixId, async api => {
-      const stored = !api.external && starts.store?.serves() ? starts.store.index.mix(mixId) : undefined;
-      const mix: MixDetail = stored ?? await starts.queryClient.ensureQueryData({ queryKey: queryKeys.mix(mixId), queryFn: () => api.radio.mix(mixId) });
-      return mix;
-    }, mix => {
-      tracks.prime(mix.tracks);
-      actions.playTracks(mix.tracks, { shuffle, context: { type: 'mix', id: mix.id, title: mix.name } });
-    }, 'Couldn’t play this mix');
-  };
+/** A discovery tile has an id before the server has generated the mix behind it. */
+function pendingPreset(item: Collection) {
+  const preview = item.preview;
+  return preview?.kind === 'mix' && preview.summary.trackCount === 0 ? preview.summary.presetSlug : undefined;
 }
 
 /** A song as the playback actions take it. */
@@ -184,7 +171,9 @@ export function useCollectionPlayer(): CollectionPlayer {
       }
       case 'mix': {
         const stored = !api.external && store?.serves() ? store.index.mix(item.key) : undefined;
-        const mix: MixDetail = stored ?? await queryClient.ensureQueryData({ queryKey: queryKeys.mix(item.key), queryFn: () => api.radio.mix(item.key) });
+        const slug = pendingPreset(item);
+        const mix: MixDetail = stored ?? (slug ? await queryClient.ensureQueryData(presetMixQuery(api, queryClient, slug))
+          : await queryClient.ensureQueryData({ queryKey: queryKeys.mix(item.key), queryFn: () => api.radio.mix(item.key) }));
         return { songs: mix.tracks, context: { type: 'mix', id: mix.id, title: mix.name } };
       }
       case 'album': {
@@ -247,13 +236,20 @@ export function useCollectionActions(): (item: Collection) => RowAction[] {
   const viewer = useViewer();
   const capabilities = useCapabilities();
   const albumPlayer = useAlbumPlayer();
-  const playMix = useMixPlayer();
+  const snapshots = useCollectionStart();
   const mixCommands = useMixCommands();
   const tab = useCurrentTab();
   const pin = usePinCollection();
   const player = useCollectionPlayer();
   const share = useTileShare();
-  const current = { albumPlayer, playMix, mixCommands, pin, player, router, share, tab };
+  const snapshot = (item: Collection) => {
+    const save = (mix: Pick<MixDetail, 'id' | 'name'>) => mixCommands.snapshot(mix, playlistId => router.navigate(pageHref(tab, 'playlist', playlistId)));
+    const slug = pendingPreset(item);
+    if (!slug) return save({ id: item.key, name: item.title });
+    snapshots.run(item.key, api => snapshots.queryClient.ensureQueryData(presetMixQuery(api, snapshots.queryClient, slug)), save,
+      `Couldn’t save “${item.title}” as a playlist`, 'snapshot');
+  };
+  const current = { albumPlayer, mixCommands, pin, player, router, share, snapshot };
   const latest = useRef(current);
   latest.current = current;
   // All tiles share the runners. A menu that's already open still reads the latest commands.
@@ -269,13 +265,13 @@ export function useCollectionActions(): (item: Collection) => RowAction[] {
       open: href => latest.current.router.push(href),
       pin: (item, pinned) => latest.current.pin(item, pinned),
       mix: {
-        play: (item, shuffle) => latest.current.playMix(item.key, shuffle),
+        play: playback.play,
         actions: item => {
           const mix = { id: item.key, name: item.title };
           return {
             refresh: () => latest.current.mixCommands.refresh(mix),
             edit: () => latest.current.router.push({ pathname: '/custom-mix', params: { id: item.key } }),
-            snapshot: () => latest.current.mixCommands.snapshot(mix, playlistId => latest.current.router.navigate(pageHref(latest.current.tab, 'playlist', playlistId))),
+            snapshot: () => latest.current.snapshot(item),
             remove: () => latest.current.mixCommands.remove(mix),
           };
         },
