@@ -38,6 +38,7 @@ vi.mock('../account/AccountProvider', () => ({
   useServerUrl: () => 'https://music.example',
 }));
 vi.mock('../library-store/hooks', () => ({ useLibraryStore: () => account.api.external ? null : library }));
+vi.mock('../data/cache', () => ({ cacheLifetime: () => () => true }));
 vi.mock('../data/library', () => ({ usePlaylistActions: () => ({}), useTrackStore: () => ({ prime: mocks.prime }) }));
 vi.mock('../data/realtime', () => ({ useRealtime: () => ({ offline: false }) }));
 vi.mock('../downloads/DownloadsProvider', () => ({ useViewer: () => null }));
