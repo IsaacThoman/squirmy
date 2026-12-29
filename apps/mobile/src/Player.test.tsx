@@ -72,6 +72,7 @@ vi.mock('react-native-worklets', () => ({
   scheduleOnRN: (fn: (...args: unknown[]) => void, ...args: unknown[]) => fn(...args),
 }));
 vi.mock('./data/artworkPreview', () => ({ useArtworkPreview: (a: unknown) => a }));
+vi.mock('./backgroundColor', () => ({ useOverridesBackdrop: () => false }));
 vi.mock('./library/heart', () => ({ heartColor: () => '#fff' }));
 vi.mock('./material/layerAccess', () => ({ layerAccess: () => ({}) }));
 vi.mock('./library/MaterialTab', () => ({ OfflineMark: () => null }));

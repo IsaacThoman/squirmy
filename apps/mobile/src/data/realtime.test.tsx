@@ -6,11 +6,13 @@ import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react
 import { act, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getCarPlayState, publishCarPlayState } from '../carplay/state';
 import { track } from '../library-store/testRows';
-import { HttpReach } from './reachability';
+import { PARK_DELAY_MS } from './presence';
+import { HttpReach, offlineTiming } from './reachability';
 import { RealtimeProvider, useRealtime, useScanProgress } from './realtime';
 
-const mocks = vi.hoisted(() => ({ account: vi.fn(), io: vi.fn(), network: vi.fn(), app: vi.fn() }));
+const mocks = vi.hoisted(() => ({ account: vi.fn(), io: vi.fn(), network: vi.fn(), app: vi.fn(), appState: 'active' }));
 vi.mock('../account/AccountProvider', () => ({ useAccount: mocks.account }));
 vi.mock('socket.io-client', () => ({ io: mocks.io }));
 vi.mock('expo-network', () => ({
@@ -21,36 +23,44 @@ vi.mock('expo-network', () => ({
   getNetworkStateAsync: async () => ({ isConnected: true }),
 }));
 vi.mock('react-native', () => ({ AppState: {
-  currentState: 'active',
+  get currentState() { return mocks.appState; },
   addEventListener: (_event: string, listener: (state: string) => void) => {
     mocks.app.mockImplementation(listener);
     return { remove: () => mocks.app.mockReset() };
   },
 } }));
 vi.mock('./nativeSocket', () => ({ socketTransports: () => undefined }));
-vi.mock('../carplay/bridge', () => ({ getCarPlayState: () => ({ connected: false }), subscribeCarPlay: () => () => undefined }));
+vi.mock('../carplay/bridge', () => import('../carplay/state'));
+
+function car(active: boolean, connected = true) {
+  publishCarPlayState({ ...getCarPlayState(), connected, active });
+}
 
 class Socket extends EventEmitter {
   readonly io = new EventEmitter();
+  connected = false;
 
-  connect() { this.emit('connect'); }
-  disconnect() { this.emit('disconnect', 'io client disconnect'); }
+  finishConnect() { this.connected = true; this.emit('connect'); }
+  connect = vi.fn(() => this.finishConnect());
+  disconnect = vi.fn(() => {
+    if (!this.connected) return;
+    this.connected = false;
+    this.emit('disconnect', 'io client disconnect');
+  });
   change(changes: EntityChange[], seq?: string) { this.emit('changes', { changes, seq }); }
 }
 
-async function setup() {
+async function setup(socket = new Socket()) {
   const reach = new HttpReach();
-  const socket = new Socket();
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
   const song = track('1', null, { availability: 'on_demand', liked: true });
   const store = new TrackStore(async () => ({ tracks: [], requestedIds: [] }));
   const applied = vi.fn();
   store.prime([song]);
   client.setQueryData(queryKeys.track(song.id), song);
-  let expectEcho!: ReturnType<typeof useRealtime>['expectEcho'];
+  let realtime!: ReturnType<typeof useRealtime>;
   function Queue() {
-    const realtime = useRealtime();
-    expectEcho = realtime.expectEcho;
+    realtime = useRealtime();
     useEffect(() => realtime.onChanges((plan, info) => {
       store.patch(plan.patches);
       applied(plan, info);
@@ -69,18 +79,188 @@ async function setup() {
   const availability = (value: 'server' | 'none'): EntityChange => ({
     kind: 'availability', tracks: [{ id: song.id, availability: value }], albums: [],
   });
-  return { availability, client, song, socket, store, applied, expectEcho, render, close: () => act(() => root.unmount()) };
+  return {
+    availability, client, song, socket, store, applied, expectEcho: realtime.expectEcho, render,
+    get realtime() { return realtime; }, close: () => act(() => root.unmount()),
+  };
 }
 
-describe('realtime entity batches', () => {
+describe('RealtimeProvider', () => {
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.useFakeTimers();
   });
 
   afterEach(() => {
+    mocks.appState = 'active';
+    car(false, false);
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it('makes one cold CarPlay connection even if the network, app and an intent wake during the handshake', async () => {
+    mocks.appState = 'background';
+    car(true);
+    const socket = new Socket();
+    socket.connect.mockImplementation(() => undefined);
+    const view = await setup(socket);
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PARK_DELAY_MS);
+        mocks.network({ type: 'wifi', isConnected: true });
+        mocks.app('active');
+        const release = view.realtime.holdOpen();
+        release();
+        socket.finishConnect();
+      });
+      expect(socket.disconnect).not.toHaveBeenCalled();
+      expect(socket.connect).toHaveBeenCalledOnce();
+      expect(view.realtime.offline).toBe(false);
+    } finally {
+      view.close();
+    }
+  });
+
+  it('parks behind Maps only after playback and holds end, then gives one fresh handshake a reconnect window', async () => {
+    mocks.appState = 'background';
+    car(true);
+    const view = await setup();
+    const { socket, realtime } = view;
+    try {
+      socket.connect.mockClear();
+      socket.disconnect.mockClear();
+      realtime.setPlayingHere(true);
+      car(false);
+      vi.advanceTimersByTime(PARK_DELAY_MS);
+      expect(socket.disconnect).not.toHaveBeenCalled();
+      const release = realtime.holdOpen();
+      realtime.setPlayingHere(false);
+      vi.advanceTimersByTime(PARK_DELAY_MS);
+      expect(socket.disconnect).not.toHaveBeenCalled();
+      release();
+      vi.advanceTimersByTime(PARK_DELAY_MS);
+      expect(socket.disconnect).toHaveBeenCalledOnce();
+      expect(view.realtime.offline).toBe(false);
+      socket.connect.mockImplementation(() => undefined);
+      await act(async () => {
+        const finish = realtime.holdOpen();
+        car(true);
+        finish();
+      });
+      expect(socket.connect).toHaveBeenCalledOnce();
+      expect(socket.disconnect).toHaveBeenCalledOnce();
+      await act(async () => { await vi.advanceTimersByTimeAsync(offlineTiming.afterMs); });
+      expect(view.realtime.offline).toBe(true);
+      await act(async () => { socket.finishConnect(); });
+      expect(view.realtime.offline).toBe(false);
+    } finally {
+      view.close();
+    }
+  });
+
+  it.each(['intent', 'playback'])('renews a suspended socket on %s before the delayed park can run', async wake => {
+    mocks.appState = 'background';
+    car(true);
+    const { socket, realtime, close } = await setup();
+    try {
+      socket.connect.mockClear();
+      socket.disconnect.mockClear();
+      car(false);
+      // iOS suspended the process before its parking timer fired. TCP still looks up.
+      vi.setSystemTime(Date.now() + 60_000);
+      socket.connect.mockImplementation(() => undefined);
+      await act(async () => {
+        const release = wake === 'intent' ? realtime.holdOpen() : undefined;
+        if (wake === 'playback') realtime.setPlayingHere(true);
+        expect(socket.disconnect).toHaveBeenCalledOnce();
+        expect(socket.connect).toHaveBeenCalledOnce();
+        const second = realtime.holdOpen();
+        car(true);
+        mocks.app('active');
+        second();
+        release?.();
+      });
+      expect(socket.connect).toHaveBeenCalledOnce();
+      await act(async () => { socket.finishConnect(); });
+      vi.advanceTimersByTime(PARK_DELAY_MS);
+      expect(socket.disconnect).toHaveBeenCalledOnce();
+    } finally {
+      close();
+    }
+  });
+
+  it('trusts a recent ping on wake and still renews when the network changes', async () => {
+    const { socket, realtime, close } = await setup();
+    try {
+      vi.setSystemTime(Date.now() + 60_000);
+      socket.io.emit('ping');
+      mocks.network({ type: 'wifi', isConnected: true });
+      car(true);
+      const release = realtime.holdOpen();
+      realtime.setPlayingHere(true);
+      release();
+      expect(socket.disconnect).not.toHaveBeenCalled();
+      await act(async () => { mocks.network({ type: 'cellular', isConnected: true }); });
+      expect(socket.disconnect).toHaveBeenCalledOnce();
+      expect(socket.connect).toHaveBeenCalledTimes(2);
+    } finally {
+      close();
+    }
+  });
+
+  it('allows an automatic reconnect to finish but replaces it if it was suspended mid-handshake', async () => {
+    const { socket, realtime, close } = await setup();
+    try {
+      await act(async () => {
+        socket.connected = false;
+        socket.emit('disconnect', 'transport close');
+        socket.io.emit('reconnect_attempt', 1);
+        car(true);
+        expect(socket.disconnect).not.toHaveBeenCalled();
+        vi.setSystemTime(Date.now() + 60_000);
+        const release = realtime.holdOpen();
+        release();
+      });
+      expect(socket.disconnect).toHaveBeenCalledOnce();
+      expect(socket.connect).toHaveBeenCalledTimes(2);
+    } finally {
+      close();
+    }
+  });
+
+  it.each(['phone', 'car'])('refreshes external queries once when the %s wakes first and once again after a network recovery', async first => {
+    mocks.appState = 'background';
+    car(false);
+    const me = vi.fn().mockResolvedValue({});
+    mocks.account.mockReturnValue({
+      state: { status: 'signedIn', server: { url: 'https://example.test', external: { kind: 'subsonic' } }, token: 'example' },
+      api: { auth: { me } }, reach: new HttpReach(),
+    });
+    const client = new QueryClient();
+    const refresh = vi.spyOn(client, 'refetchQueries');
+    const root = createRoot(document.createElement('div'));
+    const wake = async () => {
+      await act(async () => { if (first === 'car') car(true); else mocks.app('active'); });
+      await act(async () => { if (first === 'phone') car(true); else mocks.app('active'); });
+    };
+    try {
+      await act(async () => root.render(<QueryClientProvider client={client}><RealtimeProvider /></QueryClientProvider>));
+      await wake();
+      expect(refresh).toHaveBeenCalledOnce();
+      await act(async () => {
+        car(false);
+        mocks.app('background');
+        mocks.network({ isConnected: false });
+        mocks.network({ isConnected: true });
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(me).not.toHaveBeenCalled();
+      await wake();
+      expect(me).toHaveBeenCalledOnce();
+      expect(refresh).toHaveBeenCalledTimes(2);
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it('keeps an external server online while idle and recovers from a network change without opening a socket', async () => {
