@@ -91,20 +91,20 @@ function loadAsync(): void {
     return;
   }
   if (pending) return;
-  pending = native.currentOutputsAsync().then(outputs => {
+  const request = native.currentOutputsAsync().then(outputs => {
+    if (pending !== request) return;
     pending = null;
     notify(applyOutputs(outputs));
   }, () => {
-    pending = null;
+    if (pending === request) pending = null;
   });
+  pending = request;
 }
 
 function refresh() {
-  if (NowPlaying?.currentOutputsAsync) {
-    loadAsync();
-    return;
-  }
-  notify(loadSync());
+  // Subscribers can share a read, but a route change or foreground event makes it stale.
+  pending = null;
+  loadAsync();
 }
 
 function startListening() {

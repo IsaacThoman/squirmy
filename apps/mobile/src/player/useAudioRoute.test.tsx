@@ -326,6 +326,61 @@ describe('useAudioRoute', () => {
     expect(fake.appListeners.size).toBe(0);
   });
 
+  it.each(['route change', 'app activation'])('replaces a shared pending Apple TV read on %s', async event => {
+    fake.isTV = true;
+    const initial = Promise.withResolvers<typeof fake.outputs>();
+    fake.outputsAsync = vi.fn<() => Promise<typeof fake.outputs>>()
+      .mockReturnValueOnce(initial.promise)
+      .mockResolvedValue([{ type: 'AirPlay', name: 'Kitchen' }]);
+    const { useAudioRoute } = await import('./useAudioRoute');
+    function Consumer() {
+      return <span>{useAudioRoute()?.name}</span>;
+    }
+
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    const names = () => Array.from(host.children, child => child.textContent);
+    try {
+      await act(async () => root.render(<><Consumer /><Consumer /></>));
+      expect(fake.outputsAsync).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        if (event === 'route change') {
+          for (const listener of fake.routeListeners) listener();
+        } else {
+          for (const listener of fake.appListeners) listener('active');
+        }
+      });
+      expect(names()).toEqual(['Kitchen', 'Kitchen']);
+      await act(async () => initial.resolve([{ type: 'HDMI', name: 'TV' }]));
+      expect(names()).toEqual(['Kitchen', 'Kitchen']);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('ignores a previous subscription’s late output after the last listener leaves', async () => {
+    const { followOutputPort } = await import('./useAudioRoute');
+    const previous = Promise.withResolvers<typeof fake.outputs>();
+    const current = Promise.withResolvers<typeof fake.outputs>();
+    fake.outputsAsync = () => previous.promise;
+    const stop = followOutputPort(vi.fn());
+    stop();
+
+    fake.outputsAsync = () => current.promise;
+    const apply = vi.fn();
+    const unsubscribe = followOutputPort(apply);
+    try {
+      previous.resolve([{ type: 'AirPlay', name: 'Kitchen', uid: 'old' }]);
+      await previous.promise;
+      expect(apply).not.toHaveBeenCalled();
+      current.resolve([{ type: 'Speaker', name: 'Speaker', uid: 'built-in' }]);
+      await current.promise;
+      expect(apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ uid: 'built-in' }));
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it('resolves saved output customizations through currentOutputsAsync and ignores saved outputs on Apple TV', async () => {
     const { useAudioRoute } = await import('./useAudioRoute');
     const { connectEqualizer, saveOutput } = await import('./engine/equalizerStore');
