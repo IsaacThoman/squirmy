@@ -156,6 +156,19 @@ async function shown(row: ProviderRow): Promise<AcquisitionProvider> {
   return toProvider(row, counts.get(row.id) ?? 0, statuses.get(row.id) ?? null, holdings.get(row.id))
 }
 
+/** Capabilities of a provider row that is currently active: enabled, valid and configured. */
+export function activeCapabilities(row: Pick<ProviderRow, 'enabled' | 'capabilities'>): ProviderCapabilities | null {
+  if (!row.enabled || row.capabilities === null) return null
+  const capabilities = ProviderCapabilities.safeParse(row.capabilities)
+  if (!capabilities.success || capabilities.data.settings?.configured === false) return null
+  return capabilities.data
+}
+
+/** Whether a provider row is active and counts its holdings as part of the collection. */
+export function isCollectionProvider(row: Pick<ProviderRow, 'enabled' | 'includeInCollection' | 'capabilities'>): boolean {
+  return row.includeInCollection && activeCapabilities(row)?.holdings !== undefined
+}
+
 /**
  * Enabled providers that have described themselves, highest priority first. One that takes
  * settings and said it has none it accepts is left out: it would answer nothing until an
@@ -168,13 +181,13 @@ export async function activeProviders(): Promise<ActiveProvider[]> {
     .where(and(eq(acquisitionProviders.enabled, true), isNotNull(acquisitionProviders.capabilities)))
     .orderBy(desc(acquisitionProviders.priority), acquisitionProviders.id)
   const value = rows.flatMap((row): ActiveProvider[] => {
-    const capabilities = ProviderCapabilities.safeParse(row.capabilities)
-    if (!capabilities.success || capabilities.data.settings?.configured === false) return []
+    const capabilities = activeCapabilities(row)
+    if (!capabilities) return []
     return [{
       id: row.id, name: row.name, baseUrl: row.baseUrl, secret: openSecret(row.secretEncrypted), missEpoch: row.missEpoch,
-      coverage: (row.coverageOverride as ProviderCoverage | null) ?? capabilities.data.coverage, priority: row.priority, capabilities: capabilities.data,
+      coverage: (row.coverageOverride as ProviderCoverage | null) ?? capabilities.coverage, priority: row.priority, capabilities,
       managed: row.adapterId !== null,
-      collection: row.includeInCollection && capabilities.data.holdings !== undefined,
+      collection: row.includeInCollection && capabilities.holdings !== undefined,
     }]
   })
   cache = { value, at: Date.now() }
