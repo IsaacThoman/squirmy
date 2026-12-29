@@ -210,6 +210,11 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          skip-electron-download: 'true'
+          cache-node-modules: 'true'
+          cache-scope: all
+          save-cache: 'false'
 
       - name: Verify test lane coverage
         if: matrix.shard == 1
@@ -246,6 +251,11 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          skip-electron-download: 'true'
+          cache-node-modules: 'true'
+          cache-scope: all
+          save-cache: 'false'
 
       - name: Test web
         run: node scripts/ci-test-lanes.mjs web
@@ -262,9 +272,14 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          skip-electron-download: 'true'
+          cache-node-modules: 'true'
+          cache-scope: all
+          save-cache: 'false'
 
-      - name: Verify test lane coverage, change routing, and audio tools script
-        run: node --test scripts/ci-test-lanes.test.mjs scripts/ci-changes.test.mjs scripts/setup-audio-tools.test.mjs
+      - name: Verify test lane coverage and CI scripts
+        run: node --test scripts/ci-test-lanes.test.mjs scripts/ci-changes.test.mjs scripts/ci-node-modules-key.test.mjs scripts/setup-audio-tools.test.mjs
 
       - name: Test mobile and packages
         run: node scripts/ci-test-lanes.mjs client
