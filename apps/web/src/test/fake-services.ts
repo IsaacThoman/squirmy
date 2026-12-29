@@ -1,4 +1,4 @@
-import { ApiError, createInitialSession, diffQueue, queueChanged, queueLengths, reduceSession, splitSession, type AnySessionCommand, type ApiClient, type Session } from '@squirmy/client-core'
+import { ApiError, applyUndo, createInitialSession, diffQueue, queueChanged, queueLengths, reduceSession, splitSession, undoStepFor, type AnySessionCommand, type ApiClient, type Session, type UndoStep } from '@squirmy/client-core'
 import type { SquirmySocket } from '@squirmy/client-core/socket'
 import { applyDolbyAtmosMode, DEFAULT_ORGANIZE_TEMPLATE, dolbyAtmosFromFormats, ORGANIZE_TEMPLATE_TOKENS } from '@squirmy/contracts/runtime'
 import type { AcquireResponse, AcquisitionPolicy, AlbumAcquirableFormats, AlbumPage, AlbumSummary, CommandEnvelope, ConnectInfo, DeviceInfo, HostBackupEntry, HostBackupList, HostConfig, HostLogList, HostPickFolderResponse, HostRelayRegisterResponse, HostStatus, HostUpdateCheckResult, Import, LibraryItemPage, LibraryRoot, LibraryStats, OrganizeTemplateInfo, PairingDeviceKind, PlaylistSummary, DuplicatePage, HealthPage, HistoryImport, HistoryImports, HistoryImportSource, QualityPage, RemoveDuplicate, TagEdit, TagEditResult, TagEditor, CreateCustomMixRequest, CustomMixConfig, CustomMixRunList, MixDetail, MixDiscoverResponse, MixPage, MixPreview, MixSnapshotRequest, MixSummary, UpdateCustomMixRequest, ScrobblingStatus, SearchResponse, SearchResultKind, SearchResults, SessionHello, SetupStatus, TrackSummariesRequest, TrackVersions, UpdateHostConfigRequest, UpdateUserSettings, UploadAlbum, UploadFile, User, WantItem } from '@squirmy/contracts'
@@ -45,9 +45,8 @@ export class FakeSocket {
   session = createInitialSession()
   version = 1
   queueVersion = 1
-  /** The app's hello accepted `queueOps`: queue changes go to it as operations, as the server sends them. */
-  /** The queue before each queue edit, by command id, for `undo`: the real server puts back by id; going back whole is enough here. */
-  private readonly undoable = new Map<string, Session>()
+  /** Undo just the requested edit, including when another device has changed the queue since. */
+  private readonly undoable = new Map<string, UndoStep>()
   private devices: DeviceInfo[] = []
   private deviceId: string | undefined
   private readonly listeners = new Map<string, Set<Listener>>()
@@ -78,14 +77,17 @@ export class FakeSocket {
     const { command, commandId } = payload as CommandEnvelope
     this.commands.push(command)
     if (command.type === 'undo') {
-      const before = this.undoable.get(command.commandId)
+      const step = this.undoable.get(command.commandId)
+      const next = step ? applyUndo(this.session, step, Date.now(), commandId) : 'nothing_to_undo'
+      if (typeof next === 'string') return ack(null, { ok: false, error: next })
       this.undoable.delete(command.commandId)
-      if (!before) return ack(null, { ok: false, error: 'nothing_to_undo' })
       ack(null, { ok: true, version: this.version + 1 })
-      return this.commit({ ...this.session, manual: before.manual, queue: before.queue, autoplayQueue: before.autoplayQueue, playOrder: before.playOrder })
+      return this.commit(next)
     }
-    const next = reduceSession(this.session, { command, now: Date.now(), commandId, deviceId: this.deviceId })
-    if (next !== this.session && ['removeFromQueue', 'enqueue', 'moveInQueue', 'clearQueue'].includes(command.type)) this.undoable.set(commandId, this.session)
+    const now = Date.now()
+    const next = reduceSession(this.session, { command, now, commandId, deviceId: this.deviceId })
+    const step = next !== this.session && undoStepFor(command, commandId, this.session, next, now)
+    if (step) this.undoable.set(commandId, step)
     ack(null, { ok: true, version: this.version + (next === this.session ? 0 : 1) })
     this.commit(next)
   }

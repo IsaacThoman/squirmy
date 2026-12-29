@@ -573,11 +573,6 @@ function useCurrentLike() {
 function ShellShortcuts({ commands, onSearch, miniFailed }: { miniFailed: boolean; commands: ShellCommands; onSearch: () => void }) {
   const { state, controls } = usePlayer()
   const library = useLibraryCommands()
-  const like = useEventCallback((command: DesktopCommand) => {
-    const track = state.current?.track
-    if (command === 'toggle-like' && track) void library.setSaved({ type: 'track', id: track.id, title: track.title }, !track.liked)
-  })
-  useEffect(() => desktopBridge()?.onCommand(like), [like])
   useEffect(() => {
     if (miniFailed) controls.tell({ tone: 'error', message: 'Couldn’t open Mini Player. Try again.' })
   }, [controls, miniFailed])

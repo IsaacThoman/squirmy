@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -207,5 +209,93 @@ func TestFreshClusterReusesGeneratedPassword(t *testing.T) {
 	}
 	if second, err := m.ensurePassword(); err != nil || first != second {
 		t.Fatalf("reuse: %v", err)
+	}
+}
+
+func TestInitFallsBackWhenHostRejectsUTF8Ctype(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("uses a shell script as initdb")
+	}
+	dir := t.TempDir()
+	initdb := filepath.Join(dir, "initdb")
+	script := `#!/bin/sh
+set -eu
+echo "$*" >> "$(dirname "$0")/attempts"
+case "$*" in
+  *--lc-ctype=*) touch "$2/failed"; exit 1 ;;
+  *--locale-provider=builtin*) echo 17 > "$2/PG_VERSION" ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(initdb, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(filepath.Join(dir, "pgdata"), filepath.Join(dir, "pg.pass"), 0, runtime.Bundle{InitDB: initdb}, nil)
+	if err := m.ensureInitialized(t.Context(), m.bundle); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.ReadFile(filepath.Join(dir, "attempts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) < 2 || !strings.Contains(lines[0], "--lc-ctype=C.UTF-8") ||
+		!strings.HasSuffix(lines[len(lines)-1], "--locale-provider=builtin --builtin-locale=C.UTF-8") {
+		t.Fatalf("expected a UTF-8 attempt followed by the original builtin fallback, got %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(m.pgDataDir, "failed")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a failed initdb attempt leaked into the installed cluster")
+	}
+}
+
+// A builtin C.UTF-8 provider alone can still leave the text search parser using C.
+func TestInitLyricSearchOnCHost(t *testing.T) {
+	if testing.Short() || goruntime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires an unprivileged Unix host with PostgreSQL 17")
+	}
+	bundle := runtime.Resolve("", "")
+	psql := findSibling(filepath.Dir(bundle.Postgres), "psql")
+	if bundle.ValidatePostgres() != nil || psql == "" {
+		t.Skip("requires the PostgreSQL server and client tools")
+	}
+	probe := exec.CommandContext(t.Context(), bundle.InitDB, "--version")
+	probe.Env = pgEnv(bundle, os.Environ())
+	version, err := probe.Output()
+	if err != nil || !strings.Contains(string(version), "(PostgreSQL) 17.") {
+		t.Skip("requires PostgreSQL 17")
+	}
+	if locales, err := exec.Command("locale", "-a").Output(); err == nil {
+		names := "\n" + strings.ReplaceAll(strings.ToLower(string(locales)), "-", "") + "\n"
+		if !strings.Contains(names, "\nc.utf8\n") && !strings.Contains(names, "\nen_us.utf8\n") &&
+			!(goruntime.GOOS == "darwin" && strings.Contains(names, "\nutf8\n")) {
+			t.Skip("host lacks a supported UTF-8 character locale")
+		}
+	}
+	t.Setenv("LC_ALL", "C")
+	t.Setenv("PSQLRC", os.DevNull)
+	dir := t.TempDir()
+	m := NewManager(filepath.Join(dir, "pgdata"), filepath.Join(dir, "pg.pass"), 0, bundle, nil)
+	if err := m.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := m.Stop(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+
+	query := `SELECT datctype, to_tsvector('simple', 'you’ve kept'),
+	  to_tsvector('simple', 'you’ve kept') @@ to_tsquery('simple', 'you <2> kept')
+	  FROM pg_database WHERE datname = current_database()`
+	cmd := exec.CommandContext(t.Context(), psql, "-X", "-w", "-h", "127.0.0.1",
+		"-p", strconv.Itoa(m.Port()), "-U", DBUser, "-d", DBName, "-tAc", query)
+	cmd.Env = append(pgEnv(bundle, os.Environ()), "PGPASSWORD="+m.Password(), "PGCLIENTENCODING=UTF8")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log(strings.TrimSpace(string(out)))
+	if !strings.HasSuffix(strings.TrimSpace(string(out)), "|'kept':3 've':2 'you':1|t") {
+		t.Fatalf("expected to match words around a curly apostrophe, got %s", out)
 	}
 }

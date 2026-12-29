@@ -337,16 +337,12 @@ func (m *Manager) ensureInitialized(ctx context.Context, bundle runtime.Bundle) 
 	initCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
-	// PostgreSQL 17's builtin C.UTF-8 provider gives consistent UTF-8 tokenization and
-	// lyric search ranking across macOS, Windows, and Linux without relying on OS locales.
-	localeAttempts := [][]string{
-		{"--locale-provider=builtin", "--builtin-locale=C.UTF-8"},
-		{"--locale=C.UTF-8"},
-		{"--locale=C"},
-	}
 	var lastErr error
 	var lastOut string
-	for _, localeArgs := range localeAttempts {
+	for _, localeArgs := range initDBLocaleAttempts() {
+		if err := initCtx.Err(); err != nil {
+			return err
+		}
 		// Each attempt gets its own new folder next to pgdata, and only a finished
 		// cluster is moved into place.
 		staging, err := os.MkdirTemp(parent, ".pgdata-init-")
@@ -384,6 +380,30 @@ func (m *Manager) ensureInitialized(ctx context.Context, bundle runtime.Bundle) 
 		return nil
 	}
 	return formatCmdError("initdb failed", lastErr, lastOut)
+}
+
+func initDBLocaleAttempts() [][]string {
+	// PostgreSQL 17 still uses LC_CTYPE for text search with the builtin provider.
+	// Inheriting C makes a curly apostrophe part of the word. Try Unix locale
+	// names only on Unix and keep the original fallbacks for minimal hosts.
+	var attempts [][]string
+	if goruntime.GOOS != "windows" {
+		alias := "C.utf8"
+		if goruntime.GOOS == "darwin" {
+			alias = "UTF-8"
+		}
+		for _, ctype := range []string{"C.UTF-8", alias, "en_US.UTF-8"} {
+			attempts = append(attempts, []string{
+				"--locale-provider=builtin", "--builtin-locale=C.UTF-8",
+				"--lc-collate=C", "--lc-ctype=" + ctype,
+			})
+		}
+	}
+	return append(attempts,
+		[]string{"--locale-provider=builtin", "--builtin-locale=C.UTF-8"},
+		[]string{"--locale=C.UTF-8"},
+		[]string{"--locale=C"},
+	)
 }
 
 func (m *Manager) writeConfigs(port int) error {

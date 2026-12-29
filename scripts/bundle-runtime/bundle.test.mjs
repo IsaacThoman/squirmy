@@ -10,6 +10,7 @@ import {
   isWindowsSystemDll,
   parsePeImports,
   removeDanglingLinks,
+  settleAllOrThrow,
   verifyStagedAdapters,
   verifyWindowsPeDependencies,
 } from './bundle.mjs'
@@ -353,4 +354,28 @@ test('versions.json pins SHA-256 verified vcruntime packages for windows-x64 and
     assert.doesNotMatch(spec.dllDir, /debug_nonredist/i)
     assert.deepEqual(spec.dlls, ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll'])
   }
+})
+
+test('settleAllOrThrow waits for all sibling tasks before throwing the first rejection', async () => {
+  let slowSettled = false
+  const fastFail = Promise.reject(new Error('postgres download failed'))
+  const slowSibling = new Promise((resolve) => {
+    setTimeout(() => {
+      slowSettled = true
+      resolve('done')
+    }, 30)
+  })
+  const slowReject = new Promise((_resolve, reject) => {
+    setTimeout(() => {
+      reject(new Error('secondary vcruntime error'))
+    }, 20)
+  })
+
+  await assert.rejects(
+    () => settleAllOrThrow([fastFail, slowSibling, slowReject]),
+    /postgres download failed/,
+  )
+  assert.equal(slowSettled, true, 'sibling task must finish before settleAllOrThrow rejects')
+
+  assert.deepEqual(await settleAllOrThrow([Promise.resolve(1), Promise.resolve(2)]), [1, 2])
 })

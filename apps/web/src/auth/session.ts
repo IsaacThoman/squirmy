@@ -78,7 +78,7 @@ export const meQuery = (api: ApiClient, client: QueryClient, external = false) =
       await finishSignOut(api)
       return null
     }
-    return api.auth.me().catch((error: unknown) => {
+    const user = await api.auth.me().catch((error: unknown) => {
       if (!(error instanceof ApiError && error.status === 401)) throw error
       // Signed in until now, so the server ended the session (signed out elsewhere, the
       // password changed, the account disabled; the socket closing is what asks): sign-in says so.
@@ -86,6 +86,10 @@ export const meQuery = (api: ApiClient, client: QueryClient, external = false) =
       if (!signingOut && !signal.aborted) signedOut(client)
       return null
     })
+    // Disk restore may have filled the cache for a different account while /me was in flight.
+    const previous = client.getQueryData<User | null>(queryKeys.me())
+    if (!signal.aborted && user && previous && user.id !== previous.id) clearAccountQueries(client)
+    return user
   },
 })
 
@@ -123,9 +127,13 @@ export function setSignedInUser(client: QueryClient, user: User | null, notice?:
   setCachedUser(client, user, notice)
 }
 
+function clearAccountQueries(client: QueryClient) {
+  client.removeQueries({ predicate: query => !isAuthKey(query.queryKey) })
+}
+
 /** Switch the visible account without changing the status of Squirmy's session cookie. */
 export function setCachedUser(client: QueryClient, user: User | null, notice?: SignInNotice) {
-  client.removeQueries({ predicate: query => !isAuthKey(query.queryKey) })
+  clearAccountQueries(client)
   if (!user && notice) client.setQueryData(signInNoticeKey, notice)
   client.setQueryData(queryKeys.me(), user)
 }
