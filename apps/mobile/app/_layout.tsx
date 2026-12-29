@@ -90,7 +90,6 @@ function Root() {
                             {ActivityResume && <ActivityResume />}
                             <CarPlayController />
                             <StatusBar style={darkBackground ? 'light' : 'dark'} />
-                            <SystemSurfaces />
                             <WatchCompanion />
                             {BenchRunner && <BenchRunner />}
                             <PhoneWindow />
@@ -112,22 +111,23 @@ function Root() {
 function PhoneWindow() {
   const { mounted, active } = usePhoneScene(phoneScene, initialWindowMetrics != null);
   const insets = useSafeAreaInsets();
-  if (!mounted) return null;
-  return (
-    <PhoneSceneActive.Provider value={active}>
+  const [routesMounted, setRoutesMounted] = useState(false);
+  return <>
+    {mounted && <PhoneSceneActive.Provider value={active}>
       <TabWindowInsets.Provider value={insets}>
-        <Routes />
+        <Routes onMountChange={setRoutesMounted} />
         <DialogHost />
       </TabWindowInsets.Provider>
-    </PhoneSceneActive.Provider>
-  );
+    </PhoneSceneActive.Provider>}
+    <SystemSurfaces phoneMounted={routesMounted} />
+  </>;
 }
 
 /**
  * Connect, then sign in, then the app. Each step is the only one reachable until it is done; an
  * account an admin has not approved yet waits on its own screen.
  */
-function Routes() {
+function Routes({ onMountChange }: { onMountChange: (mounted: boolean) => void }) {
   const colors = useColors();
   const { state } = useAccount();
   const restoring = state.status === 'restoring';
@@ -144,6 +144,9 @@ function Routes() {
   const tall = Platform.OS === 'android' ? pageOptions : iosFullSheetOptions;
 
   useEffect(() => {
+    // Expo seeds navigation keys even on a car-only launch. Release links only after
+    // the phone Stack has committed and registered its navigator.
+    onMountChange(!restoring);
     if (!restoring) {
       SplashScreen.hide();
       if (process.env.EXPO_PUBLIC_SQUIRMY_BENCH === '1') {
@@ -153,7 +156,7 @@ function Routes() {
         }
       }
     }
-  }, [restoring]);
+  }, [restoring, onMountChange]);
   const stackScreenOptions = useMemo(() => ({
     headerShown: false,
     contentStyle: { backgroundColor: colors.background },
