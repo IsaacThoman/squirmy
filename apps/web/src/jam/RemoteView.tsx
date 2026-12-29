@@ -286,7 +286,7 @@ export function RemoteView({ remote }: { remote: JamRemote }) {
   )
   const nowPlaying = useNowPlayingStore(state)
   const failure = useSyncExternalStore(remote.libraryFailures.subscribe, remote.libraryFailures.latest)
-  useShortcuts(controls, remote.clock, session.current, snapshot.volume)
+  useShortcuts(controls, remote.clock, session.current)
   useDocumentTitle(track, state.playing)
   useEffect(() => remote.start(), [remote])
   return (
