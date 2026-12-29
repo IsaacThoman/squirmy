@@ -3,6 +3,7 @@ import type { MixDetail } from '@squirmy/contracts';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { showAlert } from '../dialog';
 import { Button, LoadingIndicator, Text, gutter, shape, useKeyboardInset, useM3Colors } from '../material';
 import { SystemBack } from '../systemBack';
 import { Icon } from '../ui';
@@ -37,6 +38,18 @@ export function CustomMixForm({ mix, template, onClose, onSaved }: {
   const deeper = steps.length > 1;
   const push = (next: StudioStep) => setSteps(current => [...current, next]);
   const pop = () => setSteps(current => (current.length > 1 ? current.slice(0, -1) : current));
+  // Back from a detail page keeps the draft. Leaving the studio loses it, even
+  // when the destination is the start canvas in this same dialog.
+  const leavingDraft = step === 'studio' && editor.changed;
+  const back = () => {
+    const exit = deeper ? pop : onClose;
+    if (!leavingDraft) return exit();
+    if (editor.saving) return;
+    showAlert('Discard changes?', undefined, [
+      { text: 'Keep editing', style: 'cancel' },
+      { text: 'Discard', style: 'destructive', onPress: exit },
+    ]);
+  };
   useEffect(() => {
     scroll.current?.scrollTo({ y: 0, animated: false });
   }, [step]);
@@ -50,10 +63,9 @@ export function CustomMixForm({ mix, template, onClose, onSaved }: {
     : <Button variant="text" label={label} accessibilityHint={editor.blocker ?? undefined} disabled={Boolean(editor.blocker)}
       onPress={() => void editor.save()} style={styles.barAction} />;
   return <View style={[styles.page, { backgroundColor: colors.surface, paddingBottom: keyboard }]}>
-    {/* Back pops one step, as the bar's arrow does; at the root it closes the dialog (the route's own back). */}
-    <SystemBack enabled={deeper} onBack={pop} />
+    <SystemBack enabled={deeper || leavingDraft} onBack={back} />
     <CustomMixHeader title={stepTitle(step, Boolean(mix))} icon={deeper ? 'arrow.left' : 'xmark'} iconLabel={deeper ? 'Back' : 'Close'}
-      onClose={deeper ? pop : onClose} action={action} />
+      onClose={back} action={action} />
     {editor.failure ? <View style={[styles.problem, { backgroundColor: colors.errorContainer }]} accessibilityLiveRegion="polite">
       <Icon name="exclamationmark.circle" size={20} color={colors.onErrorContainer} />
       <Text variant="bodyMedium" color={colors.onErrorContainer} style={styles.flex}>{editor.failure}</Text>
