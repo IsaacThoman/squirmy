@@ -38,7 +38,7 @@ import {
   JamContext, NowPlayingContext, PlayerContext, PlayerControlsContext, PositionClock, PositionContext, useNowPlayingStore, type PlayerControls, type PlayerState, type QueueItem,
 } from './player-context'
 import { seedOf, useHydratedQueue } from './queue-items'
-import { useShortcuts } from './shortcuts'
+import { steppedVolume, useShortcuts } from './shortcuts'
 import { STATUS_ERROR_MS, STATUS_EVENT_MS, STATUS_UNDO_MS, StatusLine, type PlayerStatus } from './status'
 
 /** Minimum gap between network `setVolume` commands during a continuous slider drag. */
@@ -412,17 +412,29 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     timer: ReturnType<typeof setTimeout> | null
     lastSentAt: number
     lastSentDeviceId: string | null
-    pending: { deviceId: string; value: number } | null
+    pending: { deviceId: string; value: number; baseVolume: number; detached: boolean } | null
   }>({ timer: null, lastSentAt: -Infinity, lastSentDeviceId: null, pending: null })
-  useEffect(() => () => {
+  useEffect(() => {
     const state = volumeThrottle.current
-    if (state.timer !== null) {
-      clearTimeout(state.timer)
+    const cancel = () => {
+      if (state.timer !== null) clearTimeout(state.timer)
       state.timer = null
+      state.pending = null
+      previewLocalVolume(null)
     }
-    state.pending = null
-    previewLocalVolume(null)
-  }, [previewLocalVolume])
+    // A newer volume from another controller wins. Drop the preview before the
+    // session applies its new gain, even if React hasn't rendered the change yet.
+    const unsubscribe = client.subscribe(() => {
+      const pending = state.pending
+      if (!pending) return
+      const { session, detached } = client.getSnapshot()
+      if (detached !== pending.detached || (session.volumes[pending.deviceId] ?? 1) !== pending.baseVolume) cancel()
+    })
+    return () => {
+      unsubscribe()
+      cancel()
+    }
+  }, [client, previewLocalVolume])
 
   const controls = useMemo<PlayerControls>(() => {
     const latest = () => client.getSnapshot()
@@ -476,6 +488,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         listening.seek(Math.max(0, Math.round(positionMs)))
         clock.sync()
       },
+      stepVolume: direction => {
+        const { session } = latest()
+        const deviceId = session.activeDeviceId ?? tab.device.id
+        const pending = volumeThrottle.current.pending
+        const volume = pending?.deviceId === deviceId ? pending.value : session.volumes[deviceId] ?? 1
+        self.setVolume(steppedVolume(volume, direction), deviceId)
+      },
       setVolume: (volume, deviceId = latest().session.activeDeviceId ?? tab.device.id) => {
         const clamped = Math.min(1, Math.max(0, volume))
         const throttle = volumeThrottle.current
@@ -504,7 +523,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           send(deviceId, clamped)
           return
         }
-        throttle.pending = { deviceId, value: clamped }
+        throttle.pending = { deviceId, value: clamped, baseVolume, detached: snap.detached }
         if (deviceId === tab.device.id && snap.isActiveDevice) {
           previewLocalVolume(clamped, baseVolume)
         }
@@ -722,7 +741,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [stableVolumes] = useState(() => new StableVolumes())
   const volumes = useMemo(() => stableVolumes.stabilize(session.volumes), [stableVolumes, session.volumes])
   const volume = volumes[session.activeDeviceId ?? thisDeviceId] ?? 1
-  useShortcuts(controls, clock, session.current, volume)
+  useShortcuts(controls, clock, session.current)
   const state = useMemo<PlayerState>(() => ({
     current: currentItem,
     playing,

@@ -884,7 +884,56 @@ describe('playing a long list', () => {
 
 describe('volume throttling and stable hydrated queues', () => {
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  async function volumeKeys() {
+    const { device } = await claimTabDevice()
+    const { services, socket } = fakeServices()
+    renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+    await screen.findByRole('region', { name: 'Player' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const press = (count: number, key = 'ArrowDown') => act(async () => {
+      for (let i = 0; i < count; i++) fireEvent.keyDown(document.body, { key })
+    })
+    const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(61) })
+    const sent = () => socket.commands.filter(c => c.type === 'setVolume').map(c => c.value)
+    return { socket, deviceId: device.id, press, flush, sent }
+  }
+
+  it('counts every volume key in a burst while sending only the first and last values', async () => {
+    const { press, flush, sent } = await volumeKeys()
+    await press(16)
+    expect(sent()).toEqual([0.95])
+    await flush()
+    expect(sent()).toEqual([0.95, 0.2])
+    await press(4)
+    expect(sent().at(-1)).toBe(0) // Mute immediately, even inside the window.
+    await press(3, 'ArrowUp')
+    await flush()
+    expect(sent().slice(-2)).toEqual([0.05, 0.15])
+  })
+
+  it('lets a newer change from another controller supersede the pending volume', async () => {
+    const { socket, deviceId, press, flush, sent } = await volumeKeys()
+    await press(2)
+    act(() => socket.serverApply({ type: 'setVolume', deviceId, value: 0.3 }))
+    await flush()
+    expect(sent()).toEqual([0.95])
+    expect(socket.session.volumes[deviceId]).toBe(0.3)
+    await press(1)
+    expect(sent().at(-1)).toBe(0.25)
+  })
+
+  it('steps from the new output’s own volume when switching devices mid-burst', async () => {
+    const { socket, deviceId, press, flush } = await volumeKeys()
+    await press(2)
+    act(() => socket.serverSet(s => ({ ...s, activeDeviceId: 'speaker', volumes: { ...s.volumes, speaker: 0.4 } })))
+    await press(1)
+    await flush()
+    expect(socket.session.volumes[deviceId]).toBeCloseTo(0.9)
+    expect(socket.session.volumes.speaker).toBeCloseTo(0.35)
   })
 
   it('coalesces rapid setVolume drags over the network while updating local engine gain immediately, and preserves unchanged queue/volume references', async () => {
