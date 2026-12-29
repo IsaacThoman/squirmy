@@ -81,6 +81,7 @@ export type SquirmyAudio = {
   /** Android drops the system browser's local snapshot when the signed-in account leaves. */
   forgetMediaSession?(): void;
   startMediaResumeTask?(): void;
+  clearPendingMediaResume?(requestId: string): void;
   takeActivityResume?(): { account: string; entryId: string } | null;
   load(item: NativeItem & { autoplay: boolean }): void;
   preload(item: NativeItem | null): void;

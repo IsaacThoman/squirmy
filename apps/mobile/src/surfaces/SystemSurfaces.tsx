@@ -57,45 +57,53 @@ type NavState = { key?: string; index?: number; routes?: readonly NavRoute[] };
  * Deep-link listeners stay mounted even while `AccountProvider` is restoring so cold-start
  * and headless-to-foreground widget taps are never dropped.
  */
-export function SystemSurfaces() {
+export function SystemSurfaces({ phoneMounted }: { phoneMounted: boolean }) {
   const { state } = useAccount();
   const [incomingLink, setIncomingLink] = useState<{ link: WidgetLink; seq: number } | null>(null);
   const seq = useRef(0);
+  const sawLiveUrl = useRef(false);
+  const navigation = useRootNavigationState() as NavState | null | undefined;
+  const ready = phoneMounted && Boolean(navigation?.key) && state.status !== 'restoring';
+  const take = (url: string | null | undefined) => {
+    const link = url && widgetLink(url);
+    if (!link) return false;
+    seq.current += 1;
+    setIncomingLink({ link, seq: seq.current });
+    return true;
+  };
 
   useEffect(() => {
     if (!AppIntents) return;
-    let cancelled = false;
-    let sawLiveUrl = false;
-    const take = (url: string | null | undefined, live: boolean) => {
-      if (cancelled || !url) return false;
-      const link = widgetLink(url);
-      if (!link) return false;
-      if (live) sawLiveUrl = true;
-      seq.current += 1;
-      setIncomingLink({ link, seq: seq.current });
-      return true;
-    };
-    const subscription = Linking.addEventListener('url', ({ url }) => { take(url, true); });
+    const subscription = Linking.addEventListener('url', ({ url }) => {
+      sawLiveUrl.current = true;
+      take(url);
+    });
+    return () => subscription.remove();
+  }, []);
+
+  // The native drain also releases queued URL contexts and universal links to Expo.
+  // The car can start this component long before a phone navigator exists.
+  const drained = useRef(false);
+  useEffect(() => {
+    if (!AppIntents || !ready || drained.current) return;
+    drained.current = true;
     void Promise.all([
       AppIntents.takePendingURLs?.().catch(() => [] as string[]) ?? Promise.resolve([] as string[]),
       Linking.getInitialURL().catch(() => null),
     ]).then(([pendingUrls, initialUrl]) => {
-      if (cancelled || sawLiveUrl) return;
+      if (sawLiveUrl.current) return;
       for (let i = pendingUrls.length - 1; i >= 0; i -= 1) {
-        if (take(pendingUrls[i], false)) return;
+        if (take(pendingUrls[i])) return;
       }
-      take(initialUrl, false);
+      take(initialUrl);
     });
-    return () => {
-      cancelled = true;
-      subscription.remove();
-    };
-  }, []);
+  }, [ready]);
 
   if (!AppIntents || state.status === 'restoring') return null;
   return (
     <Surfaces
       native={AppIntents}
+      rootNavState={ready ? navigation : null}
       incomingLink={incomingLink}
       onConsumeIncomingLink={consumedSeq => {
         setIncomingLink(current => (current?.seq === consumedSeq ? null : current));
@@ -106,10 +114,12 @@ export function SystemSurfaces() {
 
 function Surfaces({
   native,
+  rootNavState,
   incomingLink,
   onConsumeIncomingLink,
 }: {
   native: Native;
+  rootNavState: NavState | null | undefined;
   incomingLink: { link: WidgetLink; seq: number } | null;
   onConsumeIncomingLink: (seq: number) => void;
 }) {
@@ -522,7 +532,6 @@ function Surfaces({
 
   // Links from the widgets and the Live Activity, followed once the app is signed in and its
   // screens are up: a tile's page in the Home tab, Downloads, Now Playing, or bare home.
-  const rootNavState = useRootNavigationState() as NavState | null | undefined;
   const navigationReady = Boolean(rootNavState?.key);
   const pendingLink = useRef<PendingWidgetLink | null>(null);
   const linkTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);

@@ -60,6 +60,18 @@ public final class SquirmyIntentBridge {
     }
   }
 
+  // Keep UIKit's original URL contexts and activities for Expo's scene forwarder.
+  // A URL string alone cannot notify native subscribers or preserve the activity.
+  private var pendingSceneEvents: [() -> Void] = []
+
+  public func whenURLHandlerReady(_ deliver: @escaping () -> Void) {
+    if isURLHandlerReady {
+      deliver()
+    } else {
+      pendingSceneEvents.append(deliver)
+    }
+  }
+
   /// Buffers a deep-link URL when the scene connects before JS finishes booting from a headless launch.
   public func bufferURL(_ url: URL) {
     pendingURLs.append(url.absoluteString)
@@ -71,6 +83,9 @@ public final class SquirmyIntentBridge {
     isURLHandlerReady = true
     let urls = pendingURLs
     pendingURLs.removeAll()
+    let events = pendingSceneEvents
+    pendingSceneEvents.removeAll()
+    events.forEach { $0() }
     return urls
   }
 
