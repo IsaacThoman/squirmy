@@ -28,7 +28,7 @@
  */
 import { canFetch } from '@squirmy/client-core'
 import { parseUserSettings, type MixDetail, type MixSummary, type TrackSummary, type UserRole } from '@squirmy/contracts'
-import { and, asc, eq, gt, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, sql, type SQL } from 'drizzle-orm'
 import { db, type Executor } from '../../database/client.js'
 import { customMixes, mixes, presetMixes, similarMixes } from '../../database/schema.js'
 import { notFound } from '../../lib/errors.js'
@@ -639,13 +639,16 @@ export async function storedMixDetails(userId: string, ids?: readonly string[]):
 async function resolveMixRefs(
   refs: readonly { id: string; albumId: string | null }[],
   executor: Executor = db,
+  existingRecs?: ReadonlyMap<string, string>,
 ): Promise<{ id: string; albumId: string | null }[]> {
   if (refs.length === 0) return []
   const recIds = refs.map((ref) => ref.id)
   const albumIds = refs.flatMap((ref) => (ref.albumId ? [ref.albumId] : []))
-  const [resolvedRecs, resolvedAlbums] = executor === db
-    ? await Promise.all([resolveMerged('recordings', recIds, executor), resolveMerged('albums', albumIds, executor)])
-    : [await resolveMerged('recordings', recIds, executor), await resolveMerged('albums', albumIds, executor)]
+  const [resolvedRecs, resolvedAlbums] = existingRecs
+    ? [existingRecs, await resolveMerged('albums', albumIds, executor)]
+    : executor === db
+      ? await Promise.all([resolveMerged('recordings', recIds, executor), resolveMerged('albums', albumIds, executor)])
+      : [await resolveMerged('recordings', recIds, executor), await resolveMerged('albums', albumIds, executor)]
   return refs.flatMap((ref) => {
     const id = resolvedRecs.get(ref.id)
     if (!id) return []
@@ -686,9 +689,9 @@ async function filterLiveHomeMixRefs(
   userId: string,
   rawRefs: readonly { id: string; albumId: string | null }[],
   viewer: { requester: boolean; allowsExplicit: boolean },
-  { limit, executor = db }: { limit?: number; executor?: Executor },
+  { limit, executor = db, resolvedRecs }: { limit?: number; executor?: Executor; resolvedRecs?: ReadonlyMap<string, string> },
 ): Promise<string[]> {
-  const resolved = await resolveMixRefs(rawRefs, executor)
+  const resolved = await resolveMixRefs(rawRefs, executor, resolvedRecs)
   if (resolved.length === 0) return []
   const visibility = await mixRefVisibility(userId, resolved, {
     checkBlocked: true,
@@ -715,17 +718,17 @@ async function filterLiveHomeMixRefs(
 }
 
 /**
- * Visible recording ids across `userId`'s saved and custom mixes, for library sync's `readLog`.
+ * Visible recording ids across `userId`'s saved and custom mixes that also appear in
+ * `pendingTrackIds` (a subquery yielding unique `id` uuids), for library sync's `readLog`.
  * Runs in a bounded number of batched queries inside `executor`'s repeatable-read snapshot,
- * resolves recording/album redirects, applies snapshot visibility/playable rules (and the
- * 20-track cap on Rediscover/Most played), and preserves availability-loss updates on stored
- * mixes. When explicit content is restricted, stored-mix album/explicit context checks run
- * only on candidate ids present in `intersectGlobalTracks`.
+ * intersects every stored and live path against `pendingTrackIds` before returning, resolves
+ * recording/album redirects, applies snapshot visibility/playable rules (and the 20-track cap
+ * on Rediscover/Most played), and preserves availability-loss updates on stored mixes.
  */
 export async function savedSyncMixTrackIds(
   userId: string,
   executor: Executor,
-  intersectGlobalTracks: (ids: readonly string[]) => Promise<Set<string>>,
+  pendingTrackIds: SQL,
 ): Promise<string[]> {
   const mostPlayedId = homeMixId(userId, 'most-played')
   const rediscoverId = homeMixId(userId, 'rediscover')
@@ -794,73 +797,138 @@ export async function savedSyncMixTrackIds(
     allowsExplicit: summary.allowsExplicit,
   }
   const ids = new Set<string>()
+  const matchedStored: { id: string; albumId: string | null }[] = []
+  const mergedStored: { id: string; albumId: string | null }[] = []
 
   if (summary.hasStored) {
-    const rawStored = await executor.execute<{ id: string; albumId: string | null }>(sql`
-      select nullif(elem->>'id', '')::uuid as id, nullif(elem->>'albumId', '')::uuid as "albumId"
-      from (
-        select cm.tracks from custom_mixes cm where cm.user_id = ${userId}
-        union all
-        select m.tracks from likes l join mixes m on m.id = l.entity_id and m.user_id = l.user_id
-        where l.user_id = ${userId} and l.entity_type = 'mix'
-        union all
-        select sm.tracks from likes l join similar_mixes sm on sm.id = l.entity_id and sm.user_id = l.user_id
-        where l.user_id = ${userId} and l.entity_type = 'mix'
-        union all
-        select pm.tracks from likes l join preset_mixes pm on pm.id = l.entity_id and pm.user_id = l.user_id
-        where l.user_id = ${userId} and l.entity_type = 'mix'
-      ) saved
-      cross join lateral jsonb_array_elements(saved.tracks) elem
-      where nullif(elem->>'id', '') is not null`)
-    if (rawStored.length > 0) {
-      const resolvedRecs = await resolveMerged('recordings', rawStored.map((row) => row.id), executor)
-      const withResolvedRec = rawStored.flatMap((row) => {
-        const id = resolvedRecs.get(row.id)
-        return id ? [{ id, albumId: row.albumId }] : []
-      })
-      if (viewer.allowsExplicit) {
-        for (const row of withResolvedRec) ids.add(row.id)
-      } else if (withResolvedRec.length > 0) {
-        const matched = await intersectGlobalTracks([...new Set(withResolvedRec.map((row) => row.id))])
-        if (matched.size > 0) {
-          const candidatePairs = withResolvedRec.filter((row) => matched.has(row.id))
-          const resolvedAlbums = await resolveMerged('albums', candidatePairs.flatMap((row) => (row.albumId ? [row.albumId] : [])), executor)
-          const resolvedPairs = candidatePairs.map((row) => ({
-            id: row.id,
-            albumId: row.albumId ? resolvedAlbums.get(row.albumId) ?? null : null,
-          }))
-          const visibility = await mixRefVisibility(userId, resolvedPairs, { checkBlocked: false, checkExplicit: true, executor })
-          for (const pair of resolvedPairs) {
-            const info = visibility.get(`${pair.id}|${pair.albumId ?? ''}`)
-            if (info && !info.explicit) ids.add(pair.id)
-          }
-        }
+    // Intersect unmerged stored tracks in SQL to avoid round-tripping large stored lists;
+    // only rare merged rows return to JS for multi-hop redirect resolution.
+    const storedRows = await executor.execute<{ id: string; albumId: string | null; merged: boolean }>(sql`
+      with pending as materialized (
+        ${pendingTrackIds}
+      ),
+      raw as (
+        select nullif(elem->>'id', '')::uuid as id, nullif(elem->>'albumId', '')::uuid as album_id
+        from (
+          select cm.tracks from custom_mixes cm where cm.user_id = ${userId}
+          union all
+          select m.tracks from likes l join mixes m on m.id = l.entity_id and m.user_id = l.user_id
+          where l.user_id = ${userId} and l.entity_type = 'mix'
+          union all
+          select sm.tracks from likes l join similar_mixes sm on sm.id = l.entity_id and sm.user_id = l.user_id
+          where l.user_id = ${userId} and l.entity_type = 'mix'
+          union all
+          select pm.tracks from likes l join preset_mixes pm on pm.id = l.entity_id and pm.user_id = l.user_id
+          where l.user_id = ${userId} and l.entity_type = 'mix'
+        ) saved
+        cross join lateral jsonb_array_elements(saved.tracks) elem
+        where nullif(elem->>'id', '') is not null
+      )
+      select distinct r.id, raw.album_id as "albumId", (r.merged_into_id is not null) as merged
+      from raw
+      join recordings r on r.id = raw.id
+      left join pending p on p.id = r.id
+      where r.merged_into_id is not null or p.id is not null`)
+    for (const row of storedRows) {
+      if (row.merged) mergedStored.push({ id: row.id, albumId: row.albumId })
+      else matchedStored.push({ id: row.id, albumId: row.albumId })
+    }
+  }
+
+  const played = summary.hasMostPlayed
+    ? await executor.execute<{ id: string; albumId: string | null }>(
+        homeMostPlayedQuery(userId, parseUserSettings(summary.settings).mostPlayedWindow, viewer.allowsExplicit),
+      )
+    : []
+
+  const recIdsToResolve = [
+    ...mergedStored.map((row) => row.id),
+    ...(hasRediscover ? summary.rediscover!.map((row) => row.id) : []),
+    ...played.map((row) => row.id),
+  ]
+  const resolvedRecs = recIdsToResolve.length > 0
+    ? await resolveMerged('recordings', recIdsToResolve, executor)
+    : new Map<string, string>()
+
+  const resolvedMergedStored = mergedStored.flatMap((row) => {
+    const id = resolvedRecs.get(row.id)
+    return id ? [{ id, albumId: row.albumId }] : []
+  })
+  const rediscoverIds = hasRediscover
+    ? [...new Set(summary.rediscover!.flatMap((row) => resolvedRecs.get(row.id) ?? []))]
+    : []
+  const mostPlayedIds = played.length > 0
+    ? [...new Set(played.flatMap((row) => resolvedRecs.get(row.id) ?? []))]
+    : []
+
+  const artistLiveIds = new Set<string>()
+  if (summary.topArtistIds.length > 0) {
+    const topByArtist = await topTrackIdsByArtist(summary.topArtistIds, executor)
+    for (const list of topByArtist.values()) for (const id of list) artistLiveIds.add(id)
+  }
+  if (summary.mostListenedArtistIds.length > 0) {
+    const listenedByArtist = await mostListenedTrackIdsByArtist(userId, summary.mostListenedArtistIds, executor)
+    for (const list of listenedByArtist.values()) for (const id of list) artistLiveIds.add(id)
+  }
+
+  const toIntersect = [
+    ...new Set([
+      ...resolvedMergedStored.map((row) => row.id),
+      ...rediscoverIds,
+      ...mostPlayedIds,
+      ...artistLiveIds,
+    ]),
+  ]
+  const matchedPending = toIntersect.length > 0
+    ? new Set((await executor.execute<{ id: string }>(sql`
+        with pending as materialized (
+          ${pendingTrackIds}
+        ),
+        wanted as materialized (
+          select distinct id from unnest(${uuidArray(toIntersect)}) t(id)
+        )
+        select w.id from wanted w join pending p on p.id = w.id`)).map((row) => row.id))
+    : new Set<string>()
+
+  const allMatchedStored = [
+    ...matchedStored,
+    ...resolvedMergedStored.filter((row) => matchedPending.has(row.id)),
+  ]
+  if (allMatchedStored.length > 0) {
+    if (viewer.allowsExplicit) {
+      for (const row of allMatchedStored) ids.add(row.id)
+    } else {
+      const resolvedAlbums = await resolveMerged(
+        'albums',
+        allMatchedStored.flatMap((row) => (row.albumId ? [row.albumId] : [])),
+        executor,
+      )
+      const resolvedPairs = allMatchedStored.map((row) => ({
+        id: row.id,
+        albumId: row.albumId ? resolvedAlbums.get(row.albumId) ?? null : null,
+      }))
+      const visibility = await mixRefVisibility(userId, resolvedPairs, { checkBlocked: false, checkExplicit: true, executor })
+      for (const pair of resolvedPairs) {
+        const info = visibility.get(`${pair.id}|${pair.albumId ?? ''}`)
+        if (info && !info.explicit) ids.add(pair.id)
       }
     }
   }
 
-  if (hasRediscover) {
-    for (const id of await filterLiveHomeMixRefs(userId, summary.rediscover!, viewer, { limit: HOME_MIX_LIMIT, executor })) {
-      ids.add(id)
+  if (rediscoverIds.some((id) => matchedPending.has(id))) {
+    for (const id of await filterLiveHomeMixRefs(userId, summary.rediscover!, viewer, { limit: HOME_MIX_LIMIT, executor, resolvedRecs })) {
+      if (matchedPending.has(id)) ids.add(id)
     }
   }
 
-  if (summary.hasMostPlayed) {
-    const window = parseUserSettings(summary.settings).mostPlayedWindow
-    const played = await executor.execute<{ id: string; albumId: string | null }>(
-      homeMostPlayedQuery(userId, window, viewer.allowsExplicit),
-    )
-    for (const id of await filterLiveHomeMixRefs(userId, played, viewer, { executor })) ids.add(id)
+  if (mostPlayedIds.some((id) => matchedPending.has(id))) {
+    for (const id of await filterLiveHomeMixRefs(userId, played, viewer, { executor, resolvedRecs })) {
+      if (matchedPending.has(id)) ids.add(id)
+    }
   }
 
-  if (summary.topArtistIds.length > 0) {
-    const topByArtist = await topTrackIdsByArtist(summary.topArtistIds, executor)
-    for (const list of topByArtist.values()) for (const id of list) ids.add(id)
-  }
-
-  if (summary.mostListenedArtistIds.length > 0) {
-    const listenedByArtist = await mostListenedTrackIdsByArtist(userId, summary.mostListenedArtistIds, executor)
-    for (const list of listenedByArtist.values()) for (const id of list) ids.add(id)
+  for (const id of artistLiveIds) {
+    if (matchedPending.has(id)) ids.add(id)
   }
 
   return [...ids]

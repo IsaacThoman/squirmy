@@ -1,5 +1,5 @@
 import { CustomMixConfig, MixDetail, MixSchedule, PROVIDER_PROTOCOL_VERSION, ProviderCapabilities, SyncChanges, SyncSnapshotPage, syncTrackKey } from '@squirmy/contracts'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
@@ -34,12 +34,50 @@ import { invalidateProviders } from '../acquisition/providers.js'
 import { sealSecret } from '../acquisition/settings.js'
 import { mostListenedTrackIdsByArtist, topTrackIdsByArtist } from '../catalog/artist-songs.js'
 import { HOME_MIX_LIMIT } from '../radio/home-mixes.js'
-import { homeMixId, openArtistMix } from '../radio/index.js'
+import { homeMixId, openArtistMix, savedSyncMixTrackIds } from '../radio/index.js'
 import { likeEntity, unlikeEntity } from '../userdata/likes.js'
 import { currentSeq, recordSync } from './log.js'
-import { readLog } from './read.js'
+import { changeLimit, readLog } from './read.js'
 
 const DAY_MS = 24 * 60 * 60 * 1000
+const MANUAL_SCHEDULE = MixSchedule.parse({ cadence: 'manual' })
+
+function playRow(
+  userId: string,
+  recordingId: string,
+  albumId: string,
+  overrides: Partial<typeof plays.$inferInsert> = {},
+): typeof plays.$inferInsert {
+  return {
+    id: newId(),
+    userId,
+    recordingId,
+    albumId,
+    completed: true,
+    skipped: false,
+    excludeFromTaste: false,
+    msPlayed: 180_000,
+    ...overrides,
+  }
+}
+
+function insertStoredCustomMix(
+  userId: string,
+  artistId: string,
+  albumId: string,
+  tracks: { id: string; albumId: string | null; durationMs: number }[],
+  name = 'Stored Mix',
+) {
+  return db.insert(customMixes).values({
+    id: newId(),
+    userId,
+    name,
+    config: CustomMixConfig.parse({ sources: [{ kind: 'seeds', albums: [albumId], mode: 'strict', weight: 100 }] }),
+    schedule: MANUAL_SCHEDULE,
+    artistIds: [artistId],
+    tracks,
+  })
+}
 
 describe('library sync saved mix track changes', () => {
   useTestDatabase()
@@ -173,36 +211,16 @@ describe('library sync saved mix track changes', () => {
     for (let i = 0; i < HOME_MIX_LIMIT; i++) {
       const recordingId = mpAlbum.tracks[i]!.recordingId
       playRows.push(
-        { id: newId(), userId: user.id, recordingId, albumId: mpAlbum.albumId, completed: true, skipped: false, excludeFromTaste: false, msPlayed: 180_000, startedAt: new Date(now - (i + 1) * 60_000) },
-        { id: newId(), userId: user.id, recordingId, albumId: mpAlbum.albumId, completed: true, skipped: false, excludeFromTaste: false, msPlayed: 180_000, startedAt: new Date(now - (i + 30) * 60_000) },
+        playRow(user.id, recordingId, mpAlbum.albumId, { startedAt: new Date(now - (i + 1) * 60_000) }),
+        playRow(user.id, recordingId, mpAlbum.albumId, { startedAt: new Date(now - (i + 30) * 60_000) }),
       )
     }
     playRows.push(
-      { id: newId(), userId: user.id, recordingId: mpOverflowTrack, albumId: mpAlbum.albumId, completed: true, skipped: false, excludeFromTaste: false, msPlayed: 180_000, startedAt: new Date(now - 2 * DAY_MS) },
+      playRow(user.id, mpOverflowTrack, mpAlbum.albumId, { startedAt: new Date(now - 2 * DAY_MS) }),
       // Played heavily 20 days ago: outside the user's 7d mostPlayedWindow.
-      ...Array.from({ length: 5 }, (_, k) => ({
-        id: newId(),
-        userId: user.id,
-        recordingId: staleWindowTrack.id,
-        albumId: staleWindowTrack.albumId,
-        completed: true,
-        skipped: false,
-        excludeFromTaste: false,
-        msPlayed: 180_000,
-        startedAt: new Date(now - (20 + k) * DAY_MS),
-      })),
+      ...Array.from({ length: 5 }, (_, k) => playRow(user.id, staleWindowTrack.id, staleWindowTrack.albumId, { startedAt: new Date(now - (20 + k) * DAY_MS) })),
       // Played heavily within 7d but explicit while allowExplicit is false.
-      ...Array.from({ length: 5 }, (_, k) => ({
-        id: newId(),
-        userId: user.id,
-        recordingId: explicitTrack.id,
-        albumId: explicitTrack.albumId,
-        completed: true,
-        skipped: false,
-        excludeFromTaste: false,
-        msPlayed: 180_000,
-        startedAt: new Date(now - (k + 1) * 30_000),
-      })),
+      ...Array.from({ length: 5 }, (_, k) => playRow(user.id, explicitTrack.id, explicitTrack.albumId, { startedAt: new Date(now - (k + 1) * 30_000) })),
     )
     await db.insert(plays).values(playRows)
 
@@ -315,16 +333,7 @@ describe('library sync saved mix track changes', () => {
       { recordingId: featuredPlayedId, position: 1, artistId: artistC.id, creditedName: artistC.name },
       { recordingId: featuredUnplayedId, position: 1, artistId: artistC.id, creditedName: artistC.name },
     ])
-    await db.insert(plays).values({
-      id: newId(),
-      userId: user.id,
-      recordingId: featuredPlayedId,
-      albumId: albumC.albumId,
-      completed: true,
-      skipped: false,
-      excludeFromTaste: true,
-      msPlayed: 180_000,
-    })
+    await db.insert(plays).values(playRow(user.id, featuredPlayedId, albumC.albumId, { excludeFromTaste: true }))
 
     const mixA = await openArtistMix(user.id, artistA.id, 'top')
     const mixB = await openArtistMix(user.id, artistB.id, 'top')
@@ -425,18 +434,9 @@ describe('library sync saved mix track changes', () => {
       .where(eq(mediaFiles.id, cleanOverride!.fileId!))
 
     const storedTracks = album.tracks.map((track) => ({ id: track.recordingId, albumId: album.albumId, durationMs: track.durationMs }))
-    const baseConfig = CustomMixConfig.parse({ sources: [{ kind: 'seeds', albums: [album.albumId], mode: 'strict', weight: 100 }] })
     for (const account of [allowOff, adminRestricted, unrestricted]) {
       // Stored custom mix directly containing all 4 tracks (as if saved before explicit restriction was turned on).
-      await db.insert(customMixes).values({
-        id: newId(),
-        userId: account.id,
-        name: 'Stored Mix',
-        config: baseConfig,
-        schedule: MixSchedule.parse({ cadence: 'manual' }),
-        artistIds: [artist.id],
-        tracks: storedTracks,
-      })
+      await insertStoredCustomMix(account.id, artist.id, album.albumId, storedTracks)
     }
 
     // Verify snapshot hides catalogExplicit and fileTaggedExplicit for both restricted accounts, keeping cleanTrack + cleanOverride.
@@ -595,7 +595,7 @@ describe('library sync saved mix track changes', () => {
       )
       // Track 11 (outside top 10) is played so it belongs to most-listened only.
       listenedTrackIds.push(album.tracks[11]!.recordingId)
-      playBatch.push({ id: newId(), userId: user.id, recordingId: album.tracks[11]!.recordingId, albumId: album.albumId, completed: true, skipped: false, excludeFromTaste: false, msPlayed: 180_000 })
+      playBatch.push(playRow(user.id, album.tracks[11]!.recordingId, album.albumId))
     }
 
     for (let i = 0; i < 20; i++) {
@@ -624,15 +624,13 @@ describe('library sync saved mix track changes', () => {
         { userId: user.id, entityType: 'mix', entityId: mlMixId },
       )
       listenedTrackIds.push(album.tracks[11]!.recordingId)
-      playBatch.push({ id: newId(), userId: user.id, recordingId: album.tracks[11]!.recordingId, albumId: album.albumId, completed: true, skipped: false, excludeFromTaste: false, msPlayed: 180_000 })
+      playBatch.push(playRow(user.id, album.tracks[11]!.recordingId, album.albumId))
     }
 
     const mpArtist = await createArtist({ name: 'Batch Most Played Artist' })
     const mpAlbum = await createAlbum({ artist: mpArtist, title: 'Batch Most Played Album', owned: true, tracks: [{ title: 'Top Played Song' }] })
     const mpTrackId = mpAlbum.tracks[0]!.recordingId
-    for (let k = 0; k < 5; k++) {
-      playBatch.push({ id: newId(), userId: user.id, recordingId: mpTrackId, albumId: mpAlbum.albumId, completed: true, skipped: false, excludeFromTaste: false, msPlayed: 180_000 })
-    }
+    for (let k = 0; k < 5; k++) playBatch.push(playRow(user.id, mpTrackId, mpAlbum.albumId))
     likeRows.push({ userId: user.id, entityType: 'mix', entityId: homeMixId(user.id, 'most-played') })
 
     await db.insert(artistTopTracks).values(topRows)
@@ -700,16 +698,7 @@ describe('library sync saved mix track changes', () => {
       recordingId,
       source: 'deezer',
     })))
-    await db.insert(plays).values({
-      id: newId(),
-      userId: user.id,
-      recordingId: album.tracks[5]!.recordingId,
-      albumId: album.albumId,
-      completed: true,
-      skipped: false,
-      excludeFromTaste: false,
-      msPlayed: 180_000,
-    })
+    await db.insert(plays).values(playRow(user.id, album.tracks[5]!.recordingId, album.albumId))
 
     const upper = artist.id.toUpperCase()
     const lower = artist.id.toLowerCase()
@@ -899,33 +888,16 @@ describe('library sync saved mix track changes', () => {
       mergedIntoId: recB,
     })
 
-    const baseConfig = CustomMixConfig.parse({ sources: [{ kind: 'seeds', albums: [standard.albumId], mode: 'strict', weight: 100 }] })
     // Mix 1: albumId: null (relies on albumForTrackWhen choosing Standard Studio Album over Old Compilation).
-    await db.insert(customMixes).values({
-      id: newId(),
-      userId: restricted.id,
-      name: 'Null Album Mix',
-      config: baseConfig,
-      schedule: MixSchedule.parse({ cadence: 'manual' }),
-      artistIds: [artist.id],
-      tracks: [
-        { id: recA, albumId: null, durationMs: 180_000 },
-        { id: mergedRecBId, albumId: null, durationMs: 180_000 },
-      ],
-    })
+    await insertStoredCustomMix(restricted.id, artist.id, standard.albumId, [
+      { id: recA, albumId: null, durationMs: 180_000 },
+      { id: mergedRecBId, albumId: null, durationMs: 180_000 },
+    ], 'Null Album Mix')
     // Mix 2: mergedAlbumId pointing at Standard Studio Album.
-    await db.insert(customMixes).values({
-      id: newId(),
-      userId: restricted.id,
-      name: 'Merged Album Mix',
-      config: baseConfig,
-      schedule: MixSchedule.parse({ cadence: 'manual' }),
-      artistIds: [artist.id],
-      tracks: [
-        { id: recA, albumId: mergedAlbumId, durationMs: 180_000 },
-        { id: recB, albumId: mergedAlbumId, durationMs: 180_000 },
-      ],
-    })
+    await insertStoredCustomMix(restricted.id, artist.id, standard.albumId, [
+      { id: recA, albumId: mergedAlbumId, durationMs: 180_000 },
+      { id: recB, albumId: mergedAlbumId, durationMs: 180_000 },
+    ], 'Merged Album Mix')
 
     // Snapshot must hide recA (explicit on standard album) and include recB (clean on standard album).
     const snapIds = (await walkSnapshot(restricted.headers)).flatMap((page) => page.tracks).map((track) => track.id)
@@ -957,14 +929,10 @@ describe('library sync saved mix track changes', () => {
 
     const playRows: (typeof plays.$inferInsert)[] = []
     // Explicit track has the highest play count; clean tracks 1..20 follow in descending play count.
-    for (let k = 0; k < 5; k++) {
-      playRows.push({ id: newId(), userId: restricted.id, recordingId: explicitTopId, albumId: album.albumId, completed: true, skipped: false, excludeFromTaste: false, msPlayed: 180_000 })
-    }
+    for (let k = 0; k < 5; k++) playRows.push(playRow(restricted.id, explicitTopId, album.albumId))
     for (let i = 1; i <= HOME_MIX_LIMIT; i++) {
       const count = i === HOME_MIX_LIMIT ? 1 : 2
-      for (let k = 0; k < count; k++) {
-        playRows.push({ id: newId(), userId: restricted.id, recordingId: album.tracks[i]!.recordingId, albumId: album.albumId, completed: true, skipped: false, excludeFromTaste: false, msPlayed: 180_000 })
-      }
+      for (let k = 0; k < count; k++) playRows.push(playRow(restricted.id, album.tracks[i]!.recordingId, album.albumId))
     }
     await db.insert(plays).values(playRows)
     await likeEntity(restricted.id, 'mix', homeMixId(restricted.id, 'most-played'))
@@ -978,5 +946,61 @@ describe('library sync saved mix track changes', () => {
 
     expect((await readLog(restricted.id, since)).entries?.map((entry) => entry.id)).toEqual([twentiethCleanId])
     expect((await getChanges(restricted.headers, since)).tracks.map((track) => track.id)).toEqual([twentiethCleanId])
+  })
+
+  it('intersects pending global track changes for both allowExplicit modes and triggers resync above changeLimit', async () => {
+    const allowed = await signIn({ username: 'intersect_allowed', settings: { allowExplicit: true } })
+    const restricted = await signIn({ username: 'intersect_restricted', settings: { allowExplicit: false } })
+    const artist = await createArtist({ name: 'Intersect Stored Artist' })
+    const anchorAlbum = await createAlbum({ artist, title: 'Intersect Anchor', owned: true, tracks: [{ title: 'Anchor Track' }] })
+    const total = changeLimit + 10
+    const recRows = Array.from({ length: total }, (_, i) => ({
+      id: newId(),
+      title: `Intersect Song ${i}`,
+      titleKey: `intersect song ${i}`,
+      artistCredit: artist.name,
+      primaryArtistId: artist.id,
+      matchKey: `intersect stored artist|intersect song ${i}`,
+      explicit: false,
+    }))
+    await db.insert(recordings).values(recRows)
+    const tracks = recRows.map((rec) => ({ id: rec.id, albumId: anchorAlbum.albumId, durationMs: 180_000 }))
+    for (const account of [allowed, restricted]) {
+      await db.insert(customMixes).values(
+        Array.from({ length: Math.ceil(tracks.length / 50) }, (_, idx) => ({
+          id: newId(),
+          userId: account.id,
+          name: `Mix ${idx}`,
+          config: CustomMixConfig.parse({ sources: [{ kind: 'seeds', albums: [anchorAlbum.albumId], mode: 'strict', weight: 100 }] }),
+          schedule: MANUAL_SCHEDULE,
+          artistIds: [artist.id],
+          tracks: tracks.slice(idx * 50, (idx + 1) * 50),
+        })),
+      )
+    }
+
+    // 0 matches: savedSyncMixTrackIds must return [] even when allowExplicit=true.
+    const beforeZero = await currentSeq()
+    await recordSync('all', [{ entity: 'track', id: newId() }])
+    const pendingZero = sql`select distinct entity_id as id from sync_changes where seq > ${BigInt(beforeZero)} and user_id is null and entity = 'track' and entity_id is not null`
+    expect(await savedSyncMixTrackIds(allowed.id, db, pendingZero)).toEqual([])
+    expect(await savedSyncMixTrackIds(restricted.id, db, pendingZero)).toEqual([])
+    expect((await readLog(allowed.id, beforeZero)).entries).toEqual([])
+
+    // 1 match: savedSyncMixTrackIds returns only that 1 track (not all 2,010 stored tracks).
+    const beforeOne = await currentSeq()
+    await recordSync('all', [{ entity: 'track', id: newId() }, { entity: 'track', id: tracks[0]!.id }])
+    const pendingOne = sql`select distinct entity_id as id from sync_changes where seq > ${BigInt(beforeOne)} and user_id is null and entity = 'track' and entity_id is not null`
+    expect(await savedSyncMixTrackIds(allowed.id, db, pendingOne)).toEqual([tracks[0]!.id])
+    expect(await savedSyncMixTrackIds(restricted.id, db, pendingOne)).toEqual([tracks[0]!.id])
+    expect((await readLog(allowed.id, beforeOne)).entries?.map((entry) => entry.id)).toEqual([tracks[0]!.id])
+
+    // Many matches (> changeLimit): readLog triggers resync cleanly for both allowExplicit modes.
+    const beforeMany = await currentSeq()
+    await recordSync('all', tracks.map((track) => ({ entity: 'track' as const, id: track.id })))
+    expect(await readLog(allowed.id, beforeMany)).toEqual({ seq: await currentSeq(), entries: null })
+    expect(await readLog(restricted.id, beforeMany)).toEqual({ seq: await currentSeq(), entries: null })
+    expect((await getChanges(allowed.headers, beforeMany)).resync).toBe(true)
+    expect((await getChanges(restricted.headers, beforeMany)).resync).toBe(true)
   })
 })

@@ -25,23 +25,25 @@ export async function readLog(userId: string, since: string) {
         select 1 from sync_changes where seq > ${BigInt(since)} and user_id is null and entity = 'track'
       ) as found`)
     const hasGlobalTracks = Boolean(globalTracks?.found)
+    const pendingGlobalTracks = sql`
+      select distinct entity_id as id
+      from sync_changes
+      where seq > ${BigInt(since)} and user_id is null and entity = 'track' and entity_id is not null`
     const mixTrackIds = hasGlobalTracks
-      ? await savedSyncMixTrackIds(userId, tx, async (ids) => {
-          if (ids.length === 0) return new Set()
-          const rows = await tx.execute<{ id: string }>(sql`
-            select distinct entity_id as id from sync_changes
-            where seq > ${BigInt(since)} and user_id is null and entity = 'track' and entity_id = any(${uuidArray(ids)})`)
-          return new Set(rows.map((row) => row.id))
-        })
+      ? await savedSyncMixTrackIds(userId, tx, pendingGlobalTracks)
       : []
+    if (mixTrackIds.length > changeLimit) return { seq, entries: null }
     const savedMixTracksCte = mixTrackIds.length > 0
       ? sql`,
-      saved_mix_tracks as materialized (
-        select unnest(${uuidArray(mixTrackIds)}) as recording_id
+      saved_mix_tracks as (
+        select distinct recording_id from unnest(${uuidArray(mixTrackIds)}) as t(recording_id)
       )`
       : sql``
+    const savedMixTracksJoin = mixTrackIds.length > 0
+      ? sql`left join saved_mix_tracks smt on g.entity = 'track' and smt.recording_id = g.entity_id`
+      : sql``
     const savedMixTrackPredicate = mixTrackIds.length > 0
-      ? sql`or exists (select 1 from saved_mix_tracks smt where smt.recording_id = g.entity_id)`
+      ? sql`smt.recording_id is not null or `
       : sql``
     // Rows for everyone count only where they touch this user's library (or name what is
     // gone, which any library may hold): a busy server's changes elsewhere must neither fill
@@ -55,6 +57,7 @@ export async function readLog(userId: string, since: string) {
       )${savedMixTracksCte}
       select g.entity, g.entity_id as id, g.user_targeted as "userTargeted", g.seq::text as seq, g.earliest::text as earliest
       from grouped g
+      ${savedMixTracksJoin}
       -- A playlist sent to everyone is a public one, which every library lists, or one that
       -- stopped being public, which every library must drop.
       where g.user_targeted or g.entity in ('resync', 'likes', 'playlists', 'playlist')
@@ -63,10 +66,9 @@ export async function readLog(userId: string, since: string) {
           or not exists (select 1 from albums live where live.id = g.entity_id and live.merged_into_id is null)))
         or (g.entity = 'artist' and (${artistIsMember('g.entity_id', userId)}
           or not exists (select 1 from artists live where live.id = g.entity_id and live.merged_into_id is null)))
-        or (g.entity = 'track' and (${recordingIsMember('g.entity_id', userId)}
+        or (g.entity = 'track' and (${savedMixTrackPredicate}${recordingIsMember('g.entity_id', userId)}
           or exists (select 1 from playlist_items i join playlists p on p.id = i.playlist_id
-            where i.recording_id = g.entity_id and ${playlistVisibleTo(userId)})
-          ${savedMixTrackPredicate}))
+            where i.recording_id = g.entity_id and ${playlistVisibleTo(userId)})))
       order by g.seq
       limit ${changeLimit + 5}`)
     if (entries.some((entry) => entry.entity === 'resync') || entries.filter((entry) => entry.id !== null).length > changeLimit) {

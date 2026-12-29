@@ -163,7 +163,10 @@ async function shown(row: ProviderRow): Promise<AcquisitionProvider> {
  * provider is set up.
  */
 export async function activeProviders(executor: Executor = db): Promise<ActiveProvider[]> {
-  if (cache && Date.now() - cache.at < cacheMs) return cache.value
+  // Transactions read their own snapshot; bypass the global cache on both read and write so
+  // a long-lived repeatable-read snapshot neither reads newer writes nor repopulates stale rows.
+  const useCache = executor === db
+  if (useCache && cache && Date.now() - cache.at < cacheMs) return cache.value
   const rows = await executor.select().from(acquisitionProviders)
     .where(and(eq(acquisitionProviders.enabled, true), isNotNull(acquisitionProviders.capabilities)))
     .orderBy(desc(acquisitionProviders.priority), acquisitionProviders.id)
@@ -177,7 +180,7 @@ export async function activeProviders(executor: Executor = db): Promise<ActivePr
       collection: row.includeInCollection && capabilities.data.holdings !== undefined,
     }]
   })
-  cache = { value, at: Date.now() }
+  if (useCache) cache = { value, at: Date.now() }
   return value
 }
 
