@@ -46,6 +46,21 @@ struct OfflineIndexTests {
     #expect(index.estimatedBytesToFetch(playlist, durationsMs: durations, quality: .high, inFlight: []) == 3 * oneSong)
   }
 
+  @Test func reservesSpaceForTheAlbumVersionTheDownloaderWillFetch() {
+    var index = OfflineIndex()
+    index.put(album("a", [1]))
+    index.finished(file(1))
+    let other = ref(1, album: "other")
+    let playlist = DownloadCollection(kind: .playlist, entityId: "p", title: "P", tracks: [ref(1), other, other])
+    let durations = ["t1": 60_000]
+    let needed = index.estimatedBytesToFetch(playlist, durationsMs: durations, quality: .high, inFlight: [])
+    #expect(needed == 1_920_000)
+    #expect(!downloadFits(bytes: needed, free: 17_000_000, incoming: []))
+    #expect(index.estimatedBytesToFetch(playlist, durationsMs: durations, quality: .high, inFlight: [other.key]) == 0)
+    index.put(playlist)
+    #expect(index.nextToDownload(limit: 5) == [other])
+  }
+
   @Test func countsProgressAndBytes() {
     var index = OfflineIndex()
     index.put(album("a", [1, 2]))

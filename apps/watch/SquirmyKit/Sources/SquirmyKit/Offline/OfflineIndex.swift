@@ -47,7 +47,8 @@ extension OfflineIndex {
   public func estimatedBytesToFetch(_ collection: DownloadCollection, durationsMs: [String: Int], quality: StreamQuality, inFlight: Set<String>) -> Int64 {
     var seen = Set<String>()
     return collection.tracks.reduce(Int64(0)) { total, ref in
-      guard seen.insert(ref.key).inserted, !inFlight.contains(ref.key), file(trackId: ref.trackId, albumId: ref.albumId) == nil else { return total }
+      // Match nextToDownload. Playback can use another album's file, but this transfer still needs space.
+      guard seen.insert(ref.key).inserted, !inFlight.contains(ref.key), files[ref.key] == nil else { return total }
       return total + estimatedDownloadBytes(durationMs: durationsMs[ref.trackId] ?? 0, quality: quality)
     }
   }
