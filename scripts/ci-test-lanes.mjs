@@ -18,7 +18,10 @@ export const LANES = {
     builds: ['build:packages', 'build:adapters', 'build:speaker'],
   },
   web: {
+    // Keep `workspaces` intact for downstream workspace coverage and routing contracts.
     workspaces: ['@squirmy/web'],
+    // Runs once on the final (lighter) shard after Vitest's native `--shard` pass.
+    zoneScriptOnLastShard: 'test:zones',
     builds: ['build:packages'],
   },
   client: {
@@ -108,6 +111,41 @@ export function parseShardSpec(spec) {
   return { index, total }
 }
 
+/** Parses `--shard <index>/<total>` (or `--shard=<index>/<total>`) from lane CLI args. */
+export function parseShardArg(laneArgs, { required = false } = {}) {
+  if (laneArgs.length === 0) {
+    if (required) {
+      throw new Error('Missing required --shard <index>/<total> argument (e.g. --shard 1/3).')
+    }
+    return null
+  }
+  if (laneArgs.length === 2 && laneArgs[0] === '--shard') {
+    return parseShardSpec(laneArgs[1])
+  }
+  if (laneArgs.length === 1 && laneArgs[0].startsWith('--shard=')) {
+    return parseShardSpec(laneArgs[0].slice('--shard='.length))
+  }
+  throw new Error(`Unexpected arguments "${laneArgs.join(' ')}"; expected --shard <index>/<total>.`)
+}
+
+/**
+ * Builds the npm commands for a sharded `@squirmy/web` lane run.
+ * Uses Vitest's native `--shard` so all discovered test files and projects stay owned by Vitest,
+ * and runs `test:zones` once on the final (lighter) shard.
+ */
+export function buildWebShardCommands(index, total, config = LANES.web) {
+  const workspaces = config.workspaces ?? []
+  if (workspaces.length !== 1) {
+    throw new Error(`Sharded web lane requires exactly one workspace, got ${workspaces.length}.`)
+  }
+  const [workspace] = workspaces
+  const commands = [['exec', '--no', '-w', workspace, '--', 'vitest', 'run', `--shard=${index}/${total}`]]
+  if (index === total && config.zoneScriptOnLastShard) {
+    commands.push(['run', config.zoneScriptOnLastShard, '-w', workspace])
+  }
+  return commands
+}
+
 /**
  * Deterministically partitions `files` across `total` shards in round-robin order so
  * alphabetically clustered slow modules (`acquisition/`, `catalog-index/`) spread evenly.
@@ -151,8 +189,18 @@ function main() {
   }
 
   if (!lane || !(lane in LANES)) {
-    console.error('Usage: node scripts/ci-test-lanes.mjs <server --shard I/N | web | client | --verify>')
+    console.error('Usage: node scripts/ci-test-lanes.mjs <server --shard I/N | web [--shard I/N] | client | --verify>')
     process.exit(2)
+  }
+
+  const laneArgs = args.slice(1)
+  let shard = null
+  if (lane === 'server') {
+    shard = parseShardArg(laneArgs, { required: true })
+  } else if (lane === 'web') {
+    shard = parseShardArg(laneArgs, { required: false })
+  } else if (laneArgs.length > 0) {
+    throw new Error(`Lane "${lane}" does not accept extra arguments: ${laneArgs.join(' ')}`)
   }
 
   const config = LANES[lane]
@@ -161,9 +209,7 @@ function main() {
   }
 
   if (lane === 'server') {
-    const shardFlag = args.indexOf('--shard')
-    const shardSpec = shardFlag >= 0 ? args[shardFlag + 1] : undefined
-    const { index, total } = parseShardSpec(shardSpec)
+    const { index, total } = shard
     const allFiles = discoverServerTestFiles(defaultRoot)
     const selected = shardFiles(allFiles, index, total)
     console.log(`[ci-test-lanes] ${config.sharded} shard ${index}/${total}: ${selected.length} of ${allFiles.length} test files`)
@@ -172,6 +218,19 @@ function main() {
       for (const workspace of config.extraOnLastShard) {
         runNpm(['test', '-w', workspace], defaultRoot)
       }
+    }
+    return
+  }
+
+  if (lane === 'web' && shard) {
+    const { index, total } = shard
+    const runsZones = index === total && Boolean(config.zoneScriptOnLastShard)
+    console.log(
+      `[ci-test-lanes] ${config.workspaces[0]} shard ${index}/${total}: vitest --shard=${index}/${total}` +
+      (runsZones ? ` + ${config.zoneScriptOnLastShard}` : ''),
+    )
+    for (const command of buildWebShardCommands(index, total, config)) {
+      runNpm(command, defaultRoot)
     }
     return
   }
