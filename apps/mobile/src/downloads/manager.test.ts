@@ -446,6 +446,87 @@ describe('DownloadManager queue', () => {
     expect(index.row(id(1))).toMatchObject({ gone: true });
   });
 
+  it('removes a failed replacement without losing the playable download', async () => {
+    const { manager, files, source, settle } = await setup();
+    manager.addTrack(track(1));
+    await settle();
+    const saved = files.transfers[0]!;
+    saved.complete();
+    await settle();
+    source.fileIds.set(id(1), id(701));
+    manager.confirm(id(1), descriptorFor(id(1), id(701)));
+    await settle();
+    const replacement = files.transfers[1]!;
+    files.disk.set(replacement.name, 400);
+    replacement.fail();
+    await settle();
+    expect(files.disk.has(replacement.name)).toBe(false);
+    expect(files.disk.get(saved.name)).toBe(1000);
+    expect(manager.playback(id(1))?.url).toBe(files.uri(saved.name));
+    expect(manager.summary().usedBytes).toBe(1000);
+  });
+
+  it.each(['remove', 'dispose', 'failed resume'])('keeps a Wi-Fi pause resumable and clears abandoned bytes on %s', async action => {
+    const { manager, files, network, settle } = await setup();
+    manager.addTrack(track(1));
+    await settle();
+    const transfer = files.transfers[0]!;
+    files.disk.set(transfer.name, 400);
+    network.set('cellular');
+    await settle();
+    expect(files.disk.get(transfer.name)).toBe(400);
+    if (action === 'remove') manager.removeTrack(id(1));
+    else if (action === 'dispose') manager.dispose();
+    else {
+      network.set('wifi');
+      await settle();
+      expect(transfer.runs).toBe(2);
+      expect(files.disk.get(transfer.name)).toBe(400);
+      transfer.fail();
+      await settle();
+      expect(manager.track(id(1))).toEqual({ state: 'queued', wait: 'retry' });
+    }
+    expect(files.disk.has(transfer.name)).toBe(false);
+  });
+
+  it('cleans up on cancel and ignores late native progress when the same song is added again', async () => {
+    const { manager, files, settle } = await setup();
+    manager.addTrack(track(1));
+    await settle();
+    const old = files.transfers[0]!;
+    files.disk.set(old.name, 400);
+    // The native writer has not acknowledged cancellation yet.
+    old.cancel = () => { old.cancelled = true; };
+    manager.removeTrack(id(1));
+    expect(files.disk.has(old.name)).toBe(false);
+    manager.addTrack(track(1));
+    await settle();
+    const next = files.transfers[1]!;
+    files.disk.set(next.name, 200);
+    next.progress(200, 1000);
+    files.disk.set(old.name, 500);
+    old.progress(500, 1000);
+    old.fail();
+    await settle();
+    expect(files.disk.has(old.name)).toBe(false);
+    expect(files.disk.get(next.name)).toBe(200);
+    expect(manager.track(id(1))).toEqual({ state: 'downloading', progress: 0.2 });
+  });
+
+  it('still schedules a retry if the partial file cannot be removed', async () => {
+    const { manager, files, settle } = await setup();
+    manager.addTrack(track(1));
+    await settle();
+    const transfer = files.transfers[0]!;
+    files.disk.set(transfer.name, 400);
+    vi.spyOn(files, 'remove').mockImplementationOnce(() => { throw new Error('File busy'); });
+    transfer.fail();
+    await settle();
+    expect(manager.track(id(1))).toEqual({ state: 'queued', wait: 'retry' });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(files.transfers).toHaveLength(2);
+  });
+
   it('discards a transfer that is shorter than announced', async () => {
     const { manager, files, settle } = await setup();
     manager.addTrack(track(1));

@@ -1299,6 +1299,7 @@ export class DownloadManager {
         return await this.finish(row.trackId, job, moved);
       }
       job.transfer = files.transfer(source.url(descriptor), job.name, (written, total) => {
+        if (job.cancelled) return;
         job.total = total;
         const size = total > 0 ? total : descriptor.bytes ?? 0;
         this.setProgress(row.trackId, size > 0 ? Math.min(1, written / size) : 0);
@@ -1335,7 +1336,7 @@ export class DownloadManager {
 
   private async finish(trackId: string, job: Job, written: number | null): Promise<void> {
     if (written === null) {
-      if (job.cancelled) return;
+      if (job.cancelled) return this.discardPartial(job);
       job.paused = true;
       this.setState(trackId, 'queued');
       this.pump();
@@ -1350,29 +1351,15 @@ export class DownloadManager {
   }
 
   private async commitDownload(trackId: string, job: Job, written: number): Promise<void> {
-    if (job.cancelled) {
-      this.ports.files.remove(job.name!);
-      return;
-    }
+    if (job.cancelled) return this.discardPartial(job);
     const descriptor = job.descriptor!;
-    try {
-      if (!sizeMatches(written, [job.total, descriptor.transcoded ? null : descriptor.bytes])) throw new Error('The download was incomplete.');
-      if (this.ports.files.verifyAudio) await this.ports.files.verifyAudio(job.name!);
-    } catch (error) {
-      this.ports.files.remove(job.name!);
-      throw error;
-    }
+    if (!sizeMatches(written, [job.total, descriptor.transcoded ? null : descriptor.bytes])) throw new Error('The download was incomplete.');
+    if (this.ports.files.verifyAudio) await this.ports.files.verifyAudio(job.name!);
     const row = this.rows.get(trackId);
-    if (!row || job.cancelled) {
-      this.ports.files.remove(job.name!);
-      return;
-    }
+    if (!row || job.cancelled) return this.discardPartial(job);
     const art = row.track.album?.artwork ? await this.fetchArt(row.track.album.artwork) : null;
     const current = this.rows.get(trackId);
-    if (job.cancelled || !current) {
-      this.ports.files.remove(job.name!);
-      return;
-    }
+    if (job.cancelled || !current) return this.discardPartial(job);
     const { url: _url, expiresAt: _expiresAt, ...kept } = descriptor;
     this.jobs.delete(trackId);
     this.progress.delete(trackId);
@@ -1421,10 +1408,12 @@ export class DownloadManager {
   }
 
   private failed(trackId: string, job: Job, error: unknown): void {
+    const row = this.rows.get(trackId);
+    // A native writer can finish after cancellation. Only the uncommitted attempt's file can go.
+    if (row?.file !== job.name) this.discardPartial(job);
     if (job.cancelled) return;
     this.jobs.delete(trackId);
     this.progress.delete(trackId);
-    const row = this.rows.get(trackId);
     if (row) {
       const missing = error instanceof ApiError && error.status === 404;
       const message = missing ? 'This song is no longer on the server.' : error instanceof Error ? redactMediaUrls(error.message) : 'The download failed.';
@@ -1436,6 +1425,18 @@ export class DownloadManager {
   private cancelJob(job: Job): void {
     job.cancelled = true;
     job.transfer?.cancel();
+    // Nothing else will settle for an already paused transfer.
+    this.discardPartial(job);
+  }
+
+  /** Android writes straight to the destination, even if the transfer later rejects. */
+  private discardPartial(job: Job): void {
+    if (!job.name) return;
+    try {
+      this.ports.files.remove(job.name);
+    } catch {
+      // The launch sweep retries orphan cleanup. Keep the queue moving meanwhile.
+    }
   }
 
   private setProgress(trackId: string, value: number): void {
