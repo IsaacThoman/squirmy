@@ -101,7 +101,8 @@ export function connectNowPlaying(
     const snapshot = controls.snapshot?.();
     const current = snapshot && localEntry(snapshot);
     if (snapshot && !current) return hide();
-    const loading = held && (!engineStatus.entryId || (current && current.id !== engineStatus.entryId));
+    // Media3 ignores the held song's metadata until the old item has been unloaded.
+    const loading = held && (!engineStatus.entryId || (!mediaSession && current && current.id !== engineStatus.entryId));
     const status: EngineStatus = loading ? { entryId: held, state: 'loading', positionMs: 0 } : engineStatus;
     if (!status.entryId || (current && current.id !== status.entryId)) return hide();
     if (force || status.entryId !== shown) {
