@@ -58,29 +58,23 @@ runs:
       with:
         node-version: ${{ inputs.node-version }}
 
-    # Hash install flags into the cache key so differing install profiles can never share or poison a cache.
+    # Hash install flags plus sorted relative paths and contents of all install inputs
+    # (manifests, lockfile, .npmrc, vendored file: deps, patches) so workspace edits,
+    # additions, renames, or config changes invalidate the cache instead of masking drift.
     - name: Resolve node_modules cache key
       id: cache_meta
       if: inputs.install == 'true' && inputs.cache-node-modules == 'true'
       shell: bash
       env:
+        CACHE_SCOPE: ${{ inputs.cache-scope }}
         INSTALL_ARGS: ${{ inputs.install-args }}
         IGNORE_SCRIPTS: ${{ inputs.ignore-scripts }}
         REBUILD_PACKAGES: ${{ inputs.rebuild-packages }}
         SKIP_ELECTRON_DOWNLOAD: ${{ inputs.skip-electron-download }}
       run: |
         set -euo pipefail
-        hash="$(node -e '
-          const { createHash } = require("node:crypto");
-          const payload = JSON.stringify([
-            process.env.INSTALL_ARGS ?? "",
-            process.env.IGNORE_SCRIPTS ?? "",
-            process.env.REBUILD_PACKAGES ?? "",
-            process.env.SKIP_ELECTRON_DOWNLOAD ?? "",
-          ]);
-          process.stdout.write(createHash("sha256").update(payload).digest("hex").slice(0, 12));
-        ')"
-        echo "install_hash=$hash" >> "$GITHUB_OUTPUT"
+        key_hash="$(node scripts/ci-node-modules-key.mjs)"
+        echo "key_hash=$key_hash" >> "$GITHUB_OUTPUT"
 
     - name: Restore root node_modules cache
       id: nm_cache_root
@@ -88,7 +82,7 @@ runs:
       uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: node_modules
-        key: node-modules-v2-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup_node_cached.outputs.node-version }}-root-${{ steps.cache_meta.outputs.install_hash }}-${{ hashFiles('package.json', 'package-lock.json') }}
+        key: node-modules-v3-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup_node_cached.outputs.node-version }}-root-${{ steps.cache_meta.outputs.key_hash }}
 
     - name: Restore workspace node_modules cache
       id: nm_cache_all
@@ -100,7 +94,7 @@ runs:
           apps/*/node_modules
           packages/*/node_modules
           adapters/*/node_modules
-        key: node-modules-v2-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup_node_cached.outputs.node-version }}-${{ inputs.cache-scope }}-${{ steps.cache_meta.outputs.install_hash }}-${{ hashFiles('package.json', 'package-lock.json', 'patches/**') }}
+        key: node-modules-v3-${{ runner.os }}-${{ runner.arch }}-node${{ steps.setup_node_cached.outputs.node-version }}-${{ inputs.cache-scope }}-${{ steps.cache_meta.outputs.key_hash }}
 
     - name: Install dependencies (default)
       if: inputs.install == 'true' && inputs.cache-node-modules != 'true' && inputs.install-args == '' && inputs.ignore-scripts != 'true' && inputs.skip-electron-download != 'true' && inputs.rebuild-packages == ''
