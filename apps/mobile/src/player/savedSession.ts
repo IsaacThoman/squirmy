@@ -21,23 +21,21 @@ export function loadSession(account: string): { session: SavedSession; tracks: T
  * time; the queue half (thousands of entries on a long queue) only when it changed, or when
  * a summary loaded or changed (including a heart). Both are written off the JS thread.
  */
-export function sessionSaver(account: string, client: SessionClient, tracks: TrackStore): (sync?: boolean) => void {
+export function sessionSaver(account: string, client: SessionClient, tracks: TrackStore): () => void {
+  const queueStore = queueItem(account);
+  const stateStore = stateItem(account);
   let savedQueue: SessionQueue | null = null;
   let savedTracks: TrackSummary[] = [];
-  return (sync = false) => {
+  return () => {
     const { state, queue } = splitSaved(client.save());
     const snapshot = client.getSnapshot();
     const summaries = summariesOf(snapshot.session, snapshot.queue, tracks);
-    const queueStore = queueItem(account);
-    const stateStore = stateItem(account);
-    const write = <T,>(item: ReturnType<typeof accountItem<T>>, value: T) =>
-      sync && item.write ? item.write(value) : item.writeAsync(value);
     if (!sameQueue(savedQueue, queue) || summaries.length !== savedTracks.length || summaries.some((track, i) => track !== savedTracks[i])) {
-      write(queueStore, { format: SAVED_FORMAT, queue, tracks: summaries });
+      queueStore.writeAsync({ format: SAVED_FORMAT, queue, tracks: summaries });
       savedQueue = queue;
       savedTracks = summaries;
     }
-    write(stateStore, { format: SAVED_FORMAT, session: state });
+    stateStore.writeAsync({ format: SAVED_FORMAT, session: state });
   };
 }
 

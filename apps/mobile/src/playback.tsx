@@ -628,15 +628,15 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
 
       let saveTimer: ReturnType<typeof setTimeout> | undefined;
       const saveSession = sessionSaver(account, client, tracks);
-      const save = (sync = false) => {
+      const save = () => {
         clearTimeout(saveTimer);
         saveTimer = undefined;
-        saveSession(sync);
+        saveSession();
       };
-      const scheduleSave = () => { saveTimer ??= setTimeout(() => save(), saveDelayMs); };
+      const scheduleSave = () => { saveTimer ??= setTimeout(save, saveDelayMs); };
       const stopSaving = client.subscribe(scheduleSave);
       const stopSavingSummaries = external ? tracks.subscribe(scheduleSave) : undefined;
-      const stopFlushing = onBackgroundFlush(() => save());
+      const stopFlushing = onBackgroundFlush(save);
       // In the background the socket stays open only while this phone plays (`BackgroundPresence`).
       // A phone still loading a song it was told to play, or stuck on one, counts as playing:
       // closed, its socket would let the server give up on it and pause everyone's session
@@ -670,10 +670,9 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       });
       teardown = () => {
         // Saved for the account as it leaves (sign-out or a switch keeps what it saved), so
-        // opening it again offline finds the queue as it was. Flush synchronously so a
-        // foreground handoff immediately after teardown reads the latest playing state.
+        // opening it again offline finds the queue as it was.
         const leaving = client.getSnapshot();
-        if (saveTimer !== undefined || external || (leaving.isActiveDevice && leaving.session.playing)) save(true);
+        if (saveTimer !== undefined || external || (leaving.isActiveDevice && leaving.session.playing)) save();
         stopFlushing();
         stopFollowing();
         stopFollowingEngine();
