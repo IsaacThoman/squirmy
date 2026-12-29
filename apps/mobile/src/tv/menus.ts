@@ -152,7 +152,9 @@ export function useTrackMenu(
 ): { actions: MenuAction[]; onAction: (id: string) => void } {
   // The page the song is shown on is not offered again (Go to album on its own album page).
   const base = tvTrackActions(useTrackActions(track, options));
-  const playlists = useOwnPlaylists(options.playlists ?? true);
+  const canAdd = base.some(action => action.id === 'playlist');
+  const store = useContext(OwnPlaylistsContext);
+  const playlists = useOwnPlaylists(canAdd && (options.playlists ?? true));
   const open = useOpenPage();
   const add = useAddToPlaylist();
   const router = useRouter();
@@ -161,7 +163,9 @@ export function useTrackMenu(
     : action.id === 'credits' && track ? creditsSubmenu(track) : trackMenuEntry(action));
   const onAction = (id: string) => {
     if (!track) return;
-    const playlist = chosenPlaylist(id, playlists);
+    // The native menu can take focus before it sends the selection. The row has
+    // stopped following playlists by then, but the provider still has the latest list.
+    const playlist = canAdd && chosenPlaylist(id, store.get());
     if (playlist) return add(playlist, [track], `“${track.title}”`);
     const credited = chosenCredit(id, track);
     if (credited) return open('artist', credited);
