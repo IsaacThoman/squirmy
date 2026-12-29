@@ -6,8 +6,8 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { SessionClient } from '@squirmy/client-core'
 import { createSocketTransport, subscribeVisualizer, type SquirmySocket, type VisualizerSample } from '@squirmy/client-core/socket'
-import type { SessionCommand } from '@squirmy/contracts'
-import { FakeSink, ffmpegDecoder, outputFormat, PcmEngine, startSpeaker, type Speaker } from '@squirmy/speaker'
+import { PlaybackDescriptor, type SessionCommand } from '@squirmy/contracts'
+import { bytesPerFrame, FakeSink, ffmpegDecoder, outputFormat, PcmEngine, SPEAKER_CODECS, startSpeaker, type Speaker } from '@squirmy/speaker'
 import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { io as connect } from 'socket.io-client'
@@ -214,5 +214,35 @@ describe('a Squirmy speaker', () => {
     await play(400)
     await eventually(() => expect(remote.getPositionMs()).toBeGreaterThanOrEqual(2300))
     expect(remote.getPositionMs()).toBeLessThan(2600)
+  })
+
+  it('seeks in an unmeasured transcode when the sound card uses a different sample rate', async () => {
+    const { album } = await splitAlbum('flac')
+    const track = album.tracks[0]!
+    // Before measurement the stream still has a sample rate, but no exact frame count.
+    await db.update(mediaFiles).set({
+      decodedFrames: null, decodedRate: null, primingFrames: null, paddingFrames: null,
+    }).where(eq(mediaFiles.id, track.fileId!))
+    const { token } = await signIn('speaker')
+    const response = await app.inject({
+      method: 'GET', url: `/api/v1/tracks/${track.recordingId}/playback?quality=high&codecs=${SPEAKER_CODECS}&containers=fmp4&engine=native`,
+      headers: { authorization: `Bearer ${token}` },
+    })
+    const media = PlaybackDescriptor.parse(response.json())
+    expect(media).toMatchObject({ profile: 'opus_mp4_192', sampleRate: 48_000, gapless: null })
+    const format = outputFormat({ rate: 96_000, maxRate: 96_000, encoding: 's32le' }, media)
+    const decoder = ffmpegDecoder()({ url: new URL(media.url, url).href, media, format, startFrame: 2 * format.sampleRate })
+    let frames = 0
+    try {
+      for (;;) {
+        const chunk = await decoder.read()
+        if (chunk === null) break
+        frames += chunk.length / bytesPerFrame(format)
+      }
+    } finally {
+      decoder.close()
+    }
+    // Two seconds into the first chirp. Without exact trimming allow one Opus packet of padding.
+    expect(Math.abs(frames * 1000 / format.sampleRate - (media.durationMs - 2000))).toBeLessThanOrEqual(20)
   })
 })
