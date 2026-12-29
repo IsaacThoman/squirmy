@@ -3,7 +3,7 @@ import { memo, useCallback, useImperativeHandle, type Ref, useEffect, useRef, us
 import { Animated, Pressable, StyleSheet, TVFocusGuideView, useTVEventHandler, type TVRemoteEvent } from 'react-native';
 import { useCurrentDurationMs, useCurrentEntryId, usePlaybackActions, usePositionEvery } from '../../playback';
 import { seekLanded } from '../../player/scrub';
-import { focusMemory } from '../Focusable';
+import { usePageFocus } from '../Focusable';
 import { tv } from '../theme';
 import { PlayerTimeline } from '../../../modules/tv-menu/player';
 import { progressOf, seekSettleMs, seekStep, steppedPosition } from './model';
@@ -37,6 +37,7 @@ export const Scrubber = memo(function Scrubber({ ref, opacity, awake, disabled, 
   // Release preferred focus once placed so 4 Hz position updates do not pull focus back from other controls or the sidebar.
   const [placed, setPlaced] = useState(false);
   const hit = useRef<ComponentRef<typeof Pressable> & { requestTVFocus?: () => void }>(null);
+  const recordFocus = usePageFocus(hit);
   useImperativeHandle(ref, () => ({ requestTVFocus: () => hit.current?.requestTVFocus?.() }), []);
   // Where the remote has moved the playhead, before playback seeks there.
   const [preview, setPreview] = useState<number | null>(null);
@@ -60,10 +61,7 @@ export const Scrubber = memo(function Scrubber({ ref, opacity, awake, disabled, 
     const timer = setTimeout(() => setLanding(null), 4000);
     return () => clearTimeout(timer);
   }, [landing]);
-  useEffect(() => () => {
-    clearTimeout(settle.current);
-    if (focusMemory.last && focusMemory.last === hit.current) focusMemory.last = null;
-  }, []);
+  useEffect(() => () => clearTimeout(settle.current), []);
   const shown = preview ?? landing ?? position;
   const latest = useRef({ shown, seekable, duration, focused, actions });
   latest.current = { shown, seekable, duration, focused, actions };
@@ -114,8 +112,7 @@ export const Scrubber = memo(function Scrubber({ ref, opacity, awake, disabled, 
       onFocus={() => {
         setFocused(true);
         setPlaced(true);
-        // What the sidebar gives focus back to when Menu collapses it, as for the kit's `Focusable`.
-        focusMemory.last = hit.current;
+        recordFocus();
       }}
       onBlur={() => {
         setFocused(false);

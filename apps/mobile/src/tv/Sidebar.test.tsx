@@ -164,7 +164,7 @@ describe('Sidebar', () => {
     vi.useRealTimers();
   });
 
-  it('ignores initial focus and stale focus on tab return, then opens from content and restores it on Right', () => {
+  it.each(['right', 'swipeRight'])('ignores initial and stale focus, then opens from content and restores it on %s', event => {
     const requestTVFocus = vi.fn();
     focusMemory.last = { requestTVFocus };
     const tab = () => <SidebarProvider><TabRoot>{null}</TabRoot></SidebarProvider>;
@@ -191,10 +191,22 @@ describe('Sidebar', () => {
     focusClock.last = Date.now();
     act(() => { mocks.fireRemote('up'); pill.focus(); });
     expect(view.getByRole('button', { name: 'Home' })).toBeTruthy();
-    act(() => { mocks.fireRemote('right'); });
+    act(() => { mocks.fireRemote(event); });
     act(() => { vi.advanceTimersByTime(40); });
     expect(requestTVFocus).toHaveBeenCalledOnce();
     expect(view.queryByRole('button', { name: 'Home' })).toBeNull();
+  });
+
+  it('leaves focus to the system if the remembered row disappears while the panel closes', () => {
+    const requestTVFocus = vi.fn();
+    focusMemory.last = { requestTVFocus };
+    const view = render(<SidebarProvider><TabRoot>{null}</TabRoot></SidebarProvider>);
+    act(() => { view.getByRole('button', { name: 'Home, open the sidebar' }).click(); });
+    expect(view.getByRole('button', { name: 'Home' })).toBeTruthy();
+    act(() => { mocks.backListeners.at(-1)?.(); });
+    focusMemory.last = null;
+    act(() => { vi.advanceTimersByTime(40); });
+    expect(requestTVFocus).not.toHaveBeenCalled();
   });
 
   it('keeps the hero preferred through a cold launch and recovers focus from the pill once', () => {

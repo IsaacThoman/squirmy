@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref, type RefObject } from 'react';
 import {
   Animated, Easing, Pressable, StyleSheet, type PressableProps, type StyleProp, type ViewStyle,
 } from 'react-native';
@@ -16,6 +16,24 @@ type FocusTarget = { requestTVFocus?: () => void };
  * for the sidebar to give focus back to when Menu collapses it.
  */
 export const focusMemory: { last: FocusTarget | null } = { last: null };
+
+/** The sidebar needs the time and target of a page focus move, including one onto the scrubber. */
+export function usePageFocus(node: RefObject<FocusTarget | null>, remember = true) {
+  useLayoutEffect(() => {
+    // Capture the mounted view. React clears its ref before passive cleanup runs.
+    const target = node.current;
+    return () => {
+      if (focusMemory.last === target) focusMemory.last = null;
+    };
+  }, [node]);
+  return () => {
+    focusClock.previous = focusClock.last;
+    if (remember) {
+      focusClock.last = Date.now();
+      focusMemory.last = node.current;
+    }
+  };
+}
 
 type Props = Omit<PressableProps, 'children' | 'style' | 'ref'> & {
   ref?: Ref<ComponentRef<typeof Pressable>>;
@@ -42,6 +60,7 @@ export function Focusable(
   { ref, children, style, liftStyle, scale = tv.focusScale, shadow = true, onFocus, onBlur, onFocusChange, onPressIn, onPressOut, hasTVPreferredFocus, remember = true, ...props }: Props,
 ) {
   const node = useRef<FocusTarget | null>(null);
+  const recordFocus = usePageFocus(node, remember);
   const [focused, setFocused] = useState(false);
   // Preferred focus places the first focus on a screen; held on after that, it pulls focus back
   // from whatever opens later, such as the sidebar or a menu.
@@ -60,10 +79,6 @@ export function Focusable(
     setFocused(false);
     if (focusMemory.last === node.current) focusMemory.last = null;
   }, [props.disabled]);
-
-  useEffect(() => () => {
-    if (focusMemory.last && focusMemory.last === node.current) focusMemory.last = null;
-  }, []);
 
   useEffect(() => {
     if (!scales || !growth.current) return;
@@ -94,11 +109,7 @@ export function Focusable(
     style={style}
     hasTVPreferredFocus={focusable && hasTVPreferredFocus && !placed}
     onFocus={event => {
-      focusClock.previous = focusClock.last;
-      if (remember) {
-        focusClock.last = Date.now();
-        focusMemory.last = node.current;
-      }
+      recordFocus();
       setFocused(true);
       setPlaced(true);
       onFocusChange?.(true);

@@ -67,6 +67,21 @@ it('drops focus and sidebar memory if a focused control becomes disabled without
   expect(button.textContent).toBe('Resting');
 });
 
+it('forgets a removed focus target without losing the next target or clearing it on a redraw', () => {
+  const rows = (showFirst: boolean) => <>
+    {showFirst && <Focusable scale={1}>First</Focusable>}
+    <Focusable scale={1}>Second</Focusable>
+  </>;
+  const screen = render(rows(true));
+  fireEvent.focus(screen.getByRole('button', { name: 'First' }));
+  const second = screen.getByRole('button', { name: 'Second' });
+  fireEvent.focus(second);
+  screen.rerender(rows(false));
+  expect(focusMemory.last).toBe(second);
+  screen.unmount();
+  expect(focusMemory.last).toBeNull();
+});
+
 it('offers a scrollable reader only when the text exceeds the preview', () => {
   const screen = render(createElement(TextCard, { label: 'About', text: 'Biography', lines: 4 }));
   const measure = (lines: number) => act(() => layout.measure({ nativeEvent: { lines: Array(lines) } }));
