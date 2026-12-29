@@ -15,6 +15,46 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    # Conservative change routing for pull requests targeting `dev`.
+    # Skips immediately (0s, 0 runner slots) on pushes to dev/main, workflow_dispatch,
+    # and PRs targeting main so full checks and on-push cache writers run unconditionally.
+    name: Changes
+    if: github.event_name == 'pull_request' && github.base_ref == 'dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      typecheck: ${{ steps.detect.outputs.typecheck }}
+      build: ${{ steps.detect.outputs.build }}
+      docs: ${{ steps.detect.outputs.docs }}
+      image: ${{ steps.detect.outputs.image }}
+      test_server: ${{ steps.detect.outputs.test_server }}
+      test_web: ${{ steps.detect.outputs.test_web }}
+      test_client: ${{ steps.detect.outputs.test_client }}
+    steps:
+      - name: Check out manifests and change detector
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout: |
+            /package.json
+            /*/package.json
+            /*/*/package.json
+            /scripts/ci-test-lanes.mjs
+            /scripts/ci-changes.mjs
+            /.github/actions/ci-changes/
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.23.0
+
+      - name: Detect affected jobs
+        id: detect
+        uses: ./.github/actions/ci-changes
+
   lint:
     name: Lint
     runs-on: ubuntu-24.04
@@ -37,6 +77,9 @@ jobs:
 
   typecheck:
     name: Typecheck
+    needs:
+      - changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.typecheck != 'false') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
@@ -55,6 +98,9 @@ jobs:
 
   build:
     name: Build
+    needs:
+      - changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.build != 'false') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
@@ -74,6 +120,9 @@ jobs:
   docs:
     # VitePress fails on links to missing pages; docs:check catches missing #anchors.
     name: Docs
+    needs:
+      - changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.docs != 'false') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
@@ -94,6 +143,9 @@ jobs:
 
   test-server:
     name: Tests (server ${{ matrix.shard }}/2)
+    needs:
+      - changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.test_server != 'false') }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -180,6 +232,9 @@ jobs:
 
   test-web:
     name: Tests (web)
+    needs:
+      - changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.test_web != 'false') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
@@ -193,6 +248,9 @@ jobs:
 
   test-client:
     name: Tests (mobile & packages)
+    needs:
+      - changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.test_client != 'false') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
@@ -201,32 +259,76 @@ jobs:
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
 
-      - name: Verify test lane coverage and audio tools script
-        run: node --test scripts/ci-test-lanes.test.mjs scripts/setup-audio-tools.test.mjs
+      - name: Verify test lane coverage, change routing, and audio tools script
+        run: node --test scripts/ci-test-lanes.test.mjs scripts/ci-changes.test.mjs scripts/setup-audio-tools.test.mjs
 
       - name: Test mobile and packages
         run: node scripts/ci-test-lanes.mjs client
 
   test:
     # Preserves the `Tests` check identity and the `release` job dependency.
-    # Runs with `always()` so cancelled or failed upstream lanes still fail closed.
+    # Runs with `always()` so cancelled, failed, or accidentally skipped upstream
+    # lanes fail closed. Only pull requests targeting `dev` may skip a test lane,
+    # and only when `changes` succeeded and explicitly emitted `false` for that lane.
     name: Tests
     if: ${{ always() }}
     needs:
+      - changes
       - test-server
       - test-web
       - test-client
     runs-on: ubuntu-24.04
     steps:
-      - name: Require all test lanes to pass
+      - name: Fail closed if workflow run was cancelled
+        if: ${{ cancelled() }}
+        run: |
+          echo "::error::Workflow run was cancelled." >&2
+          exit 1
+
+      - name: Require all expected test lanes to pass
+        if: ${{ !cancelled() }}
         env:
           RESULTS: ${{ toJSON(needs) }}
+          ROUTING_EXPECTED: ${{ github.event_name == 'pull_request' && github.base_ref == 'dev' }}
         run: |
+          echo "routing_expected=${ROUTING_EXPECTED}"
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e 'length == 3 and all(to_entries[]; .value.result == "success")' > /dev/null
+          echo "$RESULTS" | jq -e --arg routing "$ROUTING_EXPECTED" '
+            . as $needs
+            | (keys | sort) == ["changes", "test-client", "test-server", "test-web"]
+            | . and (
+                if $routing == "true" then
+                  $needs.changes.result == "success"
+                  and (($needs.changes.outputs | type) == "object")
+                  and (
+                    [
+                      {job: "test-server", gate: "test_server"},
+                      {job: "test-web", gate: "test_web"},
+                      {job: "test-client", gate: "test_client"}
+                    ]
+                    | all(
+                        $needs[.job].result == "success"
+                        or (
+                          $needs[.job].result == "skipped"
+                          and ($needs.changes.outputs[.gate] // "") == "false"
+                        )
+                      )
+                  )
+                else
+                  $needs.changes.result == "skipped"
+                  and (
+                    ["test-server", "test-web", "test-client"]
+                    | all($needs[.].result == "success")
+                  )
+                end
+              )
+          ' > /dev/null
 
   image:
     name: Docker image
+    needs:
+      - changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.image != 'false') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
