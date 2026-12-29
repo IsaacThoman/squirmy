@@ -149,12 +149,30 @@ export function startSpeaker(options: SpeakerOptions): Speaker {
       client.forgetPlayback()
     }
   }
-  const loadSettings = () => api.userdata.settings().then(applySettings, (error: unknown) => onLog('Could not read the account’s settings', error))
+  let settingsGeneration = 0
+  const loadSettings = () => {
+    const generation = ++settingsGeneration
+    return api.userdata.settings().then(
+      settings => {
+        if (generation === settingsGeneration) applySettings(settings)
+      },
+      (error: unknown) => {
+        if (generation === settingsGeneration) onLog('Could not read the account’s settings', error)
+      },
+    )
+  }
   const settingsKey = queryKeys.settings()[0]
-  socket.on('invalidate', ({ keys }) => {
+  const onInvalidate = ({ keys }: { keys: readonly (readonly unknown[])[] }) => {
     if (keys.some(key => key[0] === settingsKey)) void loadSettings()
+  }
+  const onConnect = () => void loadSettings()
+  socket.on('invalidate', onInvalidate)
+  socket.on('connect', onConnect)
+  cleanup.push(() => {
+    settingsGeneration++
+    socket.off('invalidate', onInvalidate)
+    socket.off('connect', onConnect)
   })
-  socket.on('connect', () => void loadSettings())
   // Socket.IO leaves a server-disconnected socket closed. Reauthenticate so a role
   // change rejoins the session and a revoked token sends the speaker back to pairing.
   const reconnect = (reason: string) => {

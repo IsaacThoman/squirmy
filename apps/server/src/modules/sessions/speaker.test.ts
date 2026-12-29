@@ -132,33 +132,41 @@ describe('a Squirmy speaker', () => {
     return client
   }
 
-  it('applies a phone quality change when replaying a recently heard song', async () => {
+  async function startQualityTest(id: string, trackCount: 1 | 2) {
     // Keep the speaker clock within the server's signed URL lifetime.
     time = Date.now()
     const { album } = await splitAlbum('flac')
     const { user, token } = await signIn('speaker')
     const phoneToken = (await createSession(db, { userId: user.id, clientKind: 'ios' })).token
-    const id = 'speaker-quality-test'
     const { speaker: living, sink } = speaker(token, id)
     const remote = phone(phoneToken)
     await eventually(() => expect(remote.getSnapshot().devices.some((device) => device.id === id)).toBe(true))
     const song: SessionCommand = {
-      type: 'playTracks', tracks: [{ trackId: album.tracks[0]!.recordingId, albumId: album.albumId, durationMs: 0 }],
+      type: 'playTracks',
+      tracks: album.tracks.slice(0, trackCount).map((track) => ({ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 })),
       seed: 1, context: { type: 'album', id: album.albumId, title: album.title },
     }
     remote.dispatch({ type: 'setAutoplay', value: false })
     remote.dispatch(song)
     remote.dispatch({ type: 'transfer', deviceId: id, play: true })
     await eventually(() => expect(sink.isOpen).toBe(true))
+    async function changeQuality() {
+      const response = await app.inject({
+        method: 'PATCH', url: '/api/v1/me/settings', headers: { authorization: `Bearer ${phoneToken}` },
+        payload: { qualityWifi: 'high', normalization: 'off' },
+      })
+      expect(response.statusCode).toBe(200)
+    }
+    return { living, sink, remote, song, changeQuality }
+  }
+
+  it('applies a phone quality change when replaying a recently heard song', async () => {
+    const { living, sink, remote, song, changeQuality } = await startQualityTest('speaker-quality-test', 1)
     const first = living.client.getSnapshot().signal!
     expect(first.delivery.profile).toBe('original')
     expect(first.normalization.mode).toBe('auto')
 
-    const response = await app.inject({
-      method: 'PATCH', url: '/api/v1/me/settings', headers: { authorization: `Bearer ${phoneToken}` },
-      payload: { qualityWifi: 'high', normalization: 'off' },
-    })
-    expect(response.statusCode).toBe(200)
+    await changeQuality()
     // Normalization and quality arrive together. The current stream should keep playing.
     await eventually(() => expect(living.client.getSnapshot().signal?.normalization.mode).toBe('off'))
     expect(living.client.getSnapshot().signal?.delivery.profile).toBe('original')
@@ -172,6 +180,61 @@ describe('a Squirmy speaker', () => {
     })
     expect(living.client.getSnapshot().signal?.delivery.profile).toBe('opus_mp4_192')
     await eventually(() => expect(sink.opens).toHaveLength(2))
+  })
+
+  async function startQualityRace(id: string, trackCount: 1 | 2) {
+    const realFetch = globalThis.fetch
+    const gates: (() => void)[] = []
+    let playbackRequests = 0
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const { pathname } = new URL(typeof input === 'string' || input instanceof URL ? input : input.url)
+      if (pathname.endsWith('/playback')) playbackRequests++
+      const response = await realFetch(input, init)
+      if (pathname !== '/api/v1/me/settings') return response
+      // Read the original settings before changing them. Delay delivery to the speaker only.
+      const body = await response.text()
+      await new Promise<void>((resolve) => gates.push(resolve))
+      return new Response(body, { status: response.status, headers: response.headers })
+    })
+    onTestFinished(() => {
+      for (const open of gates) open()
+      spy.mockRestore()
+    })
+    const { living, remote, song, changeQuality } = await startQualityTest(id, trackCount)
+    await eventually(() => expect(gates).toHaveLength(1))
+    await changeQuality()
+    await eventually(() => expect(gates).toHaveLength(2))
+    async function release(index: number) {
+      gates[index]!()
+      // Allow the response and its promise continuations to drain before observing the client.
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+    return { living, remote, song, release, requests: () => playbackRequests }
+  }
+
+  it('ignores an older settings response that resolves after a newer quality change', async () => {
+    const { living, remote, song, release } = await startQualityRace('speaker-settings-order-test', 1)
+    const first = living.client.getSnapshot().signal!
+    await release(1)
+    await eventually(() => expect(living.client.getSnapshot().signal?.normalization.mode).toBe('off'))
+    await release(0)
+    remote.dispatch(song)
+    await eventually(() => expect(living.client.getSnapshot().signal?.entryId ?? first.entryId).not.toBe(first.entryId))
+    expect(living.client.getSnapshot().signal?.delivery.profile).toBe('opus_mp4_192')
+    expect(living.client.getSnapshot().signal?.normalization.mode).toBe('off')
+  })
+
+  it('ignores a pending settings response that resolves after stop()', async () => {
+    const preload = vi.spyOn(PcmEngine.prototype, 'preload')
+    onTestFinished(() => { preload.mockRestore() })
+    const { living, release, requests } = await startQualityRace('speaker-settings-stop-test', 2)
+    await eventually(() => expect(preload).toHaveBeenCalledTimes(1))
+    living.stop()
+    const playbackBefore = requests()
+    const preloadBefore = preload.mock.calls.length
+    await release(1)
+    expect(requests()).toBe(playbackBefore)
+    expect(preload).toHaveBeenCalledTimes(preloadBefore)
   })
 
   /** Moves the shared clock in small steps, letting the real decoders and sockets keep up. */
