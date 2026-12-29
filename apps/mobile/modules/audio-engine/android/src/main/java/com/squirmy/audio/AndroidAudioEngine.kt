@@ -53,6 +53,12 @@ internal data class StatusSnapshot(
   )
 }
 
+internal data class PendingResume(
+  val requestId: String,
+  val account: String?,
+  val entryId: String,
+)
+
 @UnstableApi
 internal class AndroidAudioEngine private constructor(private val context: Context) {
   companion object {
@@ -108,16 +114,34 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     }
 
   val recent = RecentSession(context)
+  private var resumeRequestSeq = 0L
+  @Volatile internal var pendingResume: PendingResume? = null
+    private set
   @Volatile var activityResume: Map<String, String>? = null
-  @Volatile var resuming = false
+  val resuming: Boolean get() = pendingResume != null
   var sessionAttached = false
     private set
+
+  internal fun beginPendingResume(account: String?, entryId: String): String {
+    val id = (++resumeRequestSeq).toString()
+    pendingResume = PendingResume(id, account, entryId)
+    return id
+  }
+
+  internal fun clearPendingResume(requestId: String? = null): Boolean {
+    val currentPending = pendingResume ?: return false
+    if (requestId != null && currentPending.requestId != requestId) return false
+    pendingResume = null
+    service?.updateResumeTimeout()
+    service?.refreshPlayer()
+    return true
+  }
 
   fun hasPendingActivityResume(): Boolean =
     activityResume != null || service?.hasResumeRoot == true
 
   internal fun hasActivePlayRequest(): Boolean {
-    if (resuming) return true
+    if (resuming && !held) return true
     val player = existingPlayer ?: return false
     if (!player.playWhenReady || focusInterrupted ||
       player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
@@ -280,6 +304,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
 
   fun forgetSession() {
     activityResume = null
+    clearPendingResume()
     recent.select(null)
     detachSession()
     service?.stopSelf()
@@ -368,24 +393,30 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
           if (this@Deck !== deck || playWhenReady) return
           if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
             reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+            val entryId = current?.item?.entryId
+              ?: (if (held) heldEntryId ?: pendingResume?.entryId else null)
+              ?: shownEntryId()
+            if (held) clearPendingResume()
             cancelOverlap()
-            shownEntryId()?.let { emit("interrupted", mapOf("entryId" to it)) }
+            entryId?.let { emit("interrupted", mapOf("entryId" to it)) }
           }
         }
 
         override fun onPlaybackSuppressionReasonChanged(reason: Int) {
           if (this@Deck !== deck) return
-          val entry = current ?: return
+          val entryId = current?.item?.entryId
+            ?: if (held) heldEntryId ?: pendingResume?.entryId ?: shownEntryId() else null
           if (reason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
+            if (current == null && !held) return
             // ExoPlayer keeps playWhenReady set and regains focus itself. JS's mirrored
             // pause must leave this request in place so Android can signal the resume.
             focusInterrupted = true
             cancelOverlap()
-            emit("interrupted", mapOf("entryId" to entry.item.entryId))
+            entryId?.let { emit("interrupted", mapOf("entryId" to it)) }
           } else if (focusInterrupted) {
             focusInterrupted = false
-            if (player.playWhenReady && reason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
-              emit("resumed", mapOf("entryId" to entry.item.entryId))
+            if (entryId != null && player.playWhenReady && reason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+              emit("resumed", mapOf("entryId" to entryId))
             }
           }
         }
@@ -394,7 +425,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   }
 
   fun load(item: AudioItem) {
-    if (item.autoplay) resuming = false
+    if (item.autoplay) pendingResume = null
     cancelOverlap()
     val player = ensureDeck().player
     player.stop()
@@ -436,8 +467,11 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   }
 
   fun play() {
-    resuming = false
-    if (current == null && !held) return
+    if (current == null && !held) {
+      clearPendingResume()
+      return
+    }
+    pendingResume = null
     ensureService()
     val player = ensureDeck().player
     if (player.playbackState == Player.STATE_IDLE) {
@@ -450,8 +484,10 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   }
 
   fun pause() {
+    val wasTryingToPlay = deck?.player?.playWhenReady == true
     if (!focusInterrupted) deck?.player?.pause()
     standby?.player?.pause()
+    if (!focusInterrupted && (held || wasTryingToPlay)) clearPendingResume()
     updateStatus()
   }
 
@@ -544,15 +580,20 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   fun hold(hold: Boolean) {
     if (held == hold) return
     held = hold
-    if (current != null) return
+    if (current != null) {
+      if (!hold) clearPendingResume()
+      return
+    }
     if (hold) startSilence()
     else {
+      focusInterrupted = false
       heldEntryId = null
       heldMetadata = null
       deck?.player?.let {
         it.stop()
         it.clearMediaItems()
       }
+      clearPendingResume()
       service?.refreshLibrary()
     }
   }

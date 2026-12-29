@@ -11,6 +11,7 @@ const model = vi.hoisted(() => ({
   external: true, read: vi.fn<(index: LibraryIndex) => Promise<boolean>>(), fileAllowed: vi.fn(), stop: vi.fn(),
   account: 'signed in', offline: false, connection: 'connecting', owner: null as string | null, entry: 'saved song',
   resumeHere: vi.fn(() => true), settled: vi.fn(async () => true), release: vi.fn(), startTask: vi.fn(), takeResume: vi.fn(),
+  clearPending: vi.fn(),
 }));
 const song = track('saved', null);
 vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
@@ -22,7 +23,9 @@ vi.mock('../downloads/database', () => ({}));
 vi.mock('../downloads/files', () => ({}));
 vi.mock('../streamingCache/context', () => ({ useStreamingCache: () => ({ savedTrack: () => song }) }));
 vi.mock('./engine', () => ({}));
-vi.mock('../../modules/audio-engine', () => ({ default: { startMediaResumeTask: model.startTask, takeActivityResume: model.takeResume } }));
+vi.mock('../../modules/audio-engine', () => ({ default: {
+  startMediaResumeTask: model.startTask, takeActivityResume: model.takeResume, clearPendingMediaResume: model.clearPending,
+} }));
 vi.mock('../account/AccountProvider', async () => ({
   AccountProvider: (await import('react')).Fragment, createQueryClient: () => new QueryClient(), useAccountKey: () => model.account,
   useAccount: () => ({ state: { status: 'signedIn', server: { url: 'https://music.example', external: model.external }, user: { id: 'user' } } }),
@@ -55,9 +58,10 @@ vi.mock('../playback', async () => {
   };
 });
 
-const card = () => createElement(MediaResumeRoot, { account: 'signed in', entryId: 'saved song' });
+const card = (requestId = 'req-1') => createElement(MediaResumeRoot, { account: 'signed in', entryId: 'saved song', requestId });
 beforeEach(() => {
   vi.clearAllMocks();
+  model.resumeHere.mockReturnValue(true);
   Object.assign(model, { external: true, connection: 'connecting', offline: false, owner: null, account: 'signed in', entry: 'saved song' });
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
@@ -70,6 +74,7 @@ it('opens the socket, waits for the account and entry, and resumes once per syst
   model.connection = 'online';
   await act(async () => view.rerender(card()));
   expect(model.resumeHere).toHaveBeenCalledOnce();
+  expect(model.clearPending).not.toHaveBeenCalled();
   expect(model.release).toHaveBeenCalledOnce();
   view.rerender(card());
   expect(model.resumeHere).toHaveBeenCalledOnce();
@@ -78,12 +83,56 @@ it('opens the socket, waits for the account and entry, and resumes once per syst
 });
 
 it.each([{ account: 'another account' }, { owner: 'another phone' }, { entry: 'a new song' }])(
-  'ignores a stale resumption card with %o', change => {
+  'ignores a stale resumption card with %o and clears its pending native intent', change => {
     Object.assign(model, { connection: 'online' }, change);
-    render(card());
+    render(card('req-stale'));
     expect(model.resumeHere).not.toHaveBeenCalled();
+    expect(model.clearPending).toHaveBeenCalledExactlyOnceWith('req-stale');
   },
 );
+
+it('clears pending native intent on refusal or startup timeout, without clearing on offline accept or handoff unmount', async () => {
+  vi.useFakeTimers();
+  // 1. Refused resumeHere() clears pending intent.
+  model.connection = 'online';
+  model.resumeHere.mockReturnValueOnce(false);
+  const refused = render(card('req-refused'));
+  expect(model.clearPending).toHaveBeenCalledExactlyOnceWith('req-refused');
+  refused.unmount();
+  model.resumeHere.mockClear();
+  model.clearPending.mockClear();
+
+  // 2. Startup timeout before connecting clears pending intent.
+  model.connection = 'connecting';
+  const timedOut = render(card('req-timeout'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+  expect(model.clearPending).toHaveBeenCalledExactlyOnceWith('req-timeout');
+  timedOut.unmount();
+  model.clearPending.mockClear();
+
+  // 3. Offline accepted resume does NOT clear pending intent.
+  model.offline = true;
+  const offlineAccepted = render(card('req-offline'));
+  expect(model.resumeHere).toHaveBeenCalledOnce();
+  expect(model.clearPending).not.toHaveBeenCalled();
+  offlineAccepted.unmount();
+  model.resumeHere.mockClear();
+  model.clearPending.mockClear();
+
+  // 4. Unmounting before resolution (e.g. foreground handoff) does NOT clear pending intent.
+  model.offline = false;
+  const handedOff = render(card('req-handoff'));
+  handedOff.unmount();
+  expect(model.clearPending).not.toHaveBeenCalled();
+
+  // 5. Foreground ActivityResume declining a stale request does NOT clear a headless request.
+  model.connection = 'online';
+  model.entry = 'a new song';
+  model.takeResume.mockReturnValueOnce({ account: 'signed in', entryId: 'saved song' });
+  await act(async () => { render(createElement(ActivityResume)); });
+  expect(model.resumeHere).not.toHaveBeenCalled();
+  expect(model.clearPending).not.toHaveBeenCalled();
+});
 
 it('continues system-started playback on foreground handoff and keeps an ordinary launch paused', async () => {
   model.connection = 'online';

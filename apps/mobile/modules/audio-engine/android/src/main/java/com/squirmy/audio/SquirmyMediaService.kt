@@ -55,18 +55,21 @@ class SquirmyMediaService : MediaLibraryService() {
   // across that handoff only; opening the app after a pause, end or interruption must stay paused.
   internal fun handOffToActivity() {
     if (resumeRoot == null) return
-    val account = engine.recent.account
-    val id = engine.shownEntryId()
-    if (account != null && id != null && engine.hasActivePlayRequest()) {
-      engine.activityResume = mapOf("account" to account, "entryId" to id)
+    if (engine.hasActivePlayRequest()) {
+      val pending = engine.pendingResume
+      val account = if (pending != null) pending.account else engine.recent.account
+      val id = pending?.entryId ?: engine.shownEntryId()
+      if (account != null && id != null) {
+        engine.activityResume = mapOf("account" to account, "entryId" to id)
+      }
     }
     stopResumeRoot()
   }
 
   internal fun stopResumeRoot() {
-    resumeTimeout.clear()
-    engine.resuming = false
     hasResumeRoot = false
+    resumeTimeout.clear()
+    engine.clearPendingResume()
     resumeRoot?.stop()
     resumeRoot = null
     player.refresh()
@@ -163,11 +166,13 @@ class SquirmyMediaService : MediaLibraryService() {
       if (isForPlayback && !engine.sessionAttached && resumeRoot == null) {
         val host = (application as ReactApplication).reactHost
           ?: return Futures.immediateFailedFuture(IllegalStateException("No playback host"))
+        val account = engine.recent.account
+        val requestId = engine.beginPendingResume(account, item.mediaId)
         val request = Bundle().apply {
-          putString("account", engine.recent.account)
+          putString("account", account)
           putString("entryId", item.mediaId)
+          putString("requestId", requestId)
         }
-        engine.resuming = true
         hasResumeRoot = true
         player.refresh()
         updateResumeTimeout()

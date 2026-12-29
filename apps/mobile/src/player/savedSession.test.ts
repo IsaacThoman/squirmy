@@ -4,10 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { loadSession, sessionSaver } from './savedSession';
 
 const storage = vi.hoisted(() => new Map<string, unknown>());
+const writeSync = vi.hoisted(() => vi.fn((key: string, value: unknown) => storage.set(key, structuredClone(value))));
 const write = vi.hoisted(() => vi.fn((key: string, value: unknown) => storage.set(key, structuredClone(value))));
 vi.mock('../data/accountStorage', () => ({
   accountItem: (name: string, account: string) => ({
     read: () => storage.get(name + account),
+    write: (value: unknown) => writeSync(name + account, value),
     writeAsync: (value: unknown) => write(name + account, value),
   }),
 }));
@@ -31,5 +33,7 @@ describe('offline queue summaries', () => {
     expect(loadSession('profile')?.tracks[0]?.liked).toBe(true);
     save();
     expect(write.mock.calls.filter(([key]) => key === 'sessionQueueprofile')).toHaveLength(2);
+    save(true);
+    expect(writeSync.mock.calls.filter(([key]) => key === 'sessionprofile')).toHaveLength(1);
   });
 });

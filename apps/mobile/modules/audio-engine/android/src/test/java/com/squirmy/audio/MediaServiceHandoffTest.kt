@@ -1,8 +1,10 @@
 package com.squirmy.audio
 
+import android.app.Application
 import android.content.Context
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Bundle
 import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.DeviceInfo
@@ -20,6 +22,10 @@ import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSession
+import com.facebook.react.ReactApplication
+import com.facebook.react.ReactHost
 import com.facebook.react.interfaces.fabric.ReactSurface
 import java.io.File
 import java.io.FileOutputStream
@@ -37,6 +43,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.ArgumentCaptor
+import org.mockito.ArgumentMatchers.any
+import org.mockito.ArgumentMatchers.eq
 import org.mockito.Mockito.RETURNS_SELF
 import org.mockito.Mockito.atLeastOnce
 import org.mockito.Mockito.mock
@@ -51,23 +59,44 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 
+class TestReactApplication : Application(), ReactApplication {
+  override var reactHost: ReactHost? = null
+}
+
 @UnstableApi
 @RunWith(RobolectricTestRunner::class)
-@Config(manifest = Config.NONE, sdk = [35])
+@Config(application = TestReactApplication::class, manifest = Config.NONE, sdk = [35])
 class MediaServiceHandoffTest {
   private lateinit var service: SquirmyMediaService
   private lateinit var engine: AndroidAudioEngine
+  private lateinit var reactHost: ReactHost
   private lateinit var surface: ReactSurface
+  private val createdBundles = mutableListOf<Bundle>()
   private val tempFiles = mutableListOf<File>()
 
   @Before fun setUp() {
     ReflectionHelpers.setStaticField(AndroidAudioEngine::class.java, "instance", null)
-    val ctx = RuntimeEnvironment.getApplication()
-    ctx.getSharedPreferences("media-resumption", Context.MODE_PRIVATE).edit().clear().commit()
-    service = Robolectric.buildService(SquirmyMediaService::class.java).create().get()
-    engine = AndroidAudioEngine.get(ctx)
+    val app = RuntimeEnvironment.getApplication() as TestReactApplication
+    app.getSharedPreferences("media-resumption", Context.MODE_PRIVATE).edit().clear().commit()
+    reactHost = mock(ReactHost::class.java)
+    app.reactHost = reactHost
     surface = mock(ReactSurface::class.java)
-    engine.attachSession("acct-1")
+    `when`(reactHost.createSurface(anyNonNull(app), eqNonNull("SquirmyMediaResume"), any())).thenAnswer { invocation ->
+      invocation.getArgument<Bundle?>(2)?.let { createdBundles.add(Bundle(it)) }
+      surface
+    }
+    service = Robolectric.buildService(SquirmyMediaService::class.java).create().get()
+    engine = AndroidAudioEngine.get(app)
+  }
+
+  private fun <T> anyNonNull(fallback: T): T {
+    any<T>()
+    return fallback
+  }
+
+  private fun <T> eqNonNull(value: T): T {
+    eq(value)
+    return value
   }
 
   @After fun tearDown() {
@@ -77,6 +106,7 @@ class MediaServiceHandoffTest {
     ReflectionHelpers.setStaticField(AndroidAudioEngine::class.java, "instance", null)
     for (file in tempFiles) file.delete()
     tempFiles.clear()
+    createdBundles.clear()
   }
 
   private fun writeQuietWav(name: String, durationMs: Int): File {
@@ -106,12 +136,21 @@ class MediaServiceHandoffTest {
       `when`(gain).thenReturn(1.0)
     }
 
-  private fun beginHeadlessResumption(entryId: String) {
+  /** Starts headless resumption through the real MediaLibrarySession.Callback.onPlaybackResumption path. */
+  private fun beginHeadlessResumption(entryId: String, account: String = "acct-1", attach: Boolean = true): Bundle {
+    engine.detachSession()
+    engine.recent.select(account)
     engine.recent.update(entryId, NowPlayingItem(title = "Song", durationMs = 5_000.0), 0L)
-    engine.resuming = true
-    ReflectionHelpers.setField(service, "resumeRoot", surface)
-    ReflectionHelpers.setField(service, "hasResumeRoot", true)
-    service.updateResumeTimeout()
+    val session = ReflectionHelpers.getField<MediaLibraryService.MediaLibrarySession>(service, "session")
+    val libraryClass = SquirmyMediaService::class.java.declaredClasses.first { it.simpleName == "Library" }
+    val ctor = libraryClass.getDeclaredConstructor(SquirmyMediaService::class.java).apply { isAccessible = true }
+    val callback = ctor.newInstance(service) as MediaLibraryService.MediaLibrarySession.Callback
+    val controller = mock(MediaSession.ControllerInfo::class.java)
+    callback.onPlaybackResumption(session, controller, true).get()
+    assertTrue(service.hasResumeRoot)
+    assertTrue(engine.resuming)
+    if (attach) engine.attachSession(account)
+    return createdBundles.last()
   }
 
   private fun audioManager(): AudioManager =
@@ -227,11 +266,95 @@ class MediaServiceHandoffTest {
     assertTrue(resumed.isEmpty())
   }
 
-  @Test fun doesNotResumeWhileHeldSilenceIsTransientlyInterrupted() {
-    beginHeadlessResumption("entry-held-int")
-    engine.resuming = false
+  @Test fun doesNotResumeAfterColdStartHoldIsCancelled() {
+    beginHeadlessResumption("entry-cold-hold-cancel")
+    assertTrue("First-track cold hold runs while resuming is still true", engine.resuming)
     engine.hold(true)
     val player = requireNotNull(engine.existingPlayer)
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && player.isPlaying }
+
+    engine.hold(false)
+    drain(player)
+
+    assertEquals(Player.STATE_IDLE, player.playbackState)
+    service.handOffToActivity()
+
+    assertNull(engine.activityResume)
+    assertFalse(service.hasResumeRoot)
+  }
+
+  @Test fun doesNotResumeDuringColdStartHoldFocusInterruptionsAndPause() {
+    // 1. Transient focus loss during first-track cold hold (resuming still true).
+    beginHeadlessResumption("entry-cold-int")
+    val interrupted = mutableListOf<String>()
+    val resumed = mutableListOf<String>()
+    engine.listeners.add { event, payload ->
+      if (event == "interrupted") interrupted.add(payload["entryId"] as String)
+      if (event == "resumed") resumed.add(payload["entryId"] as String)
+    }
+    engine.hold(true)
+    val player = requireNotNull(engine.existingPlayer)
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && player.isPlaying }
+
+    val transientListener = focusListener()
+    transientListener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+    pumpUntil(player) {
+      player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+    }
+    assertTrue("Mid-hold transient focus loss must emit interrupted so JS pauses session.playing", interrupted.contains("entry-cold-int"))
+    assertFalse("Handoff before JS hold(false) must still see inactive request", engine.hasActivePlayRequest())
+
+    service.handOffToActivity()
+    assertNull(engine.activityResume)
+    assertFalse(service.hasResumeRoot)
+
+    engine.hold(false)
+    engine.stop()
+    drain(player)
+    transientListener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+    drain(player)
+    assertTrue(resumed.isEmpty())
+
+    // 2. Permanent focus loss during first-track cold hold.
+    interrupted.clear()
+    beginHeadlessResumption("entry-cold-perm")
+    engine.hold(true)
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && player.isPlaying }
+    focusListener().onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+    pumpUntil(player) { !player.playWhenReady }
+    assertTrue(interrupted.contains("entry-cold-perm"))
+    service.handOffToActivity()
+    assertNull(engine.activityResume)
+    engine.hold(false)
+    drain(player)
+
+    // 3. Explicit pause during first-track cold hold.
+    beginHeadlessResumption("entry-cold-pause")
+    engine.hold(true)
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && player.isPlaying }
+    engine.pause()
+    drain(player)
+    service.handOffToActivity()
+    assertNull(engine.activityResume)
+    engine.hold(false)
+    drain(player)
+  }
+
+  @Test fun emitsInterruptedAndDoesNotResumeOnBetweenTrackMidHoldTransientFocusLoss() {
+    beginHeadlessResumption("entry-track-1")
+    val wav = writeQuietWav("handoff-between.wav", 3_000)
+    engine.load(audioItem("entry-track-1", Uri.fromFile(wav).toString(), autoplay = true))
+    val player = requireNotNull(engine.existingPlayer)
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && player.isPlaying }
+
+    // Track 1 stops and track 2 enters preparing/resolve hold with session.playing == true.
+    val interrupted = mutableListOf<String>()
+    engine.listeners.add { event, payload ->
+      if (event == "interrupted") interrupted.add(payload["entryId"] as String)
+    }
+    engine.stop()
+    engine.hold(true)
+    engine.setMetadata("entry-track-2", NowPlayingItem(title = "Track 2", durationMs = 4_000.0))
     pumpUntil(player) { player.playbackState == Player.STATE_READY && player.isPlaying }
 
     focusListener().onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
@@ -239,31 +362,98 @@ class MediaServiceHandoffTest {
       player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
     }
 
-    assertTrue(player.playWhenReady)
+    assertTrue(interrupted.contains("entry-track-2"))
+    service.handOffToActivity()
+    assertNull(engine.activityResume)
+    engine.hold(false)
+    drain(player)
+  }
+
+  @Test fun doesNotMintNewEntryWhenRecentSwitchesBeforeResumeDeclines() {
+    beginHeadlessResumption("entry-old", account = "acct-1")
+    // JS followRecentSession replaces recent with a paused newer entry (or another account
+    // attaches) before Resume declines the cold-start request for the original entry.
+    engine.recent.update("entry-new", NowPlayingItem(title = "New Song", durationMs = 4_000.0), 1_000L)
+    engine.attachSession("acct-2")
+    engine.recent.update("entry-other-acct", NowPlayingItem(title = "Other", durationMs = 4_000.0), 500L)
+
     service.handOffToActivity()
 
-    assertNull(engine.activityResume)
+    assertEquals(mapOf("account" to "acct-1", "entryId" to "entry-old"), engine.activityResume)
     assertFalse(service.hasResumeRoot)
   }
 
-  @Test fun doesNotResumeAfterPausedHeldSilence() {
-    beginHeadlessResumption("entry-held-paused")
-    engine.resuming = false
-    engine.hold(true)
+  @Test fun clearsDeclinedColdStartWithoutAffectingNewerSurfaceOrAcceptedPlayback() {
+    // 1. Declining the active cold start clears pending intent so handoff stays paused
+    // even if recent switched to a paused new entry and initial restore loaded it paused.
+    val firstProps = beginHeadlessResumption("entry-old", account = "acct-1")
+    val firstRequestId = requireNotNull(firstProps.getString("requestId"))
+    engine.recent.update("entry-new", NowPlayingItem(title = "New Song", durationMs = 4_000.0), 1_000L)
+    val wav = writeQuietWav("handoff-decline.wav", 3_000)
+    engine.load(audioItem("entry-new", Uri.fromFile(wav).toString(), autoplay = false))
     val player = requireNotNull(engine.existingPlayer)
-    pumpUntil(player) { player.playbackState == Player.STATE_READY && player.playWhenReady }
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && !player.playWhenReady }
 
-    engine.hold(false)
-    shadowOf(player.playbackLooper).idle()
-    shadowOf(Looper.getMainLooper()).idle()
-
-    assertEquals(Player.STATE_IDLE, player.playbackState)
-    assertTrue("ExoPlayer.stop() retains playWhenReady=true in STATE_IDLE", player.playWhenReady)
-
+    assertTrue(engine.clearPendingResume(firstRequestId))
+    assertFalse(engine.resuming)
     service.handOffToActivity()
-
     assertNull(engine.activityResume)
     assertFalse(service.hasResumeRoot)
+
+    // 2. A stale clear from an earlier surface must not clear a newer surface's pending intent.
+    val secondProps = beginHeadlessResumption("entry-surface-2", account = "acct-1")
+    val secondRequestId = requireNotNull(secondProps.getString("requestId"))
+    assertFalse(engine.clearPendingResume(firstRequestId))
+    assertTrue(engine.resuming)
+    service.handOffToActivity()
+    assertEquals(mapOf("account" to "acct-1", "entryId" to "entry-surface-2"), engine.activityResume)
+    engine.activityResume = null
+
+    // 3. A stale clear arriving after playback was accepted must not affect active playback.
+    val thirdProps = beginHeadlessResumption("entry-old-3", account = "acct-1")
+    val thirdRequestId = requireNotNull(thirdProps.getString("requestId"))
+    engine.recent.update("entry-accepted", NowPlayingItem(title = "Accepted", durationMs = 3_000.0), 0L)
+    engine.load(audioItem("entry-accepted", Uri.fromFile(wav).toString(), autoplay = true))
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && player.isPlaying }
+    assertFalse(engine.clearPendingResume(thirdRequestId))
+    assertFalse(engine.clearPendingResume(secondRequestId))
+    service.handOffToActivity()
+    assertEquals(mapOf("account" to "acct-1", "entryId" to "entry-accepted"), engine.activityResume)
+  }
+
+  @Test fun resumesColdStartActiveHoldInitialRestoreAndKeeps30sTimeout() {
+    // 1. Valid active cold hold hands off original entry.
+    beginHeadlessResumption("entry-cold-hold")
+    engine.hold(true)
+    val player = requireNotNull(engine.existingPlayer)
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && player.isPlaying }
+    service.handOffToActivity()
+    assertEquals(mapOf("account" to "acct-1", "entryId" to "entry-cold-hold"), engine.activityResume)
+    engine.activityResume = null
+    engine.hold(false)
+    drain(player)
+
+    // 2. Initial paused restore (load(autoplay=false)) and idempotent pause/stop during hello keep pending cold startup.
+    beginHeadlessResumption("entry-restore")
+    val wav = writeQuietWav("handoff-restore.wav", 3_000)
+    engine.load(audioItem("entry-restore", Uri.fromFile(wav).toString(), autoplay = false))
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && !player.playWhenReady }
+    engine.pause()
+    drain(player)
+    service.handOffToActivity()
+    assertEquals(mapOf("account" to "acct-1", "entryId" to "entry-restore"), engine.activityResume)
+    engine.activityResume = null
+    engine.stop()
+    drain(player)
+
+    // 3. Unanswered cold start still times out after 30s even while holding silence.
+    beginHeadlessResumption("entry-timeout")
+    engine.hold(true)
+    pumpUntil(player) { player.playbackState == Player.STATE_READY && player.isPlaying }
+    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(31))
+    assertFalse(service.hasResumeRoot)
+    engine.hold(false)
+    drain(player)
   }
 
   @Test fun doesNotResumeAfterUnrecoverableError() {
@@ -305,8 +495,7 @@ class MediaServiceHandoffTest {
     engine.load(audioItem("entry-pause", Uri.fromFile(wav).toString(), autoplay = true))
     pumpUntil(player) { player.playbackState == Player.STATE_READY && player.isPlaying }
     engine.pause()
-    shadowOf(player.playbackLooper).idle()
-    shadowOf(Looper.getMainLooper()).idle()
+    drain(player)
 
     service.handOffToActivity()
     assertNull(engine.activityResume)
@@ -322,19 +511,7 @@ class MediaServiceHandoffTest {
     verify(surface).stop()
   }
 
-  @Test fun resumesActivePlayback() {
-    beginHeadlessResumption("entry-active")
-    val wav = writeQuietWav("handoff-active.wav", 3_000)
-    engine.load(audioItem("entry-active", Uri.fromFile(wav).toString(), autoplay = true))
-    val player = requireNotNull(engine.existingPlayer)
-    pumpUntil(player) { player.playbackState == Player.STATE_READY && player.isPlaying }
-
-    service.handOffToActivity()
-
-    assertEquals(mapOf("account" to "acct-1", "entryId" to "entry-active"), engine.activityResume)
-  }
-
-  @Test fun resumesWhileBufferingAfterLoad() {
+  @Test fun resumesActivePlaybackAndBuffering() {
     beginHeadlessResumption("entry-buf")
     val wav = writeQuietWav("handoff-buf.wav", 3_000)
     engine.load(audioItem("entry-buf", Uri.fromFile(wav).toString(), autoplay = true))
@@ -345,20 +522,15 @@ class MediaServiceHandoffTest {
     assertTrue(player.playWhenReady)
 
     service.handOffToActivity()
-
     assertEquals(mapOf("account" to "acct-1", "entryId" to "entry-buf"), engine.activityResume)
-  }
+    engine.activityResume = null
 
-  @Test fun resumesActiveHeldSilence() {
-    beginHeadlessResumption("entry-holding")
-    engine.resuming = false
-    engine.hold(true)
-    val player = requireNotNull(engine.existingPlayer)
+    beginHeadlessResumption("entry-active")
+    engine.load(audioItem("entry-active", Uri.fromFile(wav).toString(), autoplay = true))
     pumpUntil(player) { player.playbackState == Player.STATE_READY && player.isPlaying }
 
     service.handOffToActivity()
-
-    assertEquals(mapOf("account" to "acct-1", "entryId" to "entry-holding"), engine.activityResume)
+    assertEquals(mapOf("account" to "acct-1", "entryId" to "entry-active"), engine.activityResume)
   }
 
   @Test fun resumesAfterTransientFocusReturnsBeforeHandoff() {

@@ -10,7 +10,7 @@ import { useLibraryStore } from '../library-store/hooks';
 import { PlaybackProvider, usePlaybackActions, useSessionRuntime, useSessionSelection } from '../playback';
 import { StreamingCacheProvider } from '../streamingCache/StreamingCacheProvider';
 
-type ResumeRequest = { account: string; entryId: string };
+type ResumeRequest = { account: string; entryId: string; requestId?: string };
 
 // React Native suspends JS timers without a foreground Activity or a running headless task.
 // This task lasts as long as the playback surface, including reconnects between songs.
@@ -76,15 +76,32 @@ function Resume(request: ResumeRequest) {
   useEffect(() => {
     if (!waiting) return;
     const release = holdOpen();
-    const timeout = setTimeout(() => setWaiting(false), 15000);
+    const timeout = setTimeout(() => {
+      if (!handled.current) {
+        handled.current = true;
+        if (request.requestId) NativeAudio?.clearPendingMediaResume?.(request.requestId);
+      }
+      setWaiting(false);
+    }, 15000);
     return () => { clearTimeout(timeout); release(); };
-  }, [waiting, holdOpen]);
+  }, [waiting, holdOpen, request.requestId]);
   useEffect(() => {
-    if (!waiting || handled.current || !runtime || (!offline && !connected) || account !== request.account) return;
+    if (!waiting || handled.current) return;
+    if (account !== null && account !== request.account) {
+      handled.current = true;
+      if (request.requestId) NativeAudio?.clearPendingMediaResume?.(request.requestId);
+      setWaiting(false);
+      return;
+    }
+    if (!runtime || (!offline && !connected) || account !== request.account) return;
     handled.current = true;
-    if (id === request.entryId && resumeHere() && connected) {
-      void runtime.settled('playback', 15_000).then(() => setWaiting(false));
-    } else setWaiting(false);
-  }, [account, connected, id, offline, request.account, request.entryId, resumeHere, runtime, waiting]);
+    if (id === request.entryId && resumeHere()) {
+      if (connected) void runtime.settled('playback', 15_000).then(() => setWaiting(false));
+      else setWaiting(false);
+    } else {
+      if (request.requestId) NativeAudio?.clearPendingMediaResume?.(request.requestId);
+      setWaiting(false);
+    }
+  }, [account, connected, id, offline, request.account, request.entryId, request.requestId, resumeHere, runtime, waiting]);
   return null;
 }
