@@ -436,6 +436,8 @@ export class SessionClient {
   private takeover: string | null = null
   private preparation: SessionHandoffPrepare | null = null
   private preloadTrackId: string | null = null
+  /** Retry the same target without losing track of the buffer the engine can still play. */
+  private refreshPreload = false
   /** Bumped each time the preload is aimed; a resolve begun for an earlier aim is dropped. */
   private preloadToken = 0
   /** Bumped by `forgetPlayback`; a resolve begun before a forget of its track serves its load but is not kept. */
@@ -776,13 +778,14 @@ export class SessionClient {
       const matches = current && current.state === 'ready' && !current.blocked
         && (trackId !== undefined ? current.trackId === trackId : !options?.albumId || current.albumId === options.albumId)
       if (matches) {
-        this.preloadTarget = null
+        this.refreshPreload = true
+        this.preloadToken += 1
         void this.load(current)
         return
       }
     }
     if (trackId !== undefined && this.preloadTrackId !== trackId) return
-    this.preloadTarget = null
+    this.refreshPreload = true
     if (this.isActive()) this.preloadNext()
   }
 
@@ -1708,9 +1711,19 @@ export class SessionClient {
 
     const status = engine.getStatus()
     this.applyRate()
+    const waiting = status.state === 'loading' || status.state === 'buffering'
+    const running = status.state === 'playing' || waiting
     const trackChanged = this.loadedTrack !== null && this.loadedTrack.entryId === current.id && this.loadedTrack.trackId !== current.trackId
     const alreadyLoading = this.loadingTarget?.entryId === current.id && this.loadingTarget.trackId === current.trackId
     if (status.entryId !== current.id || trackChanged) {
+      // Jumping past the preload must disarm it before the new song's lookup.
+      // Keep it when the engine can promote it directly into the requested load.
+      if (this.preloadTarget !== null && (this.preloadTarget !== current.id || this.preloadTrackId !== current.trackId)) {
+        this.preloadToken += 1
+        this.preloadTarget = null
+        this.preloadTrackId = null
+        engine.preload(null)
+      }
       if (this.deferredRefusalEntryId === current.id && this.connection === 'online' && this.isOptimisticEntry(current.id)) return
       if (this.deferredRefusalEntryId === current.id) this.deferredRefusalEntryId = null
       // As for an engine error below: only play or a seek tries a refused entry again.
@@ -1718,6 +1731,8 @@ export class SessionClient {
       const fromStart = previous.current?.id === current.id && previous.current.state === 'preparing'
         && current.state === 'ready' && session.positionMs === 0
       if (retry && !alreadyLoading) void this.load(current, { fromStart })
+      // Until the new descriptor arrives, the old entry can still be audible.
+      if (!session.playing && running) engine.pause()
       return
     }
     if (status.state === 'error') {
@@ -1762,8 +1777,6 @@ export class SessionClient {
     }
     // A paused player can still be loading or buffering a seek. Tell it to start
     // once on resume, without replaying the command for ordinary buffer underruns.
-    const waiting = status.state === 'loading' || status.state === 'buffering'
-    const running = status.state === 'playing' || waiting
     if (session.playing && (!running || (waiting && !previous.playing))) engine.play()
     if (!session.playing && running) engine.pause()
     this.applyGain(current)
@@ -1794,6 +1807,7 @@ export class SessionClient {
     this.deferredRefusalEntryId = null
     this.preloadTarget = null
     this.preloadTrackId = null
+    this.refreshPreload = false
     this.gain = null
     this.fade = null
     this.lastReport = null
@@ -1871,6 +1885,8 @@ export class SessionClient {
       if (token === this.loadToken) this.clearDescribeStallTimer()
       if (token !== this.loadToken) return
       this.loadingTarget = null
+      // Returning to an already loaded entry starts no new lookup to supersede this one.
+      if (this.local.current?.id !== entry.id || this.local.current.trackId !== entry.trackId) return
       const refused = isRefusal(error)
       // Whatever the engine still holds is the entry before this one; it must not go on playing.
       if (engine.getStatus().entryId !== entry.id && engine.getStatus().state !== 'idle') engine.stop()
@@ -1967,11 +1983,22 @@ export class SessionClient {
     const next = peeked && peeked.playing && peeked.entry.id !== current.id && peeked.entry.state === 'ready' && !peeked.entry.blocked
       ? peeked.entry
       : null
-    if ((next?.id ?? null) === this.preloadTarget && (next?.trackId ?? null) === this.preloadTrackId) return
+    const changed = (next?.id ?? null) !== this.preloadTarget || (next?.trackId ?? null) !== this.preloadTrackId
+    if (!changed && !this.refreshPreload) return
+    // A gapless engine can advance before the replacement resolves, even if it never
+    // resolves. A preload promoted to current has already left the engine's next slot.
+    const obsolete = changed && this.preloadTarget !== null && this.preloadTarget !== current.id
+    this.refreshPreload = false
+    const token = ++this.preloadToken
+    if (!next || obsolete) {
+      // An engine already over the boundary can synchronously report the old
+      // preload as playing. Keep its identity until that callback has run.
+      engine.preload(null)
+      if (token !== this.preloadToken || this.local.current?.id !== current.id) return
+    }
     this.preloadTarget = next?.id ?? null
     this.preloadTrackId = next?.trackId ?? null
-    const token = ++this.preloadToken
-    if (!next) return engine.preload(null)
+    if (!next) return
     const nextFromManual = peeked!.fromManual
     this.describe(next).then(
       descriptor => {
@@ -1987,7 +2014,7 @@ export class SessionClient {
         // change would get the same one. It stays the target, so only a new target or
         // `forgetPlayback` asks again, and the entry's own load reports the refusal.
         if (isRefusal(error)) return
-        if (token === this.preloadToken && this.preloadTarget === next.id) this.preloadTarget = null
+        if (token === this.preloadToken && this.preloadTarget === next.id) this.refreshPreload = true
       },
     )
   }
