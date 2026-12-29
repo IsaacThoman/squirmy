@@ -272,7 +272,7 @@ jobs:
             runner: macos-26
           - platform: macOS
             arch: x64
-            runner: macos-26-intel
+            runner: macos-26
           - platform: Windows
             arch: x64
             runner: windows-2025
@@ -398,6 +398,7 @@ jobs:
             echo 'Forge did not produce Squirmy.app.' >&2
             exit 1
           fi
+          node packaging/macos/verify-macho-arch.mjs --arch "${{ matrix.arch }}" "${app_path}"
           codesign --verify --deep --strict --verbose=2 "${app_path}"
           spctl --assess --type execute --verbose=4 "${app_path}"
           xcrun stapler validate "${app_path}"

@@ -112,27 +112,15 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   macos:
-    name: macOS (${{ matrix.arch }})
+    name: macOS (arm64 + x64)
     needs: prepare
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-26
     timeout-minutes: 120
     environment:
       name: desktop-release
     permissions:
       contents: read
       id-token: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: darwin-arm64
-            arch: arm64
-            goarch: arm64
-            runner: macos-26
-          - target: darwin-x64
-            arch: x64
-            goarch: amd64
-            runner: macos-26-intel
     env:
       SQUIRMY_VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -156,16 +144,15 @@ jobs:
             apps/tray/go.sum
             packages/relay-go/go.sum
 
-      - name: Build Go tray binary
+      - name: Build Go tray binaries (arm64 and x64)
         shell: bash
         env:
           GOOS: darwin
-          GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: '1'
           UPDATE_PUBKEY: ${{ vars.SQUIRMY_UPDATE_PUBLIC_KEY }}
         run: |
           set -euo pipefail
-          mkdir -p dist/bin
+          mkdir -p dist/bin/darwin-arm64 dist/bin/darwin-x64
           pkg_dir="./cmd/squirmy-tray"
           if [[ ! -d "apps/tray/cmd/squirmy-tray" ]]; then
             pkg_dir="."
@@ -178,7 +165,8 @@ jobs:
 
           (
             cd apps/tray
-            go build -trimpath -ldflags "${ldflags}" -o "../../dist/bin/squirmy-tray" "${pkg_dir}"
+            GOARCH=arm64 go build -trimpath -ldflags "${ldflags}" -o "../../dist/bin/darwin-arm64/squirmy-tray" "${pkg_dir}"
+            GOARCH=amd64 go build -trimpath -ldflags "${ldflags}" -o "../../dist/bin/darwin-x64/squirmy-tray" "${pkg_dir}"
           )
 
       - name: Install npm dependencies
@@ -188,23 +176,41 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .cache/squirmy-runtime
-          key: runtime-cache-${{ matrix.target }}-${{ hashFiles('scripts/bundle-runtime/versions.json') }}
+          key: runtime-cache-darwin-all-${{ hashFiles('scripts/bundle-runtime/versions.json') }}
 
-      - name: Bundle self-contained runtime
-        run: >-
-          node scripts/bundle-runtime/bundle.mjs
-          --target ${{ matrix.target }}
-          --out dist/runtime
-          --version ${{ needs.prepare.outputs.version }}
-          --cache-dir .cache/squirmy-runtime
+      - name: Bundle self-contained runtimes (arm64 and x64)
+        run: |
+          set -euo pipefail
+          node scripts/bundle-runtime/bundle.mjs \
+            --target darwin-arm64 \
+            --out dist/runtime/darwin-arm64 \
+            --version "${SQUIRMY_VERSION}" \
+            --cache-dir .cache/squirmy-runtime
+          node scripts/bundle-runtime/bundle.mjs \
+            --target darwin-x64 \
+            --out dist/runtime/darwin-x64 \
+            --version "${SQUIRMY_VERSION}" \
+            --cache-dir .cache/squirmy-runtime \
+            --skip-build
 
-      - name: Archive portable runtime update bundle
+      - name: Verify macOS Mach-O architectures (arm64 and x64)
+        run: |
+          set -euo pipefail
+          node packaging/macos/verify-macho-arch.mjs --arch arm64 dist/bin/darwin-arm64/squirmy-tray dist/runtime/darwin-arm64
+          node packaging/macos/verify-macho-arch.mjs --arch x64 dist/bin/darwin-x64/squirmy-tray dist/runtime/darwin-x64
+
+      - name: Archive portable runtime update bundles
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p dist/release
+          mkdir -p dist/release/darwin-arm64 dist/release/darwin-x64
           # Dereference symlinks so apps/tray/internal/updater's strict tar.gz extractor unpacks cleanly.
-          COPYFILE_DISABLE=1 tar -czhf "dist/release/squirmy-runtime-${SQUIRMY_VERSION}-${{ matrix.target }}.tar.gz" -C dist/runtime .
+          COPYFILE_DISABLE=1 tar -czhf "dist/release/darwin-arm64/squirmy-runtime-${SQUIRMY_VERSION}-darwin-arm64.tar.gz" -C dist/runtime/darwin-arm64 . &
+          pid_arm64=$!
+          COPYFILE_DISABLE=1 tar -czhf "dist/release/darwin-x64/squirmy-runtime-${SQUIRMY_VERSION}-darwin-x64.tar.gz" -C dist/runtime/darwin-x64 . &
+          pid_x64=$!
+          wait "$pid_arm64"
+          wait "$pid_x64"
 
       - name: Validate macOS signing credentials
         id: signing
@@ -236,7 +242,7 @@ jobs:
               done
               exit 1
             fi
-            echo "::warning::macOS signing secrets missing (${missing[*]}); building unsigned dry-run DMG."
+            echo "::warning::macOS signing secrets missing (${missing[*]}); building unsigned dry-run DMGs."
             echo "enabled=false" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
@@ -289,19 +295,60 @@ jobs:
             echo "DESKTOP_CERTIFICATE_PATH=${certificate_path}"
           } >> "${GITHUB_ENV}"
 
-      - name: Package macOS DMG
+      - name: Package, sign, and notarize macOS DMGs (arm64 and x64)
         env:
           SQUIRMY_SIGN_MACOS: ${{ steps.signing.outputs.enabled == 'true' && '1' || '0' }}
           SQUIRMY_NOTARIZE_MACOS: ${{ steps.signing.outputs.enabled == 'true' && '1' || '0' }}
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
         run: |
-          bash packaging/macos/build-dmg.sh \
-            --binary dist/bin/squirmy-tray \
-            --runtime dist/runtime \
-            --version "${SQUIRMY_VERSION}" \
-            --arch "${{ matrix.arch }}" \
-            --out dist/release
+          set -euo pipefail
+          work_root="$(mktemp -d "${RUNNER_TEMP}/squirmy-macos-pkg.XXXXXX")"
+          trap 'rm -rf "$work_root"' EXIT
+          work_arm64="${work_root}/darwin-arm64"
+          work_x64="${work_root}/darwin-x64"
+
+          arm64_args=(
+            --binary dist/bin/darwin-arm64/squirmy-tray
+            --runtime dist/runtime/darwin-arm64
+            --version "${SQUIRMY_VERSION}"
+            --arch arm64
+            --out dist/release/darwin-arm64
+            --work-dir "$work_arm64"
+          )
+          x64_args=(
+            --binary dist/bin/darwin-x64/squirmy-tray
+            --runtime dist/runtime/darwin-x64
+            --version "${SQUIRMY_VERSION}"
+            --arch x64
+            --out dist/release/darwin-x64
+            --work-dir "$work_x64"
+          )
+
+          # Keep all codesign, stapler, spctl, and hdiutil operations strictly serial;
+          # overlap only stateless Apple Notary HTTPS polling across arm64 and x64.
+          bash packaging/macos/build-dmg.sh --phase sign-app "${arm64_args[@]}"
+          bash packaging/macos/build-dmg.sh --phase sign-app "${x64_args[@]}"
+
+          bash packaging/macos/build-dmg.sh --phase notarize-app "${arm64_args[@]}" &
+          pid_arm64=$!
+          bash packaging/macos/build-dmg.sh --phase notarize-app "${x64_args[@]}" &
+          pid_x64=$!
+          wait "$pid_arm64"
+          wait "$pid_x64"
+
+          bash packaging/macos/build-dmg.sh --phase package-dmg "${arm64_args[@]}"
+          bash packaging/macos/build-dmg.sh --phase package-dmg "${x64_args[@]}"
+
+          bash packaging/macos/build-dmg.sh --phase notarize-dmg "${arm64_args[@]}" &
+          pid_arm64=$!
+          bash packaging/macos/build-dmg.sh --phase notarize-dmg "${x64_args[@]}" &
+          pid_x64=$!
+          wait "$pid_arm64"
+          wait "$pid_x64"
+
+          bash packaging/macos/build-dmg.sh --phase finish-dmg "${arm64_args[@]}"
+          bash packaging/macos/build-dmg.sh --phase finish-dmg "${x64_args[@]}"
 
       - name: Clean up macOS signing credentials
         if: always()
@@ -311,11 +358,18 @@ jobs:
           fi
           rm -f "${APPLE_API_KEY_PATH:-}" "${DESKTOP_CERTIFICATE_PATH:-}"
 
-      - name: Upload platform release artifacts
+      - name: Upload macOS arm64 release artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: squirmy-server-${{ matrix.target }}
-          path: dist/release/*
+          name: squirmy-server-darwin-arm64
+          path: dist/release/darwin-arm64/*
+          if-no-files-found: error
+
+      - name: Upload macOS x64 release artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: squirmy-server-darwin-x64
+          path: dist/release/darwin-x64/*
           if-no-files-found: error
 
   windows:
