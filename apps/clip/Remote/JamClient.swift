@@ -1233,10 +1233,7 @@ final class JamClient: ObservableObject {
                      perform: @escaping @MainActor (JamSelection) -> Void) {
     guard connected else { return }
     let revision = libraryRevision
-    let bagID = UUID()
-    let bag = taskBag
-    let task = listPlayback.start(key, load: { [api] in try await load(api) }) { [weak self] result in
-      bag.remove(bagID)
+    listPlayback.start(key, load: { [api] in try await load(api) }) { [weak self] result in
       guard let self, self.connected else { return }
       guard self.libraryRevision == revision else {
         self.notice = "The library changed. Try again."
@@ -1254,7 +1251,6 @@ final class JamClient: ObservableObject {
         }
       }
     }
-    bag.insert(id: bagID) { task.cancel() }
   }
 
   func canEnqueue(_ count: Int) -> Bool {
