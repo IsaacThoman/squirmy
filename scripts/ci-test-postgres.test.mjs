@@ -96,7 +96,7 @@ case "\${1:-}" in
 esac`)
   if (opts.noPsql) {
     put('find', 'exit 0')
-    for (const tool of ['bash', 'tr', 'cat', 'seq']) {
+    for (const tool of ['bash', 'date', 'rm', 'tr', 'cat', 'seq']) {
       const resolved = spawnSync('bash', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim()
       symlinkSync(resolved, path.join(binDir, tool))
     }
@@ -168,14 +168,18 @@ describe('ci.yml test-server Postgres prefetch', () => {
       assert.equal(mock.run(prefetchStep.run).status, 0)
       const res = mock.run(startStep.run)
       assert.equal(res.status, 0, res.stderr || res.stdout)
-      assert.match(res.stdout.trim(), /^Disposable Postgres ready \(squirmy-ci-pg-mock-1, \d+s\)\.$/)
+      assert.match(res.stdout.trim(), /^Disposable Postgres ready \(squirmy-ci-pg-mock-1, start_ms=\d+, total_ms=\d+\)\.$/)
       const calls = readFileSync(mock.callsLog, 'utf8')
       assert.equal((calls.match(/^docker pull --quiet postgres:17$/gm) ?? []).length, 3)
       assert.match(calls, /^docker run -d --pull=never --name squirmy-ci-pg-mock-1 -p 127\.0\.0\.1:5432:5432/m)
       assert.equal((calls.match(/^psql /gm) ?? []).length, 2, 'must not call psql during failed inspect')
       assert.equal(existsSync(mock.containerFlag), true)
-      assert.equal(mock.run(cleanupStep.run).status, 0)
+      const cleanRes = mock.run(cleanupStep.run)
+      assert.equal(cleanRes.status, 0)
       assert.equal(existsSync(mock.containerFlag), false)
+      assert.match(cleanRes.stdout.trim(), /^Disposable Postgres timing: start_ms=\d+ total_ms=\d+$/)
+      const [, startMs, totalMs] = /start_ms=(\d+) total_ms=(\d+)/.exec(cleanRes.stdout)
+      assert.ok(Number(totalMs) >= Number(startMs), 'total_ms must be >= start_ms')
     } finally { rmSync(mock.dir, { recursive: true, force: true }) }
   })
 
@@ -228,6 +232,20 @@ describe('ci.yml test-server Postgres prefetch', () => {
       const res = slow.run(shortDeadlineScript)
       assert.equal(res.status, 1, 'must reject late success past readiness deadline')
       assert.match(res.stdout, /within 60s \(max 120 attempts\)[\s\S]*mock-pg-log-line/)
+      const cleanRes = slow.run(cleanupStep.run)
+      assert.equal(cleanRes.status, 0)
+      assert.equal(cleanRes.stdout.trim(), '', 'failed setup must not emit timing line in cleanup')
     } finally { rmSync(slow.dir, { recursive: true, force: true }) }
+
+    // Cleanup never echoes unchecked/malformed temp file contents and still succeeds.
+    for (const badTiming of ['123 injected-secret\n', 'not-a-number 456\n', '100 200 extra\n']) {
+      const mock = createMockEnv()
+      try {
+        writeFileSync(path.join(mock.runnerTemp, 'postgres-timing.ms'), badTiming)
+        const cleanRes = mock.run(cleanupStep.run)
+        assert.equal(cleanRes.status, 0)
+        assert.equal(cleanRes.stdout.trim(), '')
+      } finally { rmSync(mock.dir, { recursive: true, force: true }) }
+    }
   })
 })

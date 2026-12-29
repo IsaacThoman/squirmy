@@ -105,7 +105,10 @@ jobs:
     steps:
       - name: Prefetch Postgres image
         run: |
-          rm -f "$RUNNER_TEMP/postgres-pull.status" "$RUNNER_TEMP/postgres-pull.status.tmp" "$RUNNER_TEMP/postgres-pull.log"
+          rm -f "$RUNNER_TEMP/postgres-pull.status" "$RUNNER_TEMP/postgres-pull.status.tmp" "$RUNNER_TEMP/postgres-pull.log" "$RUNNER_TEMP/postgres-prefetch.ms" "$RUNNER_TEMP/postgres-timing.ms"
+          now_ms=$(date +%s%3N 2>/dev/null || true)
+          [[ "$now_ms" =~ ^[0-9]+$ ]] || now_ms="$(date +%s)000"
+          printf '%s\n' "$now_ms" > "$RUNNER_TEMP/postgres-prefetch.ms"
           (
             set +e
             status=1
@@ -168,6 +171,9 @@ jobs:
         timeout-minutes: 7
         run: |
           set -euo pipefail
+          now_ms() { local t; t=$(date +%s%3N 2>/dev/null || true); [[ "$t" =~ ^[0-9]+$ ]] && printf '%s' "$t" || printf '%s000' "$(date +%s)"; }
+          start_ms=$(now_ms)
+          rm -f "$RUNNER_TEMP/postgres-timing.ms"
           for _ in $(seq 240); do test -s "$RUNNER_TEMP/postgres-pull.status" && break; sleep 1; done
           pull_status=$(tr -d '[:space:]' < "$RUNNER_TEMP/postgres-pull.status" 2>/dev/null || true)
           if [[ "$pull_status" != "0" ]]; then
@@ -207,7 +213,16 @@ jobs:
                 if ready_out=$(PGCONNECT_TIMEOUT=3 timeout --kill-after=2s 5s "$psql_bin" "$SQUIRMY_TEST_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "$ready_sql" 2>"$RUNNER_TEMP/postgres-ready.err"); then
                   (( SECONDS >= ready_deadline )) && break
                   if [[ "$ready_out" == "1" ]]; then
-                    echo "Disposable Postgres ready (${PG_CONTAINER_NAME}, ${SECONDS}s)."
+                    ready_ms=$(now_ms)
+                    blocking_ms=$(( ready_ms >= start_ms ? ready_ms - start_ms : 0 ))
+                    prefetch_ms=$(tr -d '[:space:]' < "$RUNNER_TEMP/postgres-prefetch.ms" 2>/dev/null || true)
+                    if [[ "$prefetch_ms" =~ ^[0-9]+$ ]] && (( ready_ms >= prefetch_ms )); then
+                      total_ms=$(( ready_ms - prefetch_ms ))
+                    else
+                      total_ms=na
+                    fi
+                    printf '%s %s\n' "$blocking_ms" "$total_ms" > "$RUNNER_TEMP/postgres-timing.ms"
+                    echo "Disposable Postgres ready (${PG_CONTAINER_NAME}, start_ms=${blocking_ms}, total_ms=${total_ms})."
                     exit 0
                   fi
                   echo "::error::Disposable Postgres readiness query returned unexpected result (${ready_out:-empty})"
@@ -231,7 +246,14 @@ jobs:
       - name: Clean up disposable Postgres
         if: always()
         timeout-minutes: 2
-        run: timeout --kill-after=5s 15s docker rm -f "$PG_CONTAINER_NAME" >/dev/null 2>&1 || true
+        run: |
+          timeout --kill-after=5s 15s docker rm -f "$PG_CONTAINER_NAME" >/dev/null 2>&1 || true
+          if [[ -n "${RUNNER_TEMP:-}" && -s "$RUNNER_TEMP/postgres-timing.ms" ]]; then
+            read -r start_ms total_ms extra < "$RUNNER_TEMP/postgres-timing.ms" 2>/dev/null || true
+            if [[ "${start_ms:-}" =~ ^[0-9]+$ && "${total_ms:-}" =~ ^([0-9]+|na)$ && -z "${extra:-}" ]]; then
+              echo "Disposable Postgres timing: start_ms=${start_ms} total_ms=${total_ms}"
+            fi
+          fi
 
   test-web:
     name: Tests (web)
