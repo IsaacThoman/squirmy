@@ -20,6 +20,12 @@ Tap a song to play it, and tap the mini-player for **Now Playing**, the queue, l
 
 Use **Playback device** to transfer playback or control another active device (see [Playback](../server/playback.md)). In the account menu, **Sign in a device…** approves sign-in codes from an Apple TV, Apple Watch, or Squirmy speaker.
 
+## Background color
+
+In **Settings → General → Appearance**, choose a preset that follows light and dark mode. **Pure** uses white in light mode and black in dark mode. For a fixed color, open **Custom color** and enter six hex digits (for example, `#0D1526`) or adjust the sliders.
+
+Turn on **Use solid backgrounds** to use that color on collection pages and in Now Playing. **Reset to default** restores the device's background color and leaves this switch as you set it.
+
 ## Audio format
 
 Set your format priority and **Acquire on demand** switches under **Settings → Audio format** (synced with your account; see [Playback](../server/playback.md)). On an album with multiple copies or formats, choose **⋮ → Audio format** to pick a specific version or **Automatic**.

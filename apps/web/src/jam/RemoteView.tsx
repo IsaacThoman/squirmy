@@ -241,7 +241,7 @@ export function RemoteView({ remote }: { remote: JamRemote }) {
   const snapshot = useSyncExternalStore(remote.subscribe, remote.getSnapshot)
   const player = useGuestPlayer(remote, snapshot)
   const { controls, state } = player
-  const { resolved } = useAppearance()
+  const { resolved, overrideBackdrop } = useAppearance()
   const wide = useMediaQuery('(min-width: 56rem) and (min-height: 33rem)')
   const location = useLocation()
   const navigate = useNavigate()
@@ -280,7 +280,10 @@ export function RemoteView({ remote }: { remote: JamRemote }) {
   }, [members, controls, actions, session.manual.length, remote, libraryVersion])
   const track = state.current?.track ?? null
   const art = track?.album?.artwork ?? null
-  const palette = useMemo(() => artworkVariables(resolved, backdropFlat(art, resolved)) as CSSProperties, [art, resolved])
+  const palette = useMemo(
+    () => (overrideBackdrop ? undefined : artworkVariables(resolved, backdropFlat(art, resolved)) as CSSProperties),
+    [art, overrideBackdrop, resolved],
+  )
   const nowPlaying = useNowPlayingStore(state)
   const failure = useSyncExternalStore(remote.libraryFailures.subscribe, remote.libraryFailures.latest)
   useShortcuts(controls, remote.clock, session.current, snapshot.volume)
@@ -290,7 +293,7 @@ export function RemoteView({ remote }: { remote: JamRemote }) {
     <NowPlayingContext value={nowPlaying}>
       <LibraryFailuresContext value={remote.libraryFailures}>
         <main className="relative isolate h-dvh overflow-hidden bg-background text-foreground" style={palette}>
-          <div aria-hidden className="absolute inset-0 -z-10"><AmbientArtwork artwork={art} appearance={resolved} playing={state.playing && connected} /></div>
+          {!overrideBackdrop && <div aria-hidden className="absolute inset-0 -z-10"><AmbientArtwork artwork={art} appearance={resolved} playing={state.playing && connected} /></div>}
           <div className="mx-auto flex h-full max-w-6xl flex-col pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)]">
             <GuestHeader remote={remote} snapshot={snapshot} />
             <div inert={!connected} className={cn('min-h-0 flex-1', wide && 'grid grid-cols-2 gap-6 px-4 pb-4 pt-2')}>

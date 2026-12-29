@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { over } from './faded';
 
 const addEventListener = vi.fn(() => ({ remove: () => undefined }));
 vi.mock('react-native', () => ({
@@ -15,6 +16,7 @@ vi.mock('./data/accountStorage', () => ({ accountItem: () => ({ read: () => null
 
 const { palettesFor } = await import('./theme');
 const { accentColors, blendShades } = await import('./accentShades');
+const { backgroundPresets } = await import('./backgroundShades');
 
 function luminance(hex: string) {
   const [r, g, b] = [1, 3, 5].map(at => {
@@ -108,6 +110,45 @@ describe('the iPhone palette', () => {
     expect(palettesFor(true, true)).toBe(palettesFor(true, true));
     expect(palettesFor(false, false, 'rose')).toBe(palettesFor(false, false, 'rose'));
     expect(palettesFor(false, false, 'purple')).toBe(palettesFor(false, false));
+    expect(palettesFor(false, false, 'purple', 'midnight')).toBe(palettesFor(false, false, 'purple', 'midnight'));
+  });
+
+  describe.each(backgroundPresets.map(preset => preset.id))('with %s as the background', preset => {
+    it('keeps text, muted text, slider tracks and every accent readable in Light and Dark', () => {
+      for (const accent of accentColors) {
+        const plain = palettesFor(false, false, accent, preset);
+        const high = palettesFor(true, false, accent, preset);
+        for (const key of ['dark', 'light'] as const) {
+          expect(contrast(plain[key].text, plain[key].background)).toBeGreaterThanOrEqual(7);
+          expect(contrast(plain[key].muted, plain[key].background)).toBeGreaterThanOrEqual(4.5);
+          expect(contrast(plain[key].accent, plain[key].background)).toBeGreaterThanOrEqual(4.5);
+          expect(contrast(plain[key].sliderTrack, plain[key].background)).toBeGreaterThanOrEqual(3);
+          expect(contrast(high[key].muted, high[key].background)).toBeGreaterThanOrEqual(7);
+          expect(contrast(high[key].accent, high[key].background)).toBeGreaterThanOrEqual(7);
+        }
+      }
+    });
+  });
+
+  it('adapts text and accent contrast for arbitrary custom hex backgrounds', () => {
+    for (const hex of ['#1A1026', '#FDF6E3', '#6B7280', '#777777', '#77727F', '#75707F', '#D946EF'] as const) {
+      const p = palettesFor(false, false, 'purple', hex);
+      for (const key of ['dark', 'light'] as const) {
+        expect(p[key].background).toBe(hex);
+        for (const high of [false, true]) {
+          const colors = palettesFor(high, true, 'purple', hex)[key];
+          const selected = over(colors.selection, alpha(colors.selection) / 255, colors.background);
+          for (const bg of [colors.background, colors.surface, colors.floating, colors.sheet, colors.draggedRow, selected]) {
+            for (const fg of [colors.text, colors.muted, colors.accent, colors.quiet]) {
+              expect(contrast(fg, bg)).toBeGreaterThanOrEqual(4.5);
+            }
+            for (const fg of [colors.fadedTitle, colors.fadedCredit]) {
+              expect(contrast(over(fg, alpha(fg) / 255, bg), bg)).toBeGreaterThanOrEqual(3);
+            }
+          }
+        }
+      }
+    }
   });
 
   it('skips accessibility store subscriptions on Android and tvOS', async () => {

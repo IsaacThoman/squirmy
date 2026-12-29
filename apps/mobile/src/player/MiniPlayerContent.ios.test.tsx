@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../accentColor', () => ({ useAccentColor: () => 'purple' }));
+vi.mock('../backgroundColor', () => ({ useBackgroundColor: () => ({ color: 'default', overrideBackdrop: false }), useOverridesBackdrop: () => false }));
 vi.mock('@expo/ui/swift-ui', () => ({
   Host: (props: HostProps) => {
     recordedHosts.push(props);

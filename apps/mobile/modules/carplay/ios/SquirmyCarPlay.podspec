@@ -12,7 +12,7 @@ Pod::Spec.new do |s|
 
   s.dependency 'ExpoModulesCore'
   s.frameworks = 'CarPlay', 'ImageIO', 'MediaPlayer'
-  s.source_files = '**/*.swift'
+  s.source_files = 'CarPlay*.swift'
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
     'SWIFT_COMPILATION_MODE' => 'wholemodule'

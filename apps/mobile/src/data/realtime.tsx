@@ -51,10 +51,7 @@ type Realtime = {
    * the cached data stale: the caller has already updated it. Cancel the expectation on failure.
    */
   expectEcho: Echoes['expect'];
-  /**
-   * Whether this phone plays the session now. In the background the socket stays open only
-   * while it does (see `BackgroundPresence`).
-   */
+  /** Playback on this phone keeps the socket open even with both screens hidden. */
   setPlayingHere: (playing: boolean) => void;
   /**
    * Keeps the socket open in the background until the returned function is called, for a
@@ -65,6 +62,7 @@ type Realtime = {
 
 /** Retry delay after the server refused the handshake, which socket.io does not retry itself. */
 const refusedRetryMs = 5000;
+const connectTimeoutMs = 6000;
 /** The server pings every few seconds; a socket that heard none for longer than it waits for an answer was suspended with the app. */
 const staleAfterMs = HEARTBEAT_INTERVAL_MS + HEARTBEAT_TIMEOUT_MS;
 
@@ -79,6 +77,32 @@ const OfflineContext = createContext(false);
 
 /** How long invalidations are collected, so a burst refetches each query once. */
 const batchMs = 100;
+
+function initiallyVisible(): boolean {
+  return AppState.currentState !== 'background' || getCarPlayState().active;
+}
+
+/** A covered CarPlay scene stays connected even when iOS can suspend the app. */
+function followVisibility(changed: (visible: boolean) => void): () => void {
+  let phone = AppState.currentState !== 'background';
+  let car = getCarPlayState().active;
+  const app = AppState.addEventListener('change', status => {
+    // Ignore inactive (e.g. Control Center) until the app actually backgrounds.
+    if (status !== 'active' && status !== 'background') return;
+    phone = status === 'active';
+    if (phone || !car) changed(phone);
+  });
+  const stopCarPlay = subscribeCarPlay(() => {
+    const { active } = getCarPlayState();
+    if (active === car) return;
+    car = active;
+    if (car || !phone) changed(car);
+  });
+  return () => {
+    stopCarPlay();
+    app.remove();
+  };
+}
 
 /**
  * One socket.io connection while signed in, authenticated with the session token.
@@ -139,12 +163,12 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     let disposed = false;
     let checking = false;
     let disconnected = false;
-    let foreground = AppState.currentState !== 'background';
+    let visible = initiallyVisible();
     let unavailable = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     // A download can keep playing through a dead zone with the screen locked. Resume
     // streaming and submit the plays as soon as the network returns, even in the car.
-    const active = () => foreground || playingHere.current || holds.current.size > 0 || getCarPlayState().connected;
+    const active = () => visible || playingHere.current || holds.current.size > 0;
     const check = () => {
       if (disposed || disconnected || checking || !active()) return;
       checking = true;
@@ -160,28 +184,18 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       if (recovered) void refreshAfterReconnect(queryClient);
       if (unavailable && active() && !disconnected) retry = setTimeout(check, 15_000);
     };
-    const resume = () => {
-      const { active: carActive } = getCarPlayState();
-      const becameActive = carActive && !wasCarPlayActive;
-      wasCarPlayActive = carActive;
-      if (unavailable) check();
-      else if (becameActive && !foreground) void refreshAfterReconnect(queryClient);
-    };
-    let wasCarPlayActive = getCarPlayState().active;
-    resumeChecks.current = resume;
-    const stopCarPlay = subscribeCarPlay(resume);
+    resumeChecks.current = () => { if (unavailable) check(); };
     const follow = () => update((reach.failedAt ?? -1) > (reach.answeredAt ?? -1));
     const answers = reach.subscribe(follow);
     follow();
-    const app = AppState.addEventListener('change', status => {
-      if (status === 'background') {
-        foreground = false;
-        if (!active()) clearTimeout(retry);
-      } else if (status === 'active' && !foreground) {
-        foreground = true;
+    const stopVisibility = followVisibility(next => {
+      // Either scene can wake first. Refresh just once, when the first becomes visible.
+      if (visible === next) return;
+      visible = next;
+      if (visible) {
         if (unavailable) check();
         else void refreshAfterReconnect(queryClient);
-      }
+      } else if (!active()) clearTimeout(retry);
     });
     const networkChanged = ({ isConnected }: Network.NetworkState) => {
       if (disposed || isConnected === undefined) return;
@@ -200,10 +214,9 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     return () => {
       disposed = true;
       resumeChecks.current = null;
-      stopCarPlay();
+      stopVisibility();
       clearTimeout(retry);
       answers();
-      app.remove();
       network.remove();
       setOffline(false);
     };
@@ -216,7 +229,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     // pass on the upgrade. The web app gets the same fallback from socket.io's defaults. On
     // iOS the WebSocket is the app's own, off the main thread (`socketTransports`).
     const next: SquirmySocket = io(origin, {
-      path, auth: { token }, transports: socketTransports() ?? ['websocket', 'polling'], tryAllTransports: true, autoConnect: false, timeout: 6_000,
+      path, auth: { token }, transports: socketTransports() ?? ['websocket', 'polling'], tryAllTransports: true, autoConnect: false, timeout: connectTimeoutMs,
     });
     // Stale either way, so the next screen to show the data refetches it; only another
     // device's change is refetched at once.
@@ -250,26 +263,42 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     };
     // A refused handshake usually means the session ended; asking for `me` lets a 401 sign out.
     const recheckSession = () => void queryClient.invalidateQueries({ queryKey: queryKeys.me() });
-    const renew = () => {
-      next.disconnect();
+    // A wake can deliver several events before the handshake completes. Give each attempt
+    // its full timeout, but replace even a pending attempt after a long suspension.
+    let connectingSince: number | undefined;
+    const connecting = () => { connectingSince = Date.now(); };
+    const connect = () => {
+      clearTimeout(retry);
+      connecting();
       next.connect();
+    };
+    const resume = (networkChanged = false) => {
+      if (parking.parked) return;
+      if (!networkChanged) {
+        if (next.connected && Date.now() - lastHeard <= staleAfterMs) return;
+        if (connectingSince !== undefined && Date.now() - connectingSince < connectTimeoutMs) return;
+      }
+      next.disconnect();
+      connect();
     };
     const parking = new BackgroundPresence({
       connect: () => {
         // Parking skipped the disconnect update; unparking starts a fresh reconnect window.
         markDisconnected();
-        next.connect();
+        connect();
       },
       disconnect: () => {
         clearTimeout(goingOffline);
         next.disconnect();
       },
-    }, AppState.currentState !== 'background');
+    }, initiallyVisible());
     parking.setPlaying(playingHere.current);
     for (const hold of holds.current) hold.releases.push(parking.hold());
     presence.current = parking;
+    resumeChecks.current = resume;
 
     next.on('connect', () => {
+      connectingSince = undefined;
       heard();
       if (link.everConnected) {
         entities.run();
@@ -281,20 +310,22 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       updateOffline();
     });
     next.on('disconnect', reason => {
+      connectingSince = undefined;
       // Closed on purpose in the background: nobody is looking, and it opens on return.
       if (parking.parked) return;
       markDisconnected();
       if (reason === 'io server disconnect') {
         recheckSession();
-        next.connect();
+        connect();
       }
     });
     next.on('connect_error', () => {
+      connectingSince = undefined;
       if (next.active || parking.parked) return;
       recheckSession();
       clearTimeout(retry);
       retry = setTimeout(() => {
-        if (!parking.parked) next.connect();
+        if (!parking.parked) connect();
       }, refusedRetryMs);
     });
     next.on('invalidate', ({ keys, seq }) => {
@@ -308,37 +339,14 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       entities.add({ changes: incoming, own, seq });
     });
     next.io.on('ping', heard);
+    next.io.on('reconnect_attempt', connecting);
 
-    // Keep the socket open whenever CarPlay is connected (even while Maps or Siri covers the
-    // CarPlay screen), so brief interruptions do not park and disconnect playback controls.
-    let releaseCarPlay: (() => void) | undefined;
-    let wasCarPlayActive = false;
-    const followCarPlay = () => {
-      const { connected, active } = getCarPlayState();
-      const wasParked = parking.parked;
-      const becameConnected = connected && !releaseCarPlay;
-      const becameActive = active && !wasCarPlayActive;
-      wasCarPlayActive = active;
-      if (connected && !releaseCarPlay) {
-        releaseCarPlay = parking.hold();
-      } else if (!connected && releaseCarPlay) {
-        releaseCarPlay();
-        releaseCarPlay = undefined;
-      }
-      if ((!becameConnected && !becameActive) || wasParked) return;
-      if (!next.connected || Date.now() - lastHeard > staleAfterMs) renew();
-    };
-    const stopCarPlay = subscribeCarPlay(followCarPlay);
-    followCarPlay();
-
-    const app = AppState.addEventListener('change', status => {
-      if (status === 'background') return parking.setForeground(false);
-      if (status !== 'active') return;
-      const wasParked = parking.parked;
-      // Opens a socket it closed; one closed otherwise is opened, or renewed, here.
-      parking.setForeground(true);
-      if (wasParked) return;
-      if (!next.connected || Date.now() - lastHeard > staleAfterMs) renew();
+    const answers = reach.subscribe(updateOffline);
+    updateOffline();
+    connect();
+    const stopVisibility = followVisibility(visible => {
+      parking.setForeground(visible);
+      if (visible) resume();
     });
     let networkType: Network.NetworkStateType | undefined;
     let networkNotified = false;
@@ -346,16 +354,12 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       networkNotified = true;
       const changed = networkType !== undefined && type !== networkType;
       networkType = type;
-      if (!isConnected || parking.parked) return;
-      if (!next.connected || changed) renew();
+      if (isConnected) resume(changed);
     });
     void Network.getNetworkStateAsync().then(({ type }) => {
       if (!networkNotified && networkType === undefined) networkType = type;
     }).catch(() => undefined);
 
-    const answers = reach.subscribe(updateOffline);
-    updateOffline();
-    next.connect();
     setOpened({ socket: next, session: `${serverUrl}\n${token}` });
     return () => {
       clearTimeout(retry);
@@ -365,13 +369,14 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       batch.clear();
       entities.clear();
       changes.dispose();
-      stopCarPlay();
+      stopVisibility();
       parking.dispose();
       presence.current = null;
-      app.remove();
+      resumeChecks.current = null;
       network.remove();
       next.removeAllListeners();
       next.io.off('ping', heard);
+      next.io.off('reconnect_attempt', connecting);
       next.disconnect();
       setOpened(null);
     };
