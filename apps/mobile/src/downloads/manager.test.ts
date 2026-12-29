@@ -522,7 +522,61 @@ describe('DownloadManager queue', () => {
     expect(capped.manager.track(id(4))).toEqual({ state: 'queued', wait: 'storage' });
     capped.manager.removeCollection(albumCollectionId(albumId));
     expect(capped.manager.summary().usedBytes).toBe(0);
-    expect(capped.manager.track(id(4))).toEqual({ state: 'queued', wait: null });
+    await capped.settle();
+    expect(capped.manager.track(id(4))?.state).toBe('downloading');
+    expect(capped.files.transfers).toHaveLength(4);
+  });
+
+  it('fills slots freed by cancelling an album or a single song', async () => {
+    const { manager, files, addAlbum, settle } = await setup();
+    addAlbum(3);
+    for (const n of [4, 5, 6, 7]) manager.addTrack(track(n));
+    await settle();
+    expect(files.active()).toHaveLength(3);
+    manager.removeCollection(albumCollectionId(albumId));
+    await settle();
+    expect(files.active()).toHaveLength(3);
+    expect(manager.track(id(4))?.state).toBe('downloading');
+    expect(manager.track(id(7))?.state).toBe('queued');
+    manager.removeTrack(id(4));
+    await settle();
+    expect(files.active()).toHaveLength(3);
+    expect(manager.track(id(7))?.state).toBe('downloading');
+  });
+
+  it('waits for a transfer slot instead of polling an overdue retry', async () => {
+    const { manager, files, network, settle, addAlbum } = await setup();
+    addAlbum(4);
+    await settle();
+    files.transfers[0]!.fail();
+    await settle();
+    expect(files.transfers).toHaveLength(4);
+    expect(manager.track(id(1))).toEqual({ state: 'queued', wait: 'retry' });
+
+    // The fourth song took the slot. No work can start at the retry deadline.
+    const reads = vi.spyOn(network, 'kind');
+    await vi.advanceTimersByTimeAsync(15_100);
+    expect(reads).not.toHaveBeenCalled();
+    files.transfers[1]!.complete();
+    await settle();
+    expect(manager.track(id(1))?.state).toBe('downloading');
+    expect(files.transfers).toHaveLength(5);
+  });
+
+  it('starts a waiting download when removing a single song frees storage', async () => {
+    const { manager, files, settle } = await setup();
+    manager.setOptions({ capBytes: 1000 });
+    manager.addTrack(track(1));
+    await settle();
+    files.transfers[0]!.complete();
+    await settle();
+    manager.addTrack(track(2));
+    expect(manager.track(id(2))).toEqual({ state: 'queued', wait: 'storage' });
+
+    manager.removeTrack(id(1));
+    await settle();
+    expect(manager.track(id(2))?.state).toBe('downloading');
+    expect(files.transfers).toHaveLength(2);
   });
 
   it('counts the other accounts’ downloads toward the device’s storage limit', async () => {
