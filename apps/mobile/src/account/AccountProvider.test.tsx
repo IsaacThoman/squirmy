@@ -193,7 +193,10 @@ describe('AccountProvider', () => {
     }
   });
 
-  it.each(['cancel', 'back', 'success'])('isolates an Add Account sheet through %s', async outcome => {
+  it.each(['cancel', 'back', 'success', 'reauthentication'])('isolates an Add Account sheet through %s', async outcome => {
+    const sameProfile = outcome === 'reauthentication';
+    const user = sameProfile ? userA : userB;
+    const token = sameProfile ? 'renewed-token-a' : 'token-b';
     const close = vi.fn();
     const result = Promise.withResolvers<{ user: User; token: string }>();
     mocks.login.mockReturnValueOnce(result.promise);
@@ -205,9 +208,9 @@ describe('AccountProvider', () => {
     const view = renderHook(useAccount, { wrapper: ({ children }) => <AccountProvider><Sheet>{children}</Sheet></AccountProvider> });
     try {
       await waitFor(() => expect(view.result.current?.state.status).toBe('connect'));
-      act(() => view.result.current.connect(serverB));
+      act(() => view.result.current.connect(sameProfile ? serverA : serverB));
       expect(parent!.state).toMatchObject({ status: 'signedIn', token: 'token-a' });
-      const attempt = view.result.current.signIn('bob', 'secret');
+      const attempt = view.result.current.signIn(user.username, 'secret');
       await waitFor(() => expect(mocks.login).toHaveBeenCalled());
       if (outcome === 'cancel') act(() => view.result.current.cancelAdd?.());
       if (outcome === 'back') act(() => {
@@ -215,12 +218,14 @@ describe('AccountProvider', () => {
         view.result.current.addAccount();
       });
       await act(async () => {
-        result.resolve({ user: userB, token: 'token-b' });
+        result.resolve({ user, token });
         await attempt;
       });
       expect(close).toHaveBeenCalledTimes(outcome === 'cancel' ? 1 : 0);
-      expect(parent!.state).toMatchObject({ status: 'signedIn', token: outcome === 'success' ? 'token-b' : 'token-a' });
-      expect(mocks.clearMusicMemory).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 0);
+      const completed = outcome === 'success' || sameProfile;
+      expect(parent!.state).toMatchObject({ status: 'signedIn', token: completed ? token : 'token-a' });
+      expect(mocks.clearMusicMemory).toHaveBeenCalledTimes(completed ? 1 : 0);
+      expect(mocks.clearMediaSuggestions).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 0);
     } finally {
       view.unmount();
     }

@@ -348,14 +348,15 @@ export function AccountProvider({ children }: PropsWithChildren) {
       if (switching.current || current !== currentRef.current) return;
       switching.current = true;
       try {
+        const targetKey = accountKey(target.url, user.id);
         if (current) {
           release();
           // A direct switch skips the signed-out screen that normally clears SiriKit donations.
-          void AppIntents?.clearMediaSuggestions?.().catch(() => undefined);
+          if (targetKey !== current) void AppIntents?.clearMediaSuggestions?.().catch(() => undefined);
         } else void AppIntents?.clearMusicMemory?.().catch(() => undefined);
         // Close the player and queries before reading a different library into this cache.
         dispatch({ type: 'switching' });
-        if (next) await restoreCache(queryClient, accountKey(target.url, user.id));
+        if (next) await restoreCache(queryClient, targetKey);
         else rememberUsername(target.url, user.username);
         dispatch({ type: 'restored', server: target, token: next, user: next ? user : null });
       } finally {
