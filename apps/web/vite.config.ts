@@ -53,10 +53,15 @@ function offlineShell(): Plugin {
       handler({ dir }, bundle) {
         if (!dir) return
         const html = readFileSync(join(dir, 'index.html'), 'utf8')
-        const paths = new Set<string>(['index.html', 'appearance.js', 'manifest.webmanifest', 'favicon.ico', 'apple-touch-icon.png'])
+        const paths = new Set<string>([
+          'index.html', 'appearance.js', 'manifest.webmanifest', 'favicon.ico', 'apple-touch-icon.png',
+          'squirmy-mark-64.png', 'squirmy-mark.png',
+        ])
         for (const match of html.matchAll(/(?:src|href)="\/([^"]+)"/g)) paths.add(match[1]!)
 
-        // Include the signed-in shell's direct static imports (never dynamic/lazy chunks) so a first-visit offline reload works.
+        // Offline Home opens Downloads even on its first visit. Both that route and the
+        // worker registration are lazy imports, so walk their static dependencies too.
+        const roots = ['/src/SignedInApp.tsx', '/src/pages/downloads.tsx', '/src/lib/service-worker.ts']
         const visited = new Set<string>()
         const walkStatic = (fileName: string) => {
           if (visited.has(fileName)) return
@@ -71,7 +76,7 @@ function offlineShell(): Plugin {
           }
         }
         for (const [fileName, item] of Object.entries(bundle)) {
-          if (item.type === 'chunk' && item.facadeModuleId?.endsWith('/src/SignedInApp.tsx')) {
+          if (item.type === 'chunk' && roots.some(root => item.facadeModuleId?.endsWith(root))) {
             walkStatic(fileName)
           }
         }

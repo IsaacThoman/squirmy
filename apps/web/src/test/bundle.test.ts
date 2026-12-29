@@ -1,4 +1,6 @@
-import { resolve } from 'node:path'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { build } from 'vite'
 import { describe, expect, it } from 'vitest'
 import { findChunkCycles } from '../../vite.config'
@@ -36,19 +38,24 @@ describe('findChunkCycles', () => {
 
 describe('production bundle', () => {
   it('emits an acyclic chunk graph, keeps lazy chunks out of boot/public routes, and splits MilkDrop presets', async () => {
+    const outDir = mkdtempSync(join(tmpdir(), 'squirmy-web-'))
     const previousNodeEnv = process.env.NODE_ENV
     process.env.NODE_ENV = 'production'
     let result: Awaited<ReturnType<typeof build>>
+    let shellPaths: string[]
     try {
       result = await build({
         root: webRoot,
         mode: 'production',
         logLevel: 'silent',
-        build: { write: false },
+        build: { outDir },
       })
+      const worker = readFileSync(join(outDir, 'sw.js'), 'utf8')
+      shellPaths = JSON.parse(/^const SHELL_PATHS = (.+)$/m.exec(worker)![1]!)
     } finally {
       if (previousNodeEnv === undefined) delete process.env.NODE_ENV
       else process.env.NODE_ENV = previousNodeEnv
+      rmSync(outDir, { recursive: true, force: true })
     }
     const outputs = Array.isArray(result)
       ? result.flatMap(entry => entry.output)
@@ -99,6 +106,14 @@ describe('production bundle', () => {
     const milkdropFiles = collectStatic(milkdrop!.fileName)
 
     const bootFiles = [...entryFiles, ...signedInFiles]
+    expect(shellPaths).toEqual(expect.arrayContaining(['/squirmy-mark-64.png', '/squirmy-mark.png']))
+    // Offline Home redirects to Downloads, even when the listener never visited it online.
+    for (const id of ['/src/pages/downloads.tsx', '/src/lib/service-worker.ts']) {
+      const route = chunks.find(chunk => chunk.facadeModuleId?.endsWith(id))!
+      const files = collectStatic(route.fileName)
+      const required = [...files, ...collectStaticCss(files)].map(file => '/' + file)
+      expect(required.filter(path => !shellPaths.includes(path))).toEqual([])
+    }
     const leaked = bootFiles.filter(file => /^assets\/(?:autoeq|admin|settings|schemas|external-adapters|milkdrop|butterchurnExtraImages)/i.test(file))
     expect(leaked).toEqual([])
 
