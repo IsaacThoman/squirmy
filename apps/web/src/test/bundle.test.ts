@@ -1,9 +1,9 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, resolve, win32 } from 'node:path'
 import { build } from 'vite'
 import { describe, expect, it } from 'vitest'
-import { findChunkCycles } from '../../vite.config'
+import { findChunkCycles, shellAssetPath } from '../../vite.config'
 
 const webRoot = resolve(import.meta.dirname, '../..')
 
@@ -37,6 +37,11 @@ describe('findChunkCycles', () => {
 })
 
 describe('production bundle', () => {
+  it('matches Windows disk paths to bundle filenames and worker URLs', () => {
+    expect(shellAssetPath(win32.join('assets', 'downloads.js'))).toBe('assets/downloads.js')
+    expect(shellAssetPath(win32.join('C:/checkout', 'src', 'pages', 'downloads.tsx'))).toMatch(/\/src\/pages\/downloads\.tsx$/)
+  })
+
   it('emits an acyclic chunk graph, keeps lazy chunks out of boot/public routes, and splits MilkDrop presets', async () => {
     const outDir = mkdtempSync(join(tmpdir(), 'squirmy-web-'))
     const previousNodeEnv = process.env.NODE_ENV
@@ -107,6 +112,7 @@ describe('production bundle', () => {
 
     const bootFiles = [...entryFiles, ...signedInFiles]
     expect(shellPaths).toEqual(expect.arrayContaining(['/squirmy-mark-64.png', '/squirmy-mark.png']))
+    expect(bootFiles.filter(file => !shellPaths.includes('/' + file))).toEqual([])
     // Offline Home redirects to Downloads, even when the listener never visited it online.
     for (const id of ['/src/pages/downloads.tsx', '/src/lib/service-worker.ts']) {
       const route = chunks.find(chunk => chunk.facadeModuleId?.endsWith(id))!

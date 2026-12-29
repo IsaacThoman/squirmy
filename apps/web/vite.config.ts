@@ -1,7 +1,7 @@
 /// <reference types="vitest/config" />
 import { createHash } from 'node:crypto'
 import { createReadStream, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
@@ -43,6 +43,11 @@ function devAudio(): Plugin {
   }
 }
 
+// Vite's bundle keys and service worker URLs use slashes, including on Windows.
+export function shellAssetPath(file: string): string {
+  return file.replaceAll('\\', '/')
+}
+
 /** Precache only the core boot shell; lazy chunks, fonts and admin/settings views cache on first fetch. */
 function offlineShell(): Plugin {
   return {
@@ -76,14 +81,14 @@ function offlineShell(): Plugin {
           }
         }
         for (const [fileName, item] of Object.entries(bundle)) {
-          if (item.type === 'chunk' && roots.some(root => item.facadeModuleId?.endsWith(root))) {
-            walkStatic(fileName)
-          }
+          if (item.type !== 'chunk' || !item.facadeModuleId) continue
+          const moduleId = shellAssetPath(item.facadeModuleId)
+          if (roots.some(root => moduleId.endsWith(root))) walkStatic(fileName)
         }
 
         const diskFiles = readdirSync(dir, { recursive: true, withFileTypes: true })
           .filter(file => file.isFile())
-          .map(file => join(file.parentPath, file.name).slice(dir.length + 1))
+          .map(file => shellAssetPath(relative(dir, join(file.parentPath, file.name))))
         for (const file of diskFiles) {
           if (/^assets\/(?:limiter-worklet[^/]*\.js|inter-latin-wght-normal[^/]*\.woff2)$/.test(file)) {
             paths.add(file)
