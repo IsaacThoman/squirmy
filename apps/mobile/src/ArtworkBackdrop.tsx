@@ -52,8 +52,10 @@ export function useBackdrop(artwork: Artwork | null | undefined, dark = false) {
 
 /**
  * A cover's colours behind a whole screen: an album, artist, playlist or mix page, Now Playing
- * (`dark`, its stage in either appearance). It fills the view it is put in. The flat colour under
- * it shows at once; the image fades in over it a moment later, at once under Reduce Motion.
+ * (`dark`, its stage in either appearance). It fills the view it is put in. When the cover's
+ * ThumbHash is already on hand on mount, the blurred image draws at once instead of fading in
+ * from the flat colour underneath; subsequent changes (such as Now Playing moving to the next
+ * track, or a sampled preview arriving later) crossfade over `fadeMs`, or snap under Reduce Motion.
  */
 export const ArtworkBackdrop = memo(function ArtworkBackdrop({ artwork, dark = false }: { artwork: Artwork | null | undefined; dark?: boolean }) {
   const { color, uri } = useBackdrop(artwork, dark);
@@ -65,8 +67,13 @@ export const ArtworkBackdrop = memo(function ArtworkBackdrop({ artwork, dark = f
   if (uri) heldUri.current = uri;
   else if (!artwork || reduceTransparency) heldUri.current = null;
   const shownUri = uri ?? (artwork && !reduceTransparency ? heldUri.current : null);
+  // Skip the cross-dissolve on the initial mount when the backdrop image is already ready, so
+  // detail pages open directly into the blurred artwork instead of dissolving from the flat tint.
+  const initialUri = useRef<string | null>(shownUri);
+  if (shownUri !== initialUri.current) initialUri.current = null;
+  const transition = reduceMotion || initialUri.current !== null ? 0 : fadeMs;
   return <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: color }]}>
-    {shownUri && <Image source={{ uri: shownUri }} contentFit="cover" transition={reduceMotion ? 0 : fadeMs} style={StyleSheet.absoluteFill}
-      accessible={false} />}
+    {shownUri && <Image source={{ uri: shownUri }} contentFit="cover" cachePolicy="memory" transition={transition}
+      style={StyleSheet.absoluteFill} accessible={false} />}
   </View>;
 });
