@@ -24,7 +24,7 @@ describe('PcmEngine', () => {
   let sink: FakeSink
   let engine: PcmEngine
   let events: EngineEvent[]
-  const tracks = { a: { id: 1, frames: 133_077 }, b: { id: 2, frames: 88_533 }, c: { id: 3, frames: 50_000 } }
+  const tracks = { a: { id: 1, frames: 133_077 }, b: { id: 2, frames: 88_533 }, c: { id: 3, frames: 50_000 }, empty: { id: 4, frames: 0 } }
   const formatFor = vi.fn((media: EngineMedia | undefined): PcmFormat => ({ ...cd, sampleRate: media?.sampleRate ?? cd.sampleRate }))
 
   beforeEach(() => {
@@ -142,6 +142,48 @@ describe('PcmEngine', () => {
     await advance(10_000)
     expect(engine.getStatus().state).toBe('error')
     expect(events).toContainEqual({ type: 'error', entryId: 'a', message: 'connection reset' })
+  })
+
+  it('ends the current entry when the next stream fails every retry after the boundary', async () => {
+    await play('c')
+    decoders.failures.set('b', 0)
+    engine.preload({ entryId: 'b', url: 'b', gain: 1 })
+    // Each decoder consumes its failure, so arm the next before its retry timer runs.
+    for (const delay of [1000, 2000, 3000]) {
+      decoders.failures.set('b', 0)
+      await advance(delay)
+    }
+    await advance(1000)
+    expect(decoders.requests.filter(request => request.url === 'b')).toHaveLength(4)
+    expect(engine.getStatus()).toMatchObject({ entryId: 'c', state: 'ended' })
+    expect(events.filter(event => event.type !== 'status')).toEqual([{ type: 'ended', entryId: 'c' }])
+    expectHeard(heard(), [[3, 0, 50_000]])
+    expect(sink.isOpen).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('finishes when the preloaded decoder reaches EOF without a single frame', async () => {
+    await play('c')
+    engine.preload({ entryId: 'empty', url: 'empty', gain: 1 })
+    await advance(2000)
+    expect(engine.getStatus()).toMatchObject({ entryId: 'c', state: 'ended' })
+    expect(events.filter(event => event.type !== 'status')).toEqual([{ type: 'ended', entryId: 'c' }])
+    expectHeard(heard(), [[3, 0, 50_000]])
+    expect(sink.isOpen).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('still waits for a slow preload that eventually delivers audio', async () => {
+    await play('c')
+    decoders.holds.set('b', 0)
+    engine.preload({ entryId: 'b', url: 'b', gain: 1 })
+    await advance(2000)
+    expect(engine.getStatus()).toMatchObject({ entryId: 'c', state: 'buffering' })
+    decoders.release('b')
+    await advance(2500)
+    expectHeard(heard(), [[3, 0, 50_000], [2, 0, 88_533]])
+    expect(events.filter(event => event.type === 'ended').map(event => event.entryId)).toEqual(['c', 'b'])
+    expect(sink.opens).toHaveLength(1)
   })
 
   it('reopens the sink for a song at another rate, after the last one played out', async () => {
