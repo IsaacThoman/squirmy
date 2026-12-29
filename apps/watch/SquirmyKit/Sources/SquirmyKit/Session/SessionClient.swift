@@ -1411,7 +1411,9 @@ public final class SessionClient {
   private func onEngineEvent(_ event: EngineEvent) {
     switch event {
     case .ended(let entryId):
-      guard isActive(), entryId == local.current?.id else { return }
+      // At the end of the queue the stopped entry stays current. Ignore a second callback
+      // until playback has actually resumed, even if another song has since been queued.
+      guard isActive(), local.playing, entryId == local.current?.id else { return }
       let start = pending.count
       enqueue(.trackEnded(entryId: entryId), endCommandId(entryId))
       // The enqueued command keeps its ID for retries. Play can restart this same entry.

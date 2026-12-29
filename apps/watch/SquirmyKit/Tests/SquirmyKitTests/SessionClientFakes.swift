@@ -639,6 +639,8 @@ final class ClockEngine: PlayerEngine {
     emit(.status(status))
   }
 
+  func repeatEnd(_ entryId: String) { emit(.ended(entryId: entryId)) }
+
   /// A buffer underrun while playing.
   func buffer() {
     setPosition(position())
