@@ -46,6 +46,7 @@ type FieldProps = {
   onSubmit?: () => void;
   onFocus?: () => void;
   secure?: boolean;
+  disabled?: boolean;
   kind?: TextInputProps['textContentType'];
   keyboard?: TextInputProps['keyboardType'];
   hasTVPreferredFocus?: boolean;
@@ -55,13 +56,14 @@ type FieldProps = {
  * A text field as a focusable row. Selecting it opens the system keyboard, where the phone's
  * keyboard can type too; the row shows what was typed.
  */
-function Field({ ref, label, value, onChange, onSubmit, onFocus, secure, kind, keyboard, hasTVPreferredFocus }: FieldProps) {
+function Field({ ref, label, value, onChange, onSubmit, onFocus, secure, disabled, kind, keyboard, hasTVPreferredFocus }: FieldProps) {
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const shown = secure ? '•'.repeat(value.length) : value;
   return <Focusable
     ref={ref}
     accessibilityLabel={label}
     accessibilityValue={{ text: secure ? undefined : value }}
+    disabled={disabled}
     hasTVPreferredFocus={hasTVPreferredFocus}
     onFocus={onFocus}
     onPress={() => input.current?.focus()}
@@ -72,7 +74,8 @@ function Field({ ref, label, value, onChange, onSubmit, onFocus, secure, kind, k
       <Text style={[styles.fieldLabel, focused && styles.inkFocused]}>{label}</Text>
       <Text numberOfLines={1} style={[styles.fieldValue, focused && styles.inkFocused, !value && (focused ? styles.placeholderFocused : styles.placeholder)]}>{shown || 'Not entered'}</Text>
       {/* The system keyboard edits this; it is not drawn. */}
-      <TextInput ref={input} value={value} onChangeText={onChange} onSubmitEditing={onSubmit} secureTextEntry={secure}
+      <TextInput ref={input} value={value} editable={!disabled} onChangeText={disabled ? undefined : onChange}
+        onSubmitEditing={onSubmit} secureTextEntry={secure}
         textContentType={kind} keyboardType={keyboard} autoCapitalize="none" autoCorrect={false} placeholder={label}
         style={styles.hiddenInput} accessible={false} focusable={false} />
     </>}
@@ -299,12 +302,15 @@ function TvPasswordSignIn({ onPair, initialUsername }: { onPair: (username: stri
   const submit = () => {
     if (ready && !attempt.isPending) attempt.mutate();
   };
+  // A late keyboard edit would reset the mutation while the login is still running, so Back
+  // would no longer know to cancel it. Keep the submitted fields fixed until it settles.
   if (challenge) {
     const submitCode = () => {
       if (code.trim() && !attempt.isPending) attempt.mutate();
     };
     return <AuthCard title="Enter your code" message={`Open your authenticator app and enter the code it shows for ${server.name}. Lost your phone? Enter a recovery code.`}>
-      <Field key="code" ref={codeField} label="Code" value={code} onChange={value => { attempt.reset(); setCode(value); }} kind="oneTimeCode" hasTVPreferredFocus onSubmit={submitCode} />
+      <Field key="code" ref={codeField} label="Code" value={code} disabled={attempt.isPending}
+        onChange={value => { attempt.reset(); setCode(value); }} kind="oneTimeCode" hasTVPreferredFocus onSubmit={submitCode} />
       <Note text={error} error />
       <View style={styles.actions}>
         {attempt.isPending
@@ -320,8 +326,10 @@ function TvPasswordSignIn({ onPair, initialUsername }: { onPair: (username: stri
   // New accounts are made on a phone or in a browser; the TV only signs in.
   return <AuthCard title="Sign in"
     message={notice ?? (unsaved ? unsavedSignIn : `Sign in to listen to ${server.name} at ${displayAddress(server.url)}.`)}>
-    <Field label="Username" value={username} onChange={value => { attempt.reset(); setUsername(value); }} kind="username" hasTVPreferredFocus={!remembered} />
-    <Field ref={passwordField} label="Password" value={password} onChange={value => { attempt.reset(); setPassword(value); }} secure kind="password"
+    <Field label="Username" value={username} disabled={attempt.isPending}
+      onChange={value => { attempt.reset(); setUsername(value); }} kind="username" hasTVPreferredFocus={!remembered} />
+    <Field ref={passwordField} label="Password" value={password} disabled={attempt.isPending}
+      onChange={value => { attempt.reset(); setPassword(value); }} secure kind="password"
       hasTVPreferredFocus={Boolean(remembered)} onSubmit={submit} />
     <Note text={error ?? warning} error={Boolean(error)} />
     {/* The main action straight under the fields, so moving down from the password reaches it. */}

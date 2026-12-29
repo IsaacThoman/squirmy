@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   findServer: vi.fn(),
   signIn: vi.fn(),
   signInWithCode: vi.fn(),
+  cancelLogin: vi.fn(),
   addAccount: vi.fn(),
   switchTo: vi.fn(),
   cancelAdd: vi.fn(),
@@ -33,8 +34,9 @@ vi.mock('react-native', () => {
       },
     },
     TVEventControl: { enableTVMenuKey: vi.fn(), disableTVMenuKey: mocks.disableTVMenuKey },
-    TextInput: ({ placeholder, value, onChangeText }: { placeholder: string; value: string; onChangeText: (value: string) => void }) =>
-      createElement('input', { placeholder, value, onChange: event => onChangeText(event.currentTarget.value) }),
+    TextInput: ({ placeholder, value, editable, onChangeText }: {
+      placeholder: string; value: string; editable?: boolean; onChangeText?: (value: string) => void;
+    }) => createElement('input', { placeholder, value, disabled: editable === false, onChange: event => onChangeText?.(event.currentTarget.value) }),
   };
 });
 vi.mock('./Focusable', () => ({
@@ -82,6 +84,7 @@ const account = {
   switchTo: mocks.switchTo,
   signIn: mocks.signIn,
   signInWithCode: mocks.signInWithCode,
+  cancelLogin: mocks.cancelLogin,
 };
 
 function show(Screen: typeof TvSignInScreen, status = 'signIn') {
@@ -203,6 +206,32 @@ describe('TV authentication', () => {
     expect(screen.getByPlaceholderText('Password').getAttribute('value')).toBe('');
     enter('Username', 'al');
     expect(screen.queryByText(/don’t match/)).toBeNull();
+  });
+
+  it.each(['Username', 'Password', 'Code'])('keeps a pending sign-in cancellable after a late %s edit', async field => {
+    const request = Promise.withResolvers<void>();
+    if (field === 'Code') {
+      mocks.signIn.mockResolvedValueOnce({ twoFactor: 'challenge' });
+      mocks.signInWithCode.mockReturnValueOnce(request.promise);
+    } else mocks.signIn.mockReturnValueOnce(request.promise);
+    show(TvSignInScreen);
+    submitPassword();
+    if (field === 'Code') {
+      await screen.findByText('Enter your code');
+      enter('Code', '123456');
+      fireEvent.click(screen.getByText('Verify'));
+    }
+    const submit = field === 'Code' ? 'Verify' : 'Sign In';
+    await waitFor(() => expect(screen.queryByText(submit)).toBeNull());
+    const input = screen.getByPlaceholderText<HTMLInputElement>(field);
+    const submitted = input.value;
+    enter(field, 'late input');
+    expect(input.value).toBe(submitted);
+    expect(input.disabled).toBe(true);
+    menu();
+    expect(mocks.cancelLogin).toHaveBeenCalledOnce();
+    await act(async () => { request.resolve(); });
+    expect(screen.getByText(field === 'Code' ? 'Sign In' : 'Use Password')).toBeDefined();
   });
 
   it.each(['address', 'server'])('keeps focus on the %s as earlier Bonjour results arrive', target => {
