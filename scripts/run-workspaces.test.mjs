@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { buildTaskGraph, discoverWorkspaces, runTaskGraph } from './run-workspaces.mjs'
+import { buildTaskGraph, discoverWorkspaces, parseJsonc, resolveNpmInvocation, runTaskGraph } from './run-workspaces.mjs'
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -115,4 +115,47 @@ test('runTaskGraph propagates failures and skips blocked downstream tasks', asyn
   assert.ok(summary.completed.has('build:@squirmy/contracts'))
   assert.ok(summary.completed.has('build:@squirmy/client-core'))
   assert.ok(summary.completed.has('build:@squirmy/speaker'))
+})
+
+test('resolveNpmInvocation uses npm_execpath directly on Windows and POSIX', () => {
+  const task = { script: 'typecheck', workspace: '@squirmy/server' }
+
+  const viaNpmWin = resolveNpmInvocation(task, {
+    env: { npm_execpath: 'C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js' },
+    platform: 'win32',
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+  })
+  assert.deepEqual(viaNpmWin, {
+    command: 'C:\\Program Files\\nodejs\\node.exe',
+    args: ['C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js', 'run', 'typecheck', '-w', '@squirmy/server'],
+    shell: false,
+  })
+
+  const fallbackWin = resolveNpmInvocation(task, { env: {}, platform: 'win32' })
+  assert.deepEqual(fallbackWin, {
+    command: 'npm.cmd',
+    args: ['run', 'typecheck', '-w', '@squirmy/server'],
+    shell: true,
+  })
+
+  const fallbackPosix = resolveNpmInvocation(task, { env: {}, platform: 'linux' })
+  assert.deepEqual(fallbackPosix, {
+    command: 'npm',
+    args: ['run', 'typecheck', '-w', '@squirmy/server'],
+    shell: false,
+  })
+})
+
+test('parseJsonc tolerates comments, trailing commas, and URLs inside strings', () => {
+  const parsed = parseJsonc(`{
+    // line comment
+    "url": "https://example.com/a//b/*c*/",
+    /* block
+       comment */
+    "compilerOptions": {
+      "paths": { "@/*": ["../web/src/*",], },
+    },
+  }`)
+  assert.equal(parsed.url, 'https://example.com/a//b/*c*/')
+  assert.deepEqual(parsed.compilerOptions.paths['@/*'], ['../web/src/*'])
 })

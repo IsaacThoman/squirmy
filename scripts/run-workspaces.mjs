@@ -70,7 +70,7 @@ export function discoverWorkspaces(rootDir) {
     if (!existsSync(tsconfigPath)) continue
     let tsconfig
     try {
-      tsconfig = JSON.parse(readFileSync(tsconfigPath, 'utf8'))
+      tsconfig = parseJsonc(readFileSync(tsconfigPath, 'utf8'))
     } catch {
       continue
     }
@@ -218,13 +218,73 @@ export function buildTaskGraph(workspaces, mode) {
   return tasks
 }
 
+/** Parses JSON with optional `//` or `/* *\/` comments and trailing commas (tsconfig JSONC). */
+export function parseJsonc(text) {
+  let out = ''
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    const next = text[i + 1]
+    if (inString) {
+      out += ch
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      out += ch
+      continue
+    }
+    if (ch === '/' && next === '/') {
+      while (i < text.length && text[i] !== '\n') i += 1
+      if (i < text.length) out += '\n'
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      i += 2
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i += 1
+      i += 1
+      continue
+    }
+    out += ch
+  }
+  return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'))
+}
+
+/**
+ * Resolves how to invoke npm across platforms. When invoked under npm, spawning
+ * Node directly with `npm_execpath` avoids Windows `spawn('npm.cmd')` EINVAL
+ * rejections under Node 22/24 without opening a shell.
+ */
+export function resolveNpmInvocation(
+  task,
+  { env = process.env, platform = process.platform, execPath = process.execPath } = {},
+) {
+  const npmArgs = ['run', task.script, '-w', task.workspace]
+  if (env.npm_execpath) {
+    return { command: execPath, args: [env.npm_execpath, ...npmArgs], shell: false }
+  }
+  if (platform === 'win32') {
+    return { command: 'npm.cmd', args: npmArgs, shell: true }
+  }
+  return { command: 'npm', args: npmArgs, shell: false }
+}
+
 function defaultExecutor(task, rootDir) {
   return new Promise(resolve => {
     const started = performance.now()
-    const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm'
-    const child = spawn(npmBin, ['run', task.script, '-w', task.workspace], {
+    const { command, args, shell } = resolveNpmInvocation(task)
+    const child = spawn(command, args, {
       cwd: rootDir,
       env: process.env,
+      shell,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
 

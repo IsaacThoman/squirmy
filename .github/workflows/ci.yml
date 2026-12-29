@@ -41,6 +41,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Test workspace runner
+        run: node --test scripts/run-workspaces.test.mjs
+
   build:
     name: Build
     runs-on: ubuntu-24.04
