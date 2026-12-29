@@ -51,7 +51,7 @@ jobs:
           save-cache: ${{ github.event_name == 'push' }}
 
       - name: Typecheck
-        run: npm run typecheck
+        run: node scripts/run-workspaces.mjs typecheck
 
       - name: Test workspace runner
         run: node --test scripts/run-workspaces.test.mjs
@@ -72,7 +72,7 @@ jobs:
           save-cache: 'false'
 
       - name: Build
-        run: npm run build
+        run: node scripts/run-workspaces.mjs build
 
   docs:
     # VitePress fails on links to missing pages; docs:check catches missing #anchors.
