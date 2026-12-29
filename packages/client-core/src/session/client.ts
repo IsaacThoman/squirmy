@@ -865,6 +865,7 @@ export class SessionClient {
   private connect(): void {
     const attempt = ++this.attempt
     this.setConnection('connecting')
+    this.expireOfflineSleep()
     const sentAt = this.now()
     const playing = this.playingHere()
     const hello: SessionHello = {
@@ -897,6 +898,9 @@ export class SessionClient {
   private onHello(reply: SessionHelloAck, sentAt: number, attempt: number): void {
     this.bestRtt = Infinity
     this.addClockSample(sentAt, reply.serverTime, this.now())
+    // The deadline may have passed during hello, before the offline grace
+    // period elapsed. Don't reclaim an output the timer has already stopped.
+    this.expireOfflineSleep()
     this.epoch += 1
     const wasPlayingHere = this.isActive() && this.engineIsPlaying()
     const wasDetached = this.detached
@@ -2033,15 +2037,21 @@ export class SessionClient {
     if (this.connection === 'online' || !this.isActive() || timer?.kind !== 'time') return
     this.offlineSleepTimer = setTimer(() => {
       this.offlineSleepTimer = null
-      // Consume the timer in the offline snapshot and any edits that led to it.
-      // Replaying a duration starts it again, and sending a clear could cancel
-      // a new timer set elsewhere. The next hello replaces this snapshot.
-      this.discardCommands(item => item.command.type === 'setSleepTimer')
-      if (this.server) this.server = { ...this.server, session: withoutSleepTimer(this.server.session) }
-      this.rebaseNeeded = true
-      if (this.local.playing) this.dispatch({ type: 'pause' })
-      else this.recompute()
+      this.expireOfflineSleep()
     }, Math.max(0, timer.endsAt + SLEEP_OFFLINE_GRACE_MS - this.serverNow()))
+  }
+
+  private expireOfflineSleep(): void {
+    const timer = this.local.sleepTimer
+    if (!this.isActive() || timer?.kind !== 'time' || this.serverNow() < timer.endsAt) return
+    // Replaying a duration starts it again, and sending a clear could cancel
+    // a new timer set elsewhere. The next hello replaces this snapshot.
+    this.discardCommands(item => item.command.type === 'setSleepTimer')
+    if (this.server) this.server = { ...this.server, session: withoutSleepTimer(this.server.session) }
+    // Without a previous end-of-song timer, replaying the same track end can
+    // now start the next song. Preserve the stop explicitly in that case too.
+    if (this.rebase().playing) this.enqueue({ type: 'pause' }, this.newCommandId())
+    this.recompute()
   }
 
   private applyGain(entry: QueueEntry): void {
