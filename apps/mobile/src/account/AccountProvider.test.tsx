@@ -28,6 +28,7 @@ const keyB = accountKey(serverB.url, userB.id);
 
 const mocks = vi.hoisted(() => ({
   clearMusicMemory: vi.fn(async () => undefined),
+  clearMediaSuggestions: vi.fn(async () => undefined),
   clearCache: vi.fn(),
   removeFile: vi.fn(),
   removeAccountDownloads: vi.fn(async () => undefined),
@@ -51,7 +52,9 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('expo-constants', () => ({ default: {} }));
 vi.mock('../../modules/passkeys', () => ({ getPasskey: vi.fn() }));
-vi.mock('../../modules/app-intents', () => ({ default: { clearMusicMemory: mocks.clearMusicMemory } }));
+vi.mock('../../modules/app-intents', () => ({
+  default: { clearMusicMemory: mocks.clearMusicMemory, clearMediaSuggestions: mocks.clearMediaSuggestions },
+}));
 vi.mock('../../modules/audio-engine', () => ({ default: { clearCache: mocks.clearCache } }));
 vi.mock('../inlineFeedback', () => ({ announce: vi.fn() }));
 vi.mock('../data/handoff', () => ({ clearHandoffs: vi.fn() }));
@@ -133,6 +136,7 @@ beforeEach(() => {
     removeItem: (key: string) => { storage.delete(key); },
   });
   mocks.clearMusicMemory.mockClear();
+  mocks.clearMediaSuggestions.mockClear();
   mocks.clearCache.mockClear();
   mocks.removeAccountDownloads.mockClear();
   mocks.removeStreamingCache.mockClear();
@@ -244,7 +248,10 @@ describe('AccountProvider', () => {
     }
   });
 
-  it.each(['cancel', 'back', 'change server', 'success'])('isolates an Add Account sheet through %s', async outcome => {
+  it.each(['cancel', 'back', 'change server', 'success', 'reauthentication'])('isolates an Add Account sheet through %s', async outcome => {
+    const sameProfile = outcome === 'reauthentication';
+    const user = sameProfile ? userA : userB;
+    const token = sameProfile ? 'renewed-token-a' : 'token-b';
     const close = vi.fn();
     const result = Promise.withResolvers<{ user: User; token: string }>();
     mocks.login.mockReturnValueOnce(result.promise);
@@ -256,20 +263,22 @@ describe('AccountProvider', () => {
     const view = renderHook(useAccount, { wrapper: ({ children }) => <AccountProvider><Sheet>{children}</Sheet></AccountProvider> });
     try {
       await waitFor(() => expect(view.result.current?.state.status).toBe('connect'));
-      act(() => view.result.current.connect(serverB));
+      act(() => view.result.current.connect(sameProfile ? serverA : serverB));
       expect(parent!.state).toMatchObject({ status: 'signedIn', token: 'token-a' });
-      const attempt = view.result.current.signIn('bob', 'secret');
+      const attempt = view.result.current.signIn(user.username, 'secret');
       await waitFor(() => expect(mocks.login).toHaveBeenCalled());
       if (outcome === 'cancel') act(() => view.result.current.cancelAdd?.());
       if (outcome === 'back') act(() => view.result.current.cancelLogin());
       if (outcome === 'change server') act(() => view.result.current.addAccount());
       await act(async () => {
-        result.resolve({ user: userB, token: 'token-b' });
+        result.resolve({ user, token });
         await attempt;
       });
       expect(close).toHaveBeenCalledTimes(outcome === 'cancel' ? 1 : 0);
-      expect(parent!.state).toMatchObject({ status: 'signedIn', token: outcome === 'success' ? 'token-b' : 'token-a' });
-      expect(mocks.clearMusicMemory).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 0);
+      const completed = outcome === 'success' || sameProfile;
+      expect(parent!.state).toMatchObject({ status: 'signedIn', token: completed ? token : 'token-a' });
+      expect(mocks.clearMusicMemory).toHaveBeenCalledTimes(completed ? 1 : 0);
+      expect(mocks.clearMediaSuggestions).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 0);
     } finally {
       view.unmount();
     }
@@ -427,6 +436,24 @@ describe('AccountProvider', () => {
       if (view.result.current.state.status === 'signedIn') {
         expect(view.result.current.state.user.id).toBe(userA.id);
       }
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('clears donated Siri media when switching directly between signed-in accounts', async () => {
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('signedIn'));
+      await act(async () => { await view.result.current.switchTo(keyA); });
+      expect(mocks.clearMediaSuggestions).not.toHaveBeenCalled();
+
+      await act(async () => { await view.result.current.switchTo(keyB); });
+      expect(view.result.current.state).toMatchObject({ status: 'signedIn', user: { id: userB.id } });
+      expect(mocks.clearMediaSuggestions).toHaveBeenCalledTimes(1);
+
+      act(() => view.result.current.forget(keyA));
+      expect(mocks.clearMediaSuggestions).toHaveBeenCalledTimes(1);
     } finally {
       view.unmount();
     }
