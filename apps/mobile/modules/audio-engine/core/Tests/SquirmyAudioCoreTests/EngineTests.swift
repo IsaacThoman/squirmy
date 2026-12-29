@@ -153,6 +153,28 @@ final class EngineTests: XCTestCase {
     XCTAssertEqual(states, [.loading, .playing, .buffering, .playing, .ended])
   }
 
+  func testLoadingAtTheLastFrameFinishesOrWaitsForPlay() {
+    // A transfer can arrive with the session clock already capped at the track's duration.
+    let url = Fixtures.url("ref.flac")
+    let duration = Double(Fixtures.reference.count / 2) * 1000 / Fixtures.rate
+    for autoplay in [true, false] {
+      let harness = Harness()
+      harness.engine.load(harness.item("a", url, startMs: duration), autoplay: autoplay)
+      harness.settle()
+      harness.run(seconds: 0.5)
+      XCTAssertEqual(harness.status.state, autoplay ? .ended : .paused)
+      XCTAssertEqual(harness.status.positionMs, duration, accuracy: 0.01)
+      XCTAssertEqual(harness.output.rate, 0)
+      XCTAssertEqual(harness.ended, autoplay ? ["a"] : [])
+      if !autoplay {
+        harness.engine.play()
+        harness.run(seconds: 0.5)
+        XCTAssertEqual(harness.ended, ["a"])
+        XCTAssertEqual(harness.status.state, .ended)
+      }
+    }
+  }
+
   func testSeeksLandWithAStatusAndPlayFromThere() {
     let harness = Harness(fadeIn: 0.005)
     let url = Fixtures.pair("flac", "flac").b
