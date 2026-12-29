@@ -105,12 +105,28 @@ describe('sessions with on-demand tracks', () => {
     await db.update(acquisitionProviders).set({ failingSince: null, failingRecordings: [], lastError: null })
   })
   afterAll(async () => {
-    await cleanupAcquisitionWork({ mock, gates, restoreSettings: resetMockSettings })
-    await mock.close()
-    await acquisitionModule.stop!()
-    await stopJobs()
-    await app.close()
-    await rm(rootDir, { recursive: true, force: true })
+    let phase = 'cleanupAcquisitionWork'
+    const stallTimer = setTimeout(() => {
+      const mockActive = mock ? [...mock.jobs.values()].filter((job) => job.status === 'queued' || job.status === 'running').length : 0
+      const mockTotal = mock?.jobs.size ?? 0
+      console.warn(`[teardown-stall] sessions/on-demand.test.ts afterAll phase=${phase} gates=${gates.length} mockActive=${mockActive} mockTotal=${mockTotal}`)
+    }, 10_000)
+    stallTimer.unref()
+    try {
+      await cleanupAcquisitionWork({ mock, gates, restoreSettings: resetMockSettings })
+      phase = 'mock.close'
+      await mock.close()
+      phase = 'acquisitionModule.stop'
+      await acquisitionModule.stop!()
+      phase = 'stopJobs'
+      await stopJobs()
+      phase = 'app.close'
+      await app.close()
+      phase = 'rm(rootDir)'
+      await rm(rootDir, { recursive: true, force: true })
+    } finally {
+      clearTimeout(stallTimer)
+    }
   })
 
   async function device(user: User): Promise<Device> {

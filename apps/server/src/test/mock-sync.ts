@@ -153,21 +153,22 @@ export async function cleanupAcquisitionWork(options: {
     for (let pass = 0; pass < 10; pass += 1) {
       const holdGate = createFetchGate()
       mock.settings.beforeFetch = holdGate.beforeFetch
-
-      const open = await db.select({ id: acquisitionJobs.id, status: acquisitionJobs.status })
-        .from(acquisitionJobs)
-        .where(isNull(acquisitionJobs.completedAt))
-      const ordered = [
-        ...open.filter((job) => job.status === 'resolving'),
-        ...open.filter((job) => job.status !== 'resolving'),
-      ]
-      for (const job of ordered) {
-        await finishJob(job.id, { status: 'failed', error: 'Ended by the test' })
+      try {
+        const open = await db.select({ id: acquisitionJobs.id, status: acquisitionJobs.status })
+          .from(acquisitionJobs)
+          .where(isNull(acquisitionJobs.completedAt))
+        const ordered = [
+          ...open.filter((job) => job.status === 'resolving'),
+          ...open.filter((job) => job.status !== 'resolving'),
+        ]
+        for (const job of ordered) {
+          await finishJob(job.id, { status: 'failed', error: 'Ended by the test' })
+        }
+      } finally {
+        mock.settings.beforeFetch = rejectCleanup
+        holdGate.abort()
+        for (const gate of gates.splice(0)) gate.abort()
       }
-
-      mock.settings.beforeFetch = rejectCleanup
-      holdGate.abort()
-      for (const gate of gates.splice(0)) gate.abort()
 
       await Promise.all([...mock.jobs.values()].map((job) => job.done))
 
