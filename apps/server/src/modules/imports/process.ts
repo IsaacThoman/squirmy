@@ -537,8 +537,9 @@ async function file(
 
   const destination = path.join(root.realPath, INCOMING_FOLDER, row.id)
   // Counted on disk: when identification ran out of time, some files may have no row yet.
+  // The delivery's finisher can discard extras between the directory listing and lstat.
   let audioLeft = 0
-  for await (const left of treeFiles(destination)) if (fileKind(left.relPath) === 'audio') audioLeft += 1
+  for await (const left of treeFiles(destination, { ignoreMissing: row.kind === 'acquisition' })) if (fileKind(left.relPath) === 'audio') audioLeft += 1
   if (audioLeft === 0) {
     await rm(destination, { recursive: true, force: true })
     await rmdir(path.join(root.realPath, INCOMING_FOLDER)).catch(() => {})
