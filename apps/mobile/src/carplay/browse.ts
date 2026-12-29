@@ -1,48 +1,59 @@
-import { artworkUrl, plural } from '@squirmy/client-core';
-import type { AlbumDetail, ArtistDetail, MixDetail, PlaylistDetail, QueueEntry, TrackSummary } from '@squirmy/contracts';
-import { queryKeys } from '@squirmy/contracts/runtime';
-import { useQueryClient } from '@tanstack/react-query';
+import { albumNeedsPreparing, artworkUrl, plural } from '@squirmy/client-core';
+import type { AlbumDetail, AlbumSummary, ArtistDetail, MixDetail, Page, PlaylistDetail, QueueEntry, TrackSummary } from '@squirmy/contracts';
+import { queryKeys, syncTrackKey } from '@squirmy/contracts/runtime';
+import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useAccount, useAccountKey, useServerUrl, useSignedInApi, useWantlistEnabled } from '../account/AccountProvider';
+import { atmosCapable } from '../audioFormats';
 import { awaitsTrackList } from '../data/albums';
-import { releaseGroups } from '../data/artists';
+import { isArtistSectionKey, releaseGroups } from '../data/artists';
 import { peekSavedPage } from '../data/cache';
 import { isNotFound, loadFailure } from '../data/errors';
 import { useTrackStore } from '../data/library';
 import {
-  useAlbum, useArtist, useHome, useLibraryItems, useLikedTracks, useMix, usePagePrefetch, usePlaylist, usePresetMix, useSimilarMix,
+  useAlbum, useArtist, useArtistReleases, useHome, useLibraryItems, useLikedTracks, useMix, usePagePrefetch, usePlaylist,
+  usePresetMix, useSimilarMix, useUserSettings,
 } from '../data/queries';
-import { useAvailability, useAvailabilityNow, useDownloadManager } from '../downloads/DownloadsProvider';
+import { useAvailability, useDownloadManager } from '../downloads/DownloadsProvider';
 import { albumCollectionId, likedId, playlistCollectionId, type CollectionRow } from '../downloads/model';
 import { useLibraryStore } from '../library-store/hooks';
 import { useCapabilities } from '../library/capabilities';
 import { loadRest, uniqueTracks } from '../library/loadAll';
+import { supportedCodecs } from '../player/engine';
 import { useStreamingCache } from '../streamingCache/context';
 import {
-  artistPage, downloadsPage, homePage, homeTab, libraryPage, libraryTab, loadingPage, messagePage, offlineMessage,
+  artistPage, downloadsPage, homePage, homeTab, libraryPage, libraryRows, libraryTab, loadingPage, messagePage, offlineMessage,
   pageOffset, pageSize, pendingApprovalMessage, queuePage, routeHeader, signInMessage, songsPage,
-  type BrowsePage, type BrowsePresentation, type BrowseRoute, type CarPlayLimits, type DownloadCollection,
+  type ArtistRelease, type BrowsePage, type BrowsePresentation, type BrowseRoute, type CarPlayLimits, type DownloadCollection, type Paging,
 } from './templates';
 
 const defaultImagePixels = 96;
 const defaultCoverPixels = 300;
 const noSubscription = () => () => undefined;
 const canOpen = () => true;
+const noVersion = () => 0;
 const emptyTracks: readonly TrackSummary[] = [];
 const emptyDownloads = { count: 0, collections: [] as readonly CollectionRow[] };
 const homePrefetchLimit = 6;
 
 function usePresentation(limits: CarPlayLimits, currentTrackId?: string, subscribeAvailability = false) {
-  const availabilityNow = useAvailabilityNow();
-  const availabilityLive = useAvailability(subscribeAvailability);
-  const availability = subscribeAvailability ? availabilityLive : availabilityNow;
+  const availability = useAvailability(subscribeAvailability);
+  const api = useSignedInApi();
+  const store = useLibraryStore();
+  const version = useSyncExternalStore(subscribeAvailability && store ? store.subscribe : noSubscription, store?.getVersion ?? noVersion);
+  // The store and file predicates keep stable identities while SQLite and the file indices change.
+  const currentTrack = useCallback((track: TrackSummary) => store?.index.loaded ? store.index.currentTrack(track) : track, [store, version]);
   const serverUrl = useServerUrl();
   const manager = useDownloadManager();
   const cache = useStreamingCache();
-  const { offline, viewer, canPlay } = availability;
+  const downloadArt = useSyncExternalStore(subscribeAvailability && manager ? manager.subscribe : noSubscription, manager?.getArtVersion ?? noVersion);
+  const streamArt = useSyncExternalStore(subscribeAvailability && cache ? cache.subscribe : noSubscription, cache?.getArtVersion ?? noVersion);
+  const { offline, viewer } = availability;
   const { listImagePixels, chipImagePixels, imageRowImagePixels, headerImagePixels } = limits;
+  // External artwork registrations can change with the API even when the base URL stays put.
   const ui = useMemo<BrowsePresentation>(() => ({
-    limits, offline, viewer, canPlay, currentTrackId, canOpen,
+    limits, offline, viewer, currentTrackId, canOpen,
+    canPlay: track => availability.canPlay(currentTrack(track)),
     artwork: (art, placement) => {
       if (!art) return undefined;
       const kept = manager?.artworkUri(art.id) ?? cache?.artworkUri(art.id);
@@ -53,8 +64,14 @@ function usePresentation(limits: CarPlayLimits, currentTrackId?: string, subscri
             : listImagePixels ?? defaultImagePixels;
       return artworkUrl(serverUrl, art, pixels) ?? undefined;
     },
-  }), [cache, canPlay, chipImagePixels, currentTrackId, headerImagePixels, imageRowImagePixels, limits, listImagePixels, manager, offline, serverUrl, viewer]);
-  return { availability, ui, manager, cache };
+  }), [api, availability, cache, chipImagePixels, currentTrack, currentTrackId, downloadArt, headerImagePixels, imageRowImagePixels,
+    limits, listImagePixels, manager, offline, serverUrl, streamArt, viewer]);
+  return { api, availability, ui, manager, cache, store, currentTrack };
+}
+
+function isAbort(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  return ('name' in error && error.name === 'AbortError') || ('code' in error && error.code === 'aborted');
 }
 
 function queryMessage(header: Pick<BrowsePage['list'], 'id' | 'title' | 'tabIcon'>, offline: boolean, error: unknown, refresh: () => Promise<unknown>): BrowsePage {
@@ -79,22 +96,73 @@ function downloadedCollection(row: CollectionRow, count: number): DownloadCollec
 }
 
 function sortByAlbumOrder(tracks: readonly TrackSummary[]): TrackSummary[] {
-  return tracks.slice().sort((a, b) => (a.disc ?? 0) - (b.disc ?? 0) || (a.position ?? 0) - (b.position ?? 0));
+  return tracks.slice().sort((a, b) => (a.disc ?? Infinity) - (b.disc ?? Infinity) || (a.position ?? Infinity) - (b.position ?? Infinity));
+}
+
+type Cursor = { offset: number; starts: number[] };
+const initialCursor: Cursor = { offset: 0, starts: [0] };
+type Screens = readonly { id: string }[];
+
+/** Keep the actual start of each page, including a short last slice before a network fetch. */
+function usePaging(account: string | null, generation: number | undefined, enabled: boolean) {
+  const scope = useMemo(() => ({}), [account, generation, enabled]);
+  const [state, setState] = useState({ scope, byId: new Map<string, Cursor>() });
+  const pages = state.scope === scope ? state.byId : undefined;
+  const paging = useCallback((id: string, initial = false): Paging => {
+    const { offset, starts } = initial ? initialCursor : pages?.get(id) ?? initialCursor;
+    const index = starts.indexOf(offset);
+    return {
+      offset, previous: starts[index - 1], next: starts[index + 1],
+      onPage: to => {
+        const byId = new Map(pages);
+        byId.set(id, { offset: to, starts: starts.includes(to) ? starts : [...starts.slice(0, index + 1), to] });
+        setState({ scope, byId });
+      },
+    };
+  }, [pages, scope]);
+  const reconcile = useCallback((visible: (BrowsePage | null)[], screens: Screens | undefined, route: BrowseRoute | null) => {
+    if (!pages?.size) return;
+    const next = new Map(pages);
+    for (const [id, cursor] of pages) {
+      const tab = id === 'library' || id === 'downloads';
+      const page = visible.find(page => page?.list.id === id);
+      if (!page && (tab || (screens ? !screens.some(screen => screen.id === id) : !route))) {
+        next.delete(id);
+      } else if (page?.offset !== undefined && page.offset !== cursor.offset) {
+        const offset = page.offset;
+        next.set(id, { offset, starts: [...cursor.starts.filter(start => start < offset), offset] });
+      }
+    }
+    if (next.size !== pages.size || [...next].some(([id, cursor]) => pages.get(id) !== cursor)) setState({ scope, byId: next });
+  }, [pages, scope]);
+  return { paging, reconcile };
+}
+
+function withNextPage(paging: Paging, length: number, online: boolean, query: {
+  hasNextPage: boolean; fetchNextPage: (options: { throwOnError: boolean }) => Promise<unknown>;
+}): Paging {
+  if (!online || !query.hasNextPage) return paging;
+  return {
+    ...paging, hasMore: true,
+    onPage: async offset => {
+      if (offset >= length) await query.fetchNextPage({ throwOnError: true });
+      await paging.onPage(offset);
+    },
+  };
 }
 
 /** The same query keys and availability rules as phone browsing, with downloaded metadata
  * and LibraryStore data available even when the phone hasn't loaded the matching browse page before. */
 export function useCarPlayBrowse({
-  enabled, limits, route, currentTrackId,
-}: { enabled: boolean; limits: CarPlayLimits; route: BrowseRoute | null; currentTrackId?: string }) {
+  enabled, limits, route, currentTrackId, screens,
+}: { enabled: boolean; limits: CarPlayLimits; route: BrowseRoute | null; currentTrackId?: string; screens?: Screens }) {
   const { state } = useAccount();
   const account = useAccountKey();
-  const api = useSignedInApi();
   const client = useQueryClient();
-  const store = useLibraryStore();
+  const settings = useUserSettings();
   const capabilities = useCapabilities();
   const wantlist = useWantlistEnabled();
-  const { ui: base, manager, cache, availability } = usePresentation(limits, currentTrackId, enabled);
+  const { api, ui: base, manager, cache, availability, store, currentTrack } = usePresentation(limits, currentTrackId, enabled);
   const { offline } = base;
   const observing = enabled && state.status === 'signedIn';
   const online = observing && !offline;
@@ -114,7 +182,11 @@ export function useCarPlayBrowse({
     background: true,
     libraryOnly: true,
   });
-  const artist = useArtist(route?.type === 'artist' ? route.id : '', { enabled: online && route?.type === 'artist', background: true });
+  const artistRoute = route?.type === 'artist' ? route : null;
+  const section = artistRoute?.section;
+  const releaseSection = section && isArtistSectionKey(section) ? section : undefined;
+  const artist = useArtist(artistRoute?.id ?? '', { enabled: online && !!artistRoute && !releaseSection, background: true });
+  const releases = useArtistReleases(releaseSection ? artistRoute!.id : '', releaseSection ?? 'album', online && !!releaseSection);
   const playlist = usePlaylist(route?.type === 'playlist' ? route.id : '', online && route?.type === 'playlist' && !downloaded);
   const mix = useMix(mixRouteTarget && !usePresetRoute && !useArtistMixRoute ? mixRouteTarget.id : '', online && Boolean(mixRouteTarget) && !usePresetRoute && !useArtistMixRoute);
   const presetMix = usePresetMix(usePresetRoute && mixRouteTarget?.presetSlug ? mixRouteTarget.presetSlug : '', online && usePresetRoute);
@@ -137,7 +209,7 @@ export function useCarPlayBrowse({
     let queued = 0;
     for (const section of home.data.sections) {
       if (section.kind !== 'items' || (section.id !== 'jump-back-in' && section.id !== 'made-for-you')) continue;
-      for (const item of section.items) {
+      for (const item of section.items.slice(0, section.id === 'jump-back-in' ? 8 : 4)) {
         if (queued >= homePrefetchLimit) return;
         let kind: 'album' | 'artist' | 'playlist' | 'mix' | undefined;
         let id: string | undefined;
@@ -152,9 +224,11 @@ export function useCarPlayBrowse({
           kind = 'playlist'; id = item.playlist.id; key = queryKeys.playlist(id);
         } else if (item.kind === 'mix') {
           // Only prefetch already-materialized mixes (never lazy presets/empty artist seeds that generate on demand).
-          if (item.mix.trackCount === 0 || item.mix.presetSlug) continue;
+          if (item.mix.trackCount === 0) continue;
           if (store?.index.loaded && store.index.mix(item.mix.id)) continue;
-          kind = 'mix'; id = item.mix.id; key = queryKeys.mix(id);
+          kind = 'mix';
+          id = item.mix.presetSlug ? `preset:${item.mix.presetSlug}` : item.mix.id;
+          key = item.mix.presetSlug ? queryKeys.presetMix(item.mix.presetSlug) : queryKeys.mix(id);
         }
         if (!kind || !id || !key) continue;
         const token = `${kind}:${id}`;
@@ -181,13 +255,14 @@ export function useCarPlayBrowse({
   // Subscribe to state changes only (not 4 Hz download progress ticks).
   const downloads = useSyncExternalStore(observing && manager ? manager.subscribeState : noSubscription, downloadSnapshot);
   const local = useMemo(() => {
-    const downloadedTracks = observing && manager ? manager.tracks().filter(track => availability.downloaded(track.id)) : [];
-    const keptTracks = offline && observing ? uniqueTracks([...downloadedTracks, ...(cache?.tracks() ?? [])]) : emptyTracks;
+    const downloadedTracks = observing && manager ? manager.tracks().filter(track => availability.downloaded(track.id)).map(currentTrack) : [];
+    const keptTracks = offline && observing ? uniqueTracks([...downloadedTracks, ...(cache?.tracks().map(currentTrack) ?? [])]) : emptyTracks;
     const keptAlbumIds = new Set<string>();
     const keptArtistIds = new Set<string>();
-    const keptTrackIds = new Set<string>();
+    const playableIds = new Set<string>();
     for (const track of keptTracks) {
-      keptTrackIds.add(track.id);
+      if (!availability.canPlay(track)) continue;
+      playableIds.add(track.id);
       if (track.album?.id) keptAlbumIds.add(track.album.id);
       for (const artist of track.artists) keptArtistIds.add(artist.id);
     }
@@ -197,7 +272,7 @@ export function useCarPlayBrowse({
     });
     const downloadedPlaylistIds = new Set<string>();
     for (const { row } of collections) {
-      if (row.playlist?.id) downloadedPlaylistIds.add(row.playlist.id);
+      if (row.playlist && row.trackIds.some(id => playableIds.has(id) && availability.downloaded(id))) downloadedPlaylistIds.add(row.playlist.id);
     }
     const sortedCollections = collections
       .flatMap(({ row, count }) => downloadedCollection(row, count))
@@ -207,51 +282,71 @@ export function useCarPlayBrowse({
       keptTracks,
       keptAlbumIds,
       keptArtistIds,
-      keptTrackIds,
       downloadedTracks,
       sortedDownloadedTracks,
-      collections,
       sortedCollections,
       downloadedPlaylistIds,
     };
-  }, [availability, cache, downloads, manager, observing, offline]);
+  }, [availability, cache, currentTrack, downloads, manager, observing, offline]);
+
+  const savedMix = useCallback((target: Extract<BrowseRoute, { type: 'mix' }>): MixDetail | undefined => {
+    const cached = (store?.index.loaded ? store.index.mix(target.id) : undefined)
+      ?? (target.presetSlug ? peekSavedPage<MixDetail>(client, queryKeys.presetMix(target.presetSlug)) : undefined)
+      ?? (target.seedArtistId ? peekSavedPage<MixDetail>(client, queryKeys.similarMix('artist', target.seedArtistId)) : undefined)
+      ?? peekSavedPage<MixDetail>(client, queryKeys.mix(target.id));
+    if (cached) return cached;
+    for (const section of home.data?.sections ?? []) {
+      if (section.kind === 'tracks' && section.mix?.id === target.id) return { ...section.mix, tracks: section.tracks };
+    }
+    return undefined;
+  }, [client, home.data, store, currentTrack]);
+
+  const savedPlaylist = useCallback((id: string) =>
+    (store?.index.loaded ? store.index.playlist(id) : undefined) ?? peekSavedPage<PlaylistDetail>(client, queryKeys.playlist(id)),
+  [client, store, currentTrack]);
+
+  const likedSongs = useMemo(() => {
+    const stored = store?.serves() ? store.index.likedTracks() : undefined;
+    const cached = likes.data ? likes.items : client.getQueryData<InfiniteData<Page<TrackSummary>>>([...queryKeys.likes(), 'track'])
+      ?.pages.flatMap(page => page.items);
+    // An incomplete external page may omit local favorites. A complete synced list also
+    // knows which downloads were unliked since they were saved, so trust it exclusively.
+    const known = likes.all ?? stored ?? cached;
+    if (!offline) return known;
+    const tracks = stored ?? likes.all ?? uniqueTracks([
+      ...(known ?? []), ...(manager?.collectionTracks(likedId) ?? []), ...local.keptTracks.filter(track => track.liked),
+    ]);
+    const playable: TrackSummary[] = [];
+    const unavailable: TrackSummary[] = [];
+    for (const song of tracks) {
+      const track = currentTrack(song);
+      (availability.canPlay(track) ? playable : unavailable).push(track);
+    }
+    return playable.concat(unavailable);
+  }, [availability, client, currentTrack, likes.all, likes.data, likes.items, local.keptTracks, manager, offline, store]);
 
   const ui = useMemo<BrowsePresentation>(() => ({
     ...base,
     canOpen: destination => {
-      if (!offline || ('downloaded' in destination && destination.downloaded)) return true;
+      if (!offline) return true;
       switch (destination.type) {
         case 'album': return local.keptAlbumIds.has(destination.id);
         case 'artist': return local.keptArtistIds.has(destination.id);
-        case 'playlist': {
-          if (local.downloadedPlaylistIds.has(destination.id)) return true;
-          const stored = store?.index.loaded ? store.index.playlist(destination.id) : undefined;
-          const items = stored?.items ?? client.getQueryData<PlaylistDetail>(queryKeys.playlist(destination.id))?.items ?? [];
-          return items.some(item => base.canPlay(item.track));
-        }
-        case 'mix': {
-          const stored = store?.index.loaded ? store.index.mix(destination.id) : undefined;
-          const tracks = stored?.tracks ?? client.getQueryData<MixDetail>(queryKeys.mix(destination.id))?.tracks ?? [];
-          return tracks.some(base.canPlay);
-        }
-        case 'liked':
+        case 'playlist': return local.downloadedPlaylistIds.has(destination.id)
+          || !!savedPlaylist(destination.id)?.items.some(item => base.canPlay(item.track));
+        case 'mix': return !!savedMix(destination)?.tracks.some(base.canPlay);
+        case 'liked': return destination.downloaded
+          ? !!manager?.collectionTracks(likedId).some(base.canPlay)
+          : !!likedSongs?.some(base.canPlay);
         case 'downloaded-songs': return true;
       }
     },
-  }), [base, client, local.downloadedPlaylistIds, local.keptAlbumIds, local.keptArtistIds, offline, store]);
+  }), [base, likedSongs, local, manager, offline, savedMix, savedPlaylist]);
 
-  const detailId = route ? routeHeader(route).id : null;
-  const [libraryPaging, setLibraryPaging] = useState({ account, offset: 0 });
-  const [downloadPaging, setDownloadPaging] = useState({ account, offset: 0 });
-  const [detailPaging, setDetailPaging] = useState({ account, id: detailId, offset: 0 });
-  const detailOffset = detailPaging.account === account && detailPaging.id === detailId ? detailPaging.offset : 0;
-  const onPage = useCallback((offset: number) => setDetailPaging({ account, id: detailId, offset }), [account, detailId]);
-
+  const { paging, reconcile } = usePaging(account, limits.generation, observing);
   const signedOut = enabled && (state.status === 'signIn' || state.status === 'connect');
   const pendingApproval = enabled && state.status === 'pending';
-
-  const libraryItems = library.items;
-  const libraryOffset = libraryPaging.account === account ? libraryPaging.offset : 0;
+  const libraryItems = useMemo(() => libraryRows(library.items, capabilities.external), [capabilities.external, library.items]);
 
   const homeTabPage = useMemo(() => {
     if (!observing) return null;
@@ -259,22 +354,15 @@ export function useCarPlayBrowse({
     const sections = home.data.sections.filter(section =>
       (wantlist || section.id !== 'wantlist')
       && (capabilities.customMixes || (section.id !== 'made-for-you' && section.id !== 'your-mixes')),
-    );
+    ).map(section => section.kind === 'tracks' ? { ...section, tracks: section.tracks.map(currentTrack) } : section);
     return homePage({ sections }, ui);
-  }, [capabilities.customMixes, home.data, home.error, home.refetch, observing, offline, ui, wantlist]);
+  }, [capabilities.customMixes, currentTrack, home.data, home.error, home.refetch, observing, offline, ui, wantlist]);
 
   const libraryTabPage = useMemo(() => {
     if (!observing) return null;
     if (!library.data) return queryMessage(libraryTab, offline, library.error, library.refetch);
-    return libraryPage(libraryItems, ui, {
-      offset: libraryOffset,
-      hasMore: !offline && library.hasNextPage,
-      onPage: async offset => {
-        if (offset >= libraryItems.length && !offline && library.hasNextPage) await library.fetchNextPage({ throwOnError: true });
-        setLibraryPaging({ account, offset });
-      },
-    });
-  }, [account, library, libraryItems, libraryOffset, observing, offline, ui]);
+    return libraryPage(libraryItems, ui, withNextPage(paging('library'), libraryItems.length, online, library));
+  }, [library, libraryItems, observing, offline, online, paging, ui]);
 
   const downloadsTabPage = useMemo(() => {
     if (!observing || !local.downloadedTracks.length) return null;
@@ -282,11 +370,8 @@ export function useCarPlayBrowse({
       route: { type: 'downloaded-songs', title: 'Songs' },
       detail: plural(local.downloadedTracks.length, 'song'),
     };
-    return downloadsPage([allSongs, ...local.sortedCollections], ui, {
-      offset: downloadPaging.account === account ? downloadPaging.offset : 0,
-      onPage: offset => setDownloadPaging({ account, offset }),
-    });
-  }, [account, downloadPaging, local.downloadedTracks.length, local.sortedCollections, observing, ui]);
+    return downloadsPage([allSongs, ...local.sortedCollections], ui, paging('downloads'));
+  }, [local.downloadedTracks.length, local.sortedCollections, observing, paging, ui]);
 
   const visibleTabs = useMemo(() => {
     if (!observing) {
@@ -301,240 +386,193 @@ export function useCarPlayBrowse({
     const list = [homeTabPage!, libraryTabPage!, ...(downloadsTabPage ? [downloadsTabPage] : [])];
     // If tabs are limited, keep Library and Downloads ahead of the Home previews.
     const tabCount = Math.max(1, limits.maximumTabCount);
+    if (tabCount === 1) return [offline && downloadsTabPage ? downloadsTabPage : libraryTabPage!];
     return downloadsTabPage ? list.slice(-tabCount) : list.slice(0, tabCount);
-  }, [downloadsTabPage, enabled, homeTabPage, libraryTabPage, limits.maximumTabCount, observing, pendingApproval, signedOut]);
+  }, [downloadsTabPage, enabled, homeTabPage, libraryTabPage, limits.maximumTabCount, observing, offline, pendingApproval, signedOut]);
 
-  /** Finds Home's already-loaded tracks for Rediscover / Most played mixes so they open instantly. */
-  const homeSectionMix = useCallback((mixId: string): MixDetail | undefined => {
-    if (!home.data) return undefined;
-    for (const section of home.data.sections) {
-      if (section.kind === 'tracks' && section.mix?.id === mixId) {
-        return { ...section.mix, tracks: section.tracks };
-      }
-    }
-    return undefined;
-  }, [home.data]);
-
-  /**
-   * Synchronously builds a populated page from local memory/SQLite/v4 disk cache/downloads when
-   * `CarPlayController.open(route)` runs, so cached albums, playlists, mixes, artists, and Liked
-   * Songs push populated on frame 0 with zero loading spinner flash.
-   */
-  const buildInitialPage = useCallback((target: BrowseRoute): BrowsePage => {
+  // Initial pushes and subsequent renders resolve the same local sources. Only an active
+  // page has a matching observer, so never use its data or failure for an incoming route.
+  const buildPage = (target: BrowseRoute, initial: boolean): BrowsePage => {
     if (!observing) return loadingPage(target);
-    const isDownloadedTarget = 'downloaded' in target && target.downloaded === true;
-    const kept = (id: string) => manager?.collectionTracks(id) ?? emptyTracks;
+    const header = routeHeader(target);
+    const cursor = paging(header.id, initial);
+    const fromDownloads = 'downloaded' in target && target.downloaded;
+    const kept = (id: string) => (manager?.collectionTracks(id) ?? emptyTracks).map(currentTrack);
     const isDownloaded = (track: TrackSummary) => availability.downloaded(track.id);
-    const noopPage = (offset: number) => setDetailPaging({ account, id: routeHeader(target).id, offset });
+    const removed = () => messagePage(header, 'Download removed', 'This music is no longer downloaded on this iPhone.');
 
     switch (target.type) {
       case 'album': {
-        const stored = !isDownloadedTarget && store?.index.loaded ? store.index.album(target.id) : undefined;
-        const cached = stored ?? (!isDownloadedTarget ? peekSavedPage<AlbumDetail>(client, queryKeys.album(target.id)) : undefined);
-        const localAlbum = manager?.collectionRow(albumCollectionId(target.id))?.album;
-        const downloadedAlbum = kept(albumCollectionId(target.id));
-        const keptTracks = sortByAlbumOrder(downloadedAlbum.length ? downloadedAlbum : local.keptTracks.filter(track => track.album?.id === target.id));
-        const albumTracks = cached?.discs.flatMap(disc => disc.tracks);
-        const songs = isDownloadedTarget ? keptTracks.filter(isDownloaded) : albumTracks?.length ? albumTracks : keptTracks;
-        if (!songs.length) {
-          if (online && !isDownloadedTarget) prefetch('album', target.id);
-          return loadingPage(target);
-        }
-        const title = cached?.title ?? localAlbum?.title ?? target.title;
-        return songsPage({ ...target, title }, songs, { type: 'album', id: cached?.id ?? target.id, title }, ui,
-          { offset: 0, onPage: noopPage }, { subtitle: cached?.artistCredit ?? localAlbum?.artistCredit, artwork: cached?.artwork ?? localAlbum?.artwork ?? songs[0]?.album?.artwork });
-      }
-      case 'artist': {
-        const cached = peekSavedPage<ArtistDetail>(client, queryKeys.artist(target.id));
-        const localTracks = local.keptTracks.filter(track => track.artists.some(a => a.id === target.id));
-        if (!cached && !localTracks.length) {
-          if (online) prefetch('artist', target.id);
-          return loadingPage(target);
-        }
-        const albums = cached ? releaseGroups(cached).flatMap(group => group.albums) : [];
-        const top = cached?.topTracks ?? emptyTracks;
-        const topTracks = offline ? uniqueTracks([...top.filter(ui.canPlay), ...localTracks, ...top]) : top;
-        if (!albums.length && !topTracks.length) {
-          if (online) prefetch('artist', target.id);
-          return loadingPage(target);
-        }
-        return artistPage(target, { id: cached?.id ?? target.id, name: cached?.name ?? target.title, albums, topTracks }, ui,
-          { offset: 0, onPage: noopPage });
-      }
-      case 'mix': {
-        const stored = store?.index.loaded ? store.index.mix(target.id) : undefined;
-        const cached = stored
-          ?? (target.presetSlug ? peekSavedPage<MixDetail>(client, queryKeys.presetMix(target.presetSlug)) : undefined)
-          ?? (target.seedArtistId ? peekSavedPage<MixDetail>(client, queryKeys.similarMix('artist', target.seedArtistId)) : undefined)
-          ?? peekSavedPage<MixDetail>(client, queryKeys.mix(target.id))
-          ?? homeSectionMix(target.id);
-        if (!cached) {
-          if (online) {
-            if (target.presetSlug) prefetch('mix', `preset:${target.presetSlug}`);
-            else if (!target.seedArtistId) prefetch('mix', target.id);
-          }
-          return loadingPage(target);
-        }
-        return songsPage({ ...target, title: cached.name }, cached.tracks, { type: 'mix', id: cached.id, title: cached.name }, ui,
-          { offset: 0, onPage: noopPage }, { subtitle: cached.description, artwork: cached.artworks[0] });
-      }
-      case 'playlist': {
-        const stored = !isDownloadedTarget && store?.index.loaded ? store.index.playlist(target.id) : undefined;
-        const cached = stored ?? (!isDownloadedTarget ? peekSavedPage<PlaylistDetail>(client, queryKeys.playlist(target.id)) : undefined);
-        const localPlaylist = manager?.collectionRow(playlistCollectionId(target.id))?.playlist;
-        const localTracks = kept(playlistCollectionId(target.id));
-        if (!cached && !localPlaylist && !localTracks.length) {
-          if (online && !isDownloadedTarget) prefetch('playlist', target.id);
-          return loadingPage(target);
-        }
-        const songs = isDownloadedTarget ? localTracks.filter(isDownloaded) : cached?.items.map(item => item.track) ?? localTracks;
-        const title = cached?.name ?? localPlaylist?.name ?? target.title;
-        const meta = cached ?? localPlaylist;
-        return songsPage({ ...target, title }, songs, { type: 'playlist', id: meta?.id ?? target.id, title }, ui,
-          { offset: 0, onPage: noopPage }, { subtitle: meta?.ownerName, artwork: meta?.artworks[0] });
-      }
-      case 'liked': {
-        const storedLikes = !isDownloadedTarget && store?.serves() ? store.index.likedTracks() : undefined;
-        const localTracks = kept(likedId);
-        const songs = isDownloadedTarget
-          ? localTracks.filter(isDownloaded)
-          : storedLikes ?? (localTracks.length ? localTracks : local.keptTracks.filter(track => track.liked));
-        if (!songs.length && !storedLikes && !isDownloadedTarget) return loadingPage(target);
-        return songsPage(target, songs, { type: 'liked', id: null, title: target.title }, ui, { offset: 0, onPage: noopPage });
-      }
-      case 'downloaded-songs': {
-        return songsPage(target, local.sortedDownloadedTracks, { type: 'other', id: null, title: 'Downloaded Songs' }, ui,
-          { offset: 0, onPage: noopPage });
-      }
-    }
-  }, [account, availability, client, homeSectionMix, local.keptTracks, local.sortedDownloadedTracks, manager, observing, offline, online, prefetch, store, ui]);
-
-  const activePage = useMemo((): BrowsePage | null => {
-    if (!observing || !route) return null;
-    const kept = (id: string) => manager?.collectionTracks(id) ?? emptyTracks;
-    const isDownloaded = (track: TrackSummary) => availability.downloaded(track.id);
-    const header = routeHeader(route);
-
-    switch (route.type) {
-      case 'album': {
-        const album = albums.query.isPlaceholderData || downloaded ? undefined : albums.query.data;
-        const localAlbum = manager?.collectionRow(albumCollectionId(route.id))?.album;
-        const downloadedAlbum = kept(albumCollectionId(route.id));
-        const keptTracks = sortByAlbumOrder(downloadedAlbum.length ? downloadedAlbum : local.keptTracks.filter(track => track.album?.id === route.id));
+        const query = albums.query;
+        if (!initial && online && !fromDownloads && isNotFound(query.error)) return queryMessage(header, offline, query.error, albums.checkAgain);
+        const saved = store?.index.loaded ? store.index.album(target.id) : undefined;
+        const album = fromDownloads ? undefined
+          : (!initial && online && !query.isPlaceholderData ? query.data : undefined)
+            ?? saved ?? peekSavedPage<AlbumDetail>(client, queryKeys.album(target.id));
+        const id = albumCollectionId(target.id);
+        const localAlbum = manager?.collectionRow(id)?.album;
+        const downloadedAlbum = kept(id);
         const albumTracks = album?.discs.flatMap(disc => disc.tracks);
-        const songs = downloaded ? keptTracks.filter(isDownloaded)
-          : albumTracks?.length ? albumTracks : keptTracks;
+        const songs = fromDownloads ? sortByAlbumOrder(downloadedAlbum.filter(isDownloaded))
+          : albumTracks?.length ? albumTracks.map(currentTrack)
+            : sortByAlbumOrder(downloadedAlbum.length ? downloadedAlbum : local.keptTracks.filter(track => track.album?.id === target.id));
         if (!songs.length) {
-          if (!album && !localAlbum) return queryMessage(header, offline, albums.query.error, albums.checkAgain);
+          if (fromDownloads) return removed();
+          if (initial && online) prefetch('album', target.id);
+          if (initial) return loadingPage(target);
+          if (!album && !localAlbum) return queryMessage(header, offline, query.error, albums.checkAgain);
           if (awaitsTrackList(album)) return messagePage(header, 'Songs are loading…', undefined, async () => { await albums.checkAgain(); });
         }
-        const title = album?.title ?? localAlbum?.title ?? route.title;
-        return songsPage({ ...route, title }, songs, { type: 'album', id: album?.id ?? route.id, title }, ui,
-          { offset: detailOffset, onPage }, { subtitle: album?.artistCredit ?? localAlbum?.artistCredit, artwork: album?.artwork ?? localAlbum?.artwork ?? songs[0]?.album?.artwork });
+        const title = album?.title ?? localAlbum?.title ?? target.title;
+        const prepare = online && !fromDownloads && albumNeedsPreparing(album, ui.viewer, {
+          audioFormats: settings.data?.audioFormats, atmosCapable: atmosCapable(supportedCodecs()),
+        });
+        return songsPage({ ...target, title }, songs, { type: 'album', id: album?.id ?? target.id, title }, ui, cursor, {
+          subtitle: album?.artistCredit ?? localAlbum?.artistCredit, artwork: album?.artwork ?? localAlbum?.artwork ?? songs[0]?.album?.artwork,
+          prepare,
+        });
       }
       case 'artist': {
-        const data = artist.isPlaceholderData ? undefined : artist.data;
-        const localTracks = local.keptTracks.filter(track => track.artists.some(a => a.id === route.id));
-        if (!data && !localTracks.length) return queryMessage(header, offline, artist.error, artist.refetch);
-        const artistAlbums = data ? releaseGroups(data).flatMap(group => group.albums) : [];
-        const top = data?.topTracks ?? emptyTracks;
-        const topTracks = offline ? uniqueTracks([...top.filter(ui.canPlay), ...localTracks, ...top]) : top;
-        if (data?.detailPending && !artistAlbums.length && !topTracks.length && online) {
-          return messagePage(header, 'Songs are loading…', undefined, async () => { await artist.refetch(); });
+        if (target.section && target.section !== 'songs') {
+          const cached = peekSavedPage<InfiniteData<Page<AlbumSummary>>>(client, queryKeys.artistReleases(target.id, target.section));
+          const items = !initial && releases.data ? releases.items : cached?.pages.flatMap(page => page.items);
+          if (!items) return initial ? loadingPage(target) : queryMessage(header, offline, releases.error, releases.refetch);
+          return artistPage(target, { id: target.id, name: target.title, albums: items, topTracks: [] }, ui,
+            initial ? cursor : withNextPage(cursor, items.length, online, releases));
         }
-        return artistPage(route, { id: data?.id ?? route.id, name: data?.name ?? route.title, albums: artistAlbums, topTracks }, ui,
-          { offset: detailOffset, onPage });
+        const data = (!initial && !artist.isPlaceholderData ? artist.data : undefined)
+          ?? peekSavedPage<ArtistDetail>(client, queryKeys.artist(target.id));
+        const localTracks = local.keptTracks.filter(track => track.artists.some(a => a.id === target.id) && ui.canPlay(track));
+        if (!data && !localTracks.length) {
+          if (initial && online) prefetch('artist', target.id);
+          return initial ? loadingPage(target) : queryMessage(header, offline, artist.error, artist.refetch);
+        }
+        const top = data?.topTracks.map(currentTrack) ?? emptyTracks;
+        const topTracks = offline ? uniqueTracks([...top.filter(ui.canPlay), ...localTracks, ...top]) : top;
+        const albums: ArtistRelease[] = [];
+        const listed = new Set<string>();
+        for (const group of data ? releaseGroups(data) : []) {
+          for (const album of group.albums) {
+            if (!listed.has(album.id)) albums.push(album);
+            listed.add(album.id);
+          }
+          if (group.total > group.albums.length && isArtistSectionKey(group.key) && (online ||
+            client.getQueryData(queryKeys.artistReleases(target.id, group.key)))) {
+            albums.push({ section: group.key, title: group.title, total: group.total });
+          }
+        }
+        for (const { album } of localTracks) {
+          if (!album || listed.has(album.id)) continue;
+          listed.add(album.id);
+          albums.push(manager?.collectionRow(albumCollectionId(album.id))?.album ?? album);
+        }
+        if (data?.detailPending && !albums.length && !topTracks.length && online) {
+          return initial ? loadingPage(target) : messagePage(header, 'Songs are loading…', undefined, async () => { await artist.refetch(); });
+        }
+        return artistPage(target, { id: data?.id ?? target.id, name: data?.name ?? target.title, albums, topTracks }, ui, cursor);
       }
       case 'mix': {
         const activeMix = usePresetRoute ? presetMix : useArtistMixRoute ? artistMix : mix;
-        const resolved = (!activeMix.isPlaceholderData ? activeMix.data : undefined) ?? homeSectionMix(route.id);
-        if (!resolved) return queryMessage(header, offline, activeMix.error, activeMix.refetch);
+        if (!initial && online && isNotFound(activeMix.error)) return queryMessage(header, offline, activeMix.error, activeMix.refetch);
+        const resolved = (!initial && online && !activeMix.isPlaceholderData ? activeMix.data : undefined) ?? savedMix(target);
+        if (!resolved) {
+          if (initial && online) {
+            if (target.presetSlug) prefetch('mix', `preset:${target.presetSlug}`);
+            else if (!target.seedArtistId) prefetch('mix', target.id);
+          }
+          return initial ? loadingPage(target) : queryMessage(header, offline, activeMix.error, activeMix.refetch);
+        }
         const { id, name, tracks, description, artworks } = resolved;
-        return songsPage({ ...route, title: name }, tracks, { type: 'mix', id, title: name }, ui,
-          { offset: detailOffset, onPage }, { subtitle: description, artwork: artworks[0] });
+        return songsPage({ ...target, title: name }, tracks.map(currentTrack), { type: 'mix', id, title: name }, ui,
+          cursor, { subtitle: description, artwork: artworks[0] });
       }
       case 'playlist': {
-        const details = !downloaded && !playlist.isPlaceholderData ? playlist.data : undefined;
-        const localPlaylist = manager?.collectionRow(playlistCollectionId(route.id))?.playlist;
-        const localTracks = kept(playlistCollectionId(route.id));
-        if ((!downloaded && isNotFound(playlist.error)) || (!details && !localPlaylist && !localTracks.length)) {
-          return queryMessage(header, offline, playlist.error, playlist.refetch);
+        if (!initial && online && !fromDownloads && isNotFound(playlist.error)) return queryMessage(header, offline, playlist.error, playlist.refetch);
+        const details = fromDownloads ? undefined
+          : (!initial && online && !playlist.isPlaceholderData ? playlist.data : undefined) ?? savedPlaylist(target.id);
+        const id = playlistCollectionId(target.id);
+        const localPlaylist = manager?.collectionRow(id)?.playlist;
+        const localTracks = kept(id);
+        const songs = fromDownloads ? localTracks.filter(isDownloaded) : details?.items.map(item => currentTrack(item.track)) ?? localTracks;
+        if (fromDownloads && !songs.length) return removed();
+        if (!details && !localPlaylist && !songs.length) {
+          if (initial && online) prefetch('playlist', target.id);
+          return initial ? loadingPage(target) : queryMessage(header, offline, playlist.error, playlist.refetch);
         }
-        const songs = downloaded ? localTracks.filter(isDownloaded) : details?.items.map(item => item.track) ?? localTracks;
-        const title = details?.name ?? localPlaylist?.name ?? route.title;
+        const title = details?.name ?? localPlaylist?.name ?? target.title;
         const meta = details ?? localPlaylist;
-        return songsPage({ ...route, title }, songs, { type: 'playlist', id: meta?.id ?? route.id, title }, ui,
-          { offset: detailOffset, onPage }, { subtitle: meta?.ownerName, artwork: meta?.artworks[0] });
+        return songsPage({ ...target, title }, songs, { type: 'playlist', id: meta?.id ?? target.id, title }, ui,
+          cursor, { subtitle: meta?.ownerName, artwork: meta?.artworks[0] });
       }
       case 'liked': {
-        const localTracks = kept(likedId);
-        // Prefer `likes.all` when backed by LibraryStore so all liked songs are playable and page cleanly past 300.
-        const allLikes = likes.all ?? (likes.data ? likes.items : undefined);
-        const songs = downloaded ? localTracks.filter(isDownloaded)
-          : allLikes ?? (localTracks.length ? localTracks : local.keptTracks.filter(track => track.liked));
-        if (!songs.length && !allLikes && !downloaded) return queryMessage(header, offline, likes.error, likes.refetch);
-        const hasMore = !downloaded && !likes.all && online && likes.hasNextPage;
-        const cursor = hasMore ? likes.data?.pages.at(-1)?.nextCursor : null;
-        const loadTracks = api && cursor
-          ? () => loadRest(songs, cursor, (next, limit) => api.userdata.likes('track', { cursor: next, limit }))
-          : undefined;
-        return songsPage(route, songs, { type: 'liked', id: null, title: route.title }, ui, {
-          offset: detailOffset, hasMore,
-          onPage: async offset => {
-            if (offset >= songs.length && hasMore) await likes.fetchNextPage({ throwOnError: true });
-            onPage(offset);
-          },
-        }, { loadTracks });
+        const songs = fromDownloads ? kept(likedId).filter(isDownloaded) : likedSongs ?? kept(likedId);
+        if (fromDownloads && !songs.length) return removed();
+        if (!songs.length && !likedSongs) return initial ? loadingPage(target) : queryMessage(header, offline, likes.error, likes.refetch);
+        const paged = !fromDownloads && !likes.all && online && likes.hasNextPage;
+        const next = paged ? likes.data?.pages.at(-1)?.nextCursor : null;
+        const loadTracks = api && next ? async (signal?: AbortSignal) => {
+          try {
+            return await loadRest(songs, next, (cursor, limit) => api.userdata.likes('track', { cursor, limit }, { signal }), undefined, signal);
+          } catch (error) {
+            if (signal?.aborted || isAbort(error)) throw error;
+            const local = songs.filter(track => (isDownloaded(track) || cache?.has(track.id)) && availability.fileAllowed(track.id) && ui.canPlay(track));
+            if (!local.length) throw error;
+            return local;
+          }
+        } : undefined;
+        return songsPage(target, songs, { type: 'liked', id: null, title: target.title }, ui,
+          withNextPage(cursor, songs.length, paged, likes), { loadTracks });
       }
-      case 'downloaded-songs': {
-        return songsPage(route, local.sortedDownloadedTracks, { type: 'other', id: null, title: 'Downloaded Songs' }, ui,
-          { offset: detailOffset, onPage });
-      }
+      case 'downloaded-songs':
+        return songsPage(target, local.sortedDownloadedTracks, { type: 'other', id: null, title: 'Downloaded Songs' }, ui, cursor);
     }
-  }, [
-    albums, api, artist, artistMix, availability, detailOffset, downloaded, homeSectionMix, likes,
-    local.keptTracks, local.sortedDownloadedTracks, manager, mix, observing, offline, onPage, online,
-    playlist, presetMix, route, ui, useArtistMixRoute, usePresetRoute,
-  ]);
-
-  return { tabs: visibleTabs, page: activePage, signedOut, pendingApproval, buildInitialPage };
+  };
+  const activePage = route && observing ? buildPage(route, false) : null;
+  useEffect(() => {
+    reconcile([libraryTabPage, downloadsTabPage, activePage], screens, route);
+  }, [activePage, downloadsTabPage, libraryTabPage, reconcile, route, screens]);
+  return { tabs: visibleTabs, page: activePage, signedOut, pendingApproval, buildInitialPage: (target: BrowseRoute) => buildPage(target, true) };
 }
 
 export function useCarPlayQueue({
-  enabled, limits, current, entries, offset, onPage,
+  enabled, limits, current, entries, offset, onPage, playingHere = true,
 }: {
   enabled: boolean;
   limits: CarPlayLimits;
   current: QueueEntry | null;
+  playingHere?: boolean;
   entries: readonly QueueEntry[];
   offset: number;
   onPage: (offset: number) => void;
 }): BrowsePage | null {
   const store = useTrackStore();
-  const { ui, manager, cache } = usePresentation(limits, current?.trackId, enabled);
+  const { ui, manager, cache, store: library, currentTrack } = usePresentation(limits, playingHere ? current?.trackId : undefined, enabled);
   const snapshot = useMemo(() => {
-    const size = pageSize(limits, current ? 1 : 0);
+    const size = pageSize(limits, current && playingHere && !current.blocked && current.state !== 'failed' ? 1 : 0);
     const upcoming = entries.filter(entry => entry.id !== current?.id);
-    const from = pageOffset(offset, upcoming.length, size);
+    const from = upcoming.length <= size + 2 ? 0 : pageOffset(offset, upcoming.length, size);
     // Include navigation row slack when a short queue is displayed on one page.
     const visible = [...(current ? [current] : []), ...upcoming.slice(from, from + size + 2)];
     let previous = new Map<string, TrackSummary>();
     return () => {
       if (!enabled) return previous;
       const next = new Map<string, TrackSummary>();
+      const index = library?.index.loaded ? library.index : undefined;
       for (const { id, trackId, albumId } of visible) {
         const track = ui.offline
-          ? store.peek(trackId, albumId) ?? manager?.savedTrack(trackId) ?? cache?.savedTrack(trackId)
+          ? index?.tracks.get(syncTrackKey({ id: trackId, album: albumId ? { id: albumId, title: '', artwork: null } : null }))
+            ?? store.peek(trackId, albumId) ?? index?.recording(trackId) ?? manager?.savedTrack(trackId) ?? cache?.savedTrack(trackId)
           : store.get(trackId, albumId);
         if (track) next.set(id, track);
       }
       if (next.size !== previous.size || [...next].some(([id, track]) => previous.get(id) !== track)) previous = next;
       return previous;
     };
-  }, [cache, current, enabled, entries, limits, manager, offset, store, ui.offline]);
-  const tracks = useSyncExternalStore(enabled ? store.subscribe : noSubscription, snapshot);
-  return useMemo(
-    () => (enabled ? queuePage({ entries, current, tracks, presentation: ui, offset, onPage }) : null),
-    [current, enabled, entries, offset, onPage, tracks, ui],
-  );
+  }, [cache, current, currentTrack, enabled, entries, library, limits, manager, offset, playingHere, store, ui]);
+  const visibleTracks = useSyncExternalStore(enabled ? store.subscribe : noSubscription, snapshot);
+  return useMemo(() => {
+    if (!enabled) return null;
+    const tracks = new Map([...visibleTracks].map(([id, track]) => [id, currentTrack(track)]));
+    return queuePage({ entries, current, tracks, presentation: ui, offset, onPage, playingHere });
+  }, [current, currentTrack, enabled, entries, offset, onPage, playingHere, visibleTracks, ui]);
 }

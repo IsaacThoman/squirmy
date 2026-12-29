@@ -1,10 +1,10 @@
 import type { CarPlayLimits } from './templates';
 
-export type CarPlayState = CarPlayLimits & { connected: boolean; active: boolean; generation: number };
+export type CarPlayState = CarPlayLimits & { maximumHeaderActions?: number; connected: boolean; active: boolean; generation: number };
 
 const defaultState: CarPlayState = {
   connected: false, active: false, generation: 0,
-  maximumItems: 100, maximumSections: 10, maximumTabCount: 4, maximumImageRowItems: 4,
+  maximumItems: 100, maximumSections: 10, maximumTabCount: 4, maximumImageRowItems: 0, maximumHeaderActions: 0,
 };
 
 let state: CarPlayState = defaultState;
@@ -20,6 +20,7 @@ function sameState(a: CarPlayState, b: CarPlayState): boolean {
     && a.maximumSections === b.maximumSections
     && a.maximumTabCount === b.maximumTabCount
     && a.maximumImageRowItems === b.maximumImageRowItems
+    && a.maximumHeaderActions === b.maximumHeaderActions
     && a.listImagePixels === b.listImagePixels
     && a.chipImagePixels === b.chipImagePixels
     && a.imageRowImagePixels === b.imageRowImagePixels
@@ -27,8 +28,10 @@ function sameState(a: CarPlayState, b: CarPlayState): boolean {
 }
 
 export function setCarPlayBridge(initial: CarPlayState, connect: () => () => void): void {
-  state = initial;
+  disconnectBridge?.();
+  disconnectBridge = undefined;
   connectBridge = connect;
+  publishCarPlayState(initial);
   if (listeners.size && !disconnectBridge) {
     disconnectBridge = connect();
   }

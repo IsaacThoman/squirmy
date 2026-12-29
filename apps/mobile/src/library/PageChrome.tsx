@@ -10,6 +10,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useArtworkImage } from '../data/artwork';
 import { useArtworkPreview } from '../data/artworkPreview';
+import { useOverridesBackdrop } from '../backgroundColor';
 import { displayFontScale, isAccessibilitySize, secondaryFontScale } from '../fontScale';
 import {
   appBar, artworkSeed, Button, cachedPageMesh, Card, ContentScheme, gutter, LoadingIndicator, pageGround, SectionHeader, shape, Text, TopAppBar,
@@ -99,9 +100,11 @@ export type DetailProps = {
   hero?: boolean;
 };
 
-/** A collection's page, in its cover's colours where it has one. */
+/** A collection's page, in its cover's colours where it has one, or the app background when overridden. */
 export function DetailPage(props: DetailProps) {
-  const backdrop = useArtworkPreview(props.backdrop);
+  const overrideBackdrop = useOverridesBackdrop();
+  const backdrop = useArtworkPreview(overrideBackdrop ? undefined : props.backdrop);
+  if (overrideBackdrop) return <DetailPageContent {...props} backdrop={null} />;
   return <ContentScheme artwork={backdrop}><DetailPageContent {...props} backdrop={backdrop} /></ContentScheme>;
 }
 
@@ -127,14 +130,15 @@ function usePageScheme(artwork: Artwork | null | undefined, ground: string | nul
  * image: drawn once and scaled up, never shaded again while the page scrolls. Hero pages (artists)
  * are drawn on one even tint (`pageGround`), skipping mesh rasterization and PNG encoding.
  */
-function usePageBackdrop(artwork: Artwork | null | undefined, hero: boolean): { mesh: CachedPageMesh | null; tint: string } {
+function usePageBackdrop(artwork: Artwork | null | undefined, hero: boolean, overrideBackdrop: boolean): { mesh: CachedPageMesh | null; tint: string } {
   const { colors, dark } = useM3Scheme();
   const thumbhash = artwork?.thumbhash ?? null;
   return useMemo(() => {
+    if (overrideBackdrop) return { mesh: null, tint: colors.surface };
     if (hero) return { mesh: null, tint: pageGround(thumbhash, colors, dark) };
     const mesh = cachedPageMesh(thumbhash, colors, dark);
     return { mesh, tint: mesh.ground };
-  }, [colors, dark, hero, thumbhash]);
+  }, [colors, dark, hero, overrideBackdrop, thumbhash]);
 }
 
 /**
@@ -163,9 +167,10 @@ function DetailPageContent({
   details, download, hero, backdrop,
 }: DetailProps) {
   const colors = useM3Colors();
-  const { mesh, tint } = usePageBackdrop(backdrop, Boolean(hero));
-  // Its sheets and the bottom chrome take the page's colours while it shows.
-  usePageScheme(backdrop, mesh ? mesh.bottom : tint);
+  const overrideBackdrop = useOverridesBackdrop();
+  const { mesh, tint } = usePageBackdrop(backdrop, Boolean(hero), overrideBackdrop);
+  // Its sheets and the bottom chrome take the page's colours while it shows, unless overridden.
+  usePageScheme(overrideBackdrop ? null : backdrop, overrideBackdrop ? null : (mesh ? mesh.bottom : tint));
   const { top, bottom: systemBottom } = useSafeAreaInsets();
   const { width, height, fontScale } = useWindowDimensions();
   const scrollOffset = useSharedValue(0);
@@ -310,8 +315,8 @@ function DetailPageContent({
   </>;
 
   // The page's colour is its first layer, not one more full-screen fill over the surface: an
-  // artist's tint, or the opaque backdrop.
-  return <View style={[styles.page, hero && { backgroundColor: tint }]}>
+  // artist's tint, the app background when overridden, or the opaque backdrop.
+  return <View style={[styles.page, (hero || overrideBackdrop) && { backgroundColor: tint }]}>
     {mesh ? <PageBackdrop mesh={mesh} /> : null}
     {songs ? (
       // The first screen of rows comes with the header, in the push's first frame: the page grows out of
@@ -574,7 +579,8 @@ export function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblo
  * flexible app bar whose big title scrolls away into the bar.
  */
 export function CollectionGridPage(props: CollectionGridProps) {
-  return props.genre === undefined ? <GridPage {...props} />
+  const overrideBackdrop = useOverridesBackdrop();
+  return props.genre === undefined || overrideBackdrop ? <GridPage {...props} />
     : <ContentScheme artwork={props.genre}><GenreScheme artwork={props.genre} /><GridPage {...props} /></ContentScheme>;
 }
 

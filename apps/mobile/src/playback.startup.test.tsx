@@ -5,7 +5,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState, useSyncExternalStore, type PropsWithChildren } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render } from '../test/render';
+import { getCarPlayState, publishCarPlayState } from './carplay/state';
 import { KeyedValues } from './data/keyedValues';
+import * as savedSession from './player/savedSession';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -240,6 +242,27 @@ afterEach(() => {
 });
 
 describe('PlaybackProvider like-change isolation and cold-start startup', () => {
+  it('saves the session on CarPlay deactivation and a later disconnect without a phone AppState change', async () => {
+    const initial = getCarPlayState();
+    const save = vi.fn();
+    vi.spyOn(savedSession, 'sessionSaver').mockReturnValue(save);
+    publishCarPlayState({ ...initial, active: true, connected: true });
+    const { unmount } = await act(async () => render(<Wrapper />));
+    try {
+      expect(save).not.toHaveBeenCalled();
+      publishCarPlayState({ ...initial, connected: true });
+      expect(save).toHaveBeenCalledOnce();
+      publishCarPlayState(initial);
+      expect(save).toHaveBeenCalledTimes(2);
+    } finally {
+      unmount();
+      publishCarPlayState(initial);
+    }
+    publishCarPlayState({ ...initial, active: true, connected: true });
+    publishCarPlayState(initial);
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
   it('refreshes lock-screen favorites on like changes without re-rendering children beneath PlaybackProvider', async () => {
     let childRenders = 0;
     function Child() {

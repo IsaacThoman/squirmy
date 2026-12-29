@@ -1,7 +1,7 @@
 import type { ConnectionStatus, SessionClientSnapshot } from '@squirmy/client-core';
 import type { QueueEntry, RepeatMode, TrackSummary } from '@squirmy/contracts';
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useAccount, useAccountKey, useSignedInApi } from '../account/AccountProvider';
 import { useLibraryActions, useLiked, useTrackStore } from '../data/library';
 import { useRealtime } from '../data/realtime';
@@ -11,9 +11,10 @@ import { useCurrentTrack, usePlaybackActions, useSessionRuntime, useSessionSelec
 import { useStreamingCache } from '../streamingCache/context';
 import { CarPlay, getCarPlayState, useCarPlayState, type CarPlaySelection, type CarPlayState, type MediaIntent, type MediaMatch } from './bridge';
 import { useCarPlayBrowse, useCarPlayQueue } from './browse';
-import { isPlaybackReady, PLAYBACK_READY_WAIT_MS, ReadinessGate } from './readiness';
+import { useNativeSync } from './nativeSync';
+import { canStartLocally, isPlaybackReady, PLAYBACK_READY_WAIT_MS, ReadinessGate } from './readiness';
 import { playMedia, resolveMedia, type MediaContext } from './siri';
-import { pendingApprovalMessage, queueLoadingPage, signInMessage, type BrowsePage, type BrowseRoute, type CarPlayList } from './templates';
+import { pendingApprovalMessage, signInMessage, type BrowsePage, type BrowseRoute, type CarPlayList } from './templates';
 
 type Native = NonNullable<typeof CarPlay>;
 type Screen = { id: string; route: BrowseRoute | null };
@@ -51,6 +52,8 @@ function sameSessionHeader(a: CarPlaySessionHeader, b: CarPlaySessionHeader): bo
     && a.current?.id === b.current?.id
     && a.current?.trackId === b.current?.trackId
     && a.current?.albumId === b.current?.albumId
+    && a.current?.state === b.current?.state
+    && a.current?.blocked === b.current?.blocked
     && a.shuffle === b.shuffle
     && a.repeat === b.repeat
     && a.autoplay === b.autoplay
@@ -68,6 +71,12 @@ const emptyQueueSlices: QueueSlices = { manual: emptyEntries, queue: emptyEntrie
 
 function sameQueueSlices(a: QueueSlices, b: QueueSlices): boolean {
   return a.manual === b.manual && a.queue === b.queue && a.autoplayQueue === b.autoplayQueue && a.autoplay === b.autoplay;
+}
+
+/** Native reveals an existing template by popping to it, otherwise it pushes. */
+function reveal(stack: Screen[], screen: Screen): Screen[] {
+  const existing = stack.findIndex(item => item.id === screen.id);
+  return [...(existing < 0 ? stack : stack.slice(0, existing)), screen];
 }
 
 function sendRoot(native: Native, lists: CarPlayList[], json: string, reset: boolean): Promise<boolean> {
@@ -128,20 +137,40 @@ function CarPlayRoot({ native }: { native: Native }) {
 
   const intent = intents[0];
   return <>
-    {(car.connected || car.active) && <CarPlaySession native={native} car={car} />}
+    {car.connected && <CarPlaySession key={car.generation} native={native} car={car} />}
     {intent && <MediaIntentRunner native={native} intent={intent} owners={intentOwners}
       onOwn={ownIntent} onRemove={removeIntent} />}
   </>;
 }
 
-/** Mounted only while CarPlay is connected or active, so normal phone browsing pays none of its subscriptions. */
+/** Keep native writes ordered across account changes, but never reuse another account's pages or selections. */
 function CarPlaySession({ native, car }: { native: Native; car: CarPlayState }) {
   const { state } = useAccount();
   const account = useAccountKey();
-  const api = useSignedInApi();
+  const roots = useRef(Promise.resolve());
+  const alerted = useRef<string | null>(null);
+  const notice = state.status === 'pending' ? 'pending' : state.status === 'signIn' || state.status === 'connect' ? 'signIn' : null;
+  useNativeSync(notice && !car.active ? null : notice ?? 'dismiss', async current => {
+    if (notice === alerted.current) return true;
+    if (alerted.current && native.dismissAlert && !await native.dismissAlert()) return false;
+    alerted.current = null;
+    if (!notice || !current()) return true;
+    const ok = notice === 'pending'
+      ? await native.showAlert('Waiting for approval', pendingApprovalMessage)
+      : await native.showAlert('Sign in on your iPhone', signInMessage);
+    if (ok) alerted.current = notice;
+    return ok;
+  });
+
+  return <CarPlayContent key={account} native={native} car={car} roots={roots} />;
+}
+
+function CarPlayContent({ native, car, roots }: {
+  native: Native; car: CarPlayState; roots: React.RefObject<Promise<void>>;
+}) {
+  const { state } = useAccount();
   const { offline } = useRealtime();
-  const viewer = useViewer();
-  const { canPlay, downloaded } = useAvailabilityNow();
+  const { canPlay, downloaded, fileAllowed } = useAvailabilityNow();
   const cache = useStreamingCache();
   const { setLiked } = useLibraryActions();
   const trackStore = useTrackStore();
@@ -150,20 +179,22 @@ function CarPlaySession({ native, car }: { native: Native; car: CarPlayState }) 
   const thisDeviceId = runtime?.thisDeviceId ?? '';
   const header = useSessionSelection(selectSessionHeader, sameSessionHeader);
   const track = useCurrentTrack();
-  const likedCurrent = useLiked('track', track?.id, track?.liked);
+  const liked = useLiked('track', track?.id, track?.liked);
+  const [gate] = useState(() => new ReadinessGate());
 
-  const [screens, setScreens] = useState<Screen[]>(noScreens);
-  const screensRef = useRef(screens);
-  const navigate = useCallback((next: Screen[]) => {
-    screensRef.current = next;
-    setScreens(next);
-  }, []);
+  // Native appearances prune only the confirmed stack. Keep a push separate until it
+  // succeeds, including a re-open of an id whose Back event hasn't arrived yet.
+  const [stack, setStack] = useState<Screen[]>(noScreens);
+  const [opening, setOpening] = useState<Screen>();
+  const screens = useMemo(() => opening ? reveal(stack, opening) : stack, [opening, stack]);
   const top = screens.at(-1);
   const queueOpen = top?.id === queueId;
-  const enabled = car.connected;
-  const playingHere = Boolean(thisDeviceId && header.activeDeviceId === thisDeviceId);
+  const playingHere = Boolean(thisDeviceId && header.activeDeviceId === thisDeviceId
+    && header.current && header.current.state !== 'failed' && !header.current.blocked);
   const currentTrackId = playingHere ? header.current?.trackId : undefined;
-  const { tabs, page, buildInitialPage } = useCarPlayBrowse({ enabled, limits: car, route: top?.route ?? null, currentTrackId });
+  const { tabs, page, buildInitialPage } = useCarPlayBrowse({
+    enabled: car.connected, limits: car, route: top?.route ?? null, currentTrackId, ...{ screens },
+  });
   const [queueOffset, setQueueOffset] = useState(0);
   const selectQueue = useCallback(
     (snapshot: SessionClientSnapshot): QueueSlices => (queueOpen
@@ -178,288 +209,291 @@ function CarPlaySession({ native, car }: { native: Native; car: CarPlayState }) 
       : emptyEntries),
     [queueOpen, queueSlices],
   );
-  const upNext = useCarPlayQueue({
-    enabled: enabled && queueOpen, limits: car, current: header.current, entries: upcoming,
-    offset: queueOffset, onPage: setQueueOffset,
+  const upNext: (BrowsePage & { offset?: number }) | null = useCarPlayQueue({
+    enabled: car.connected && queueOpen, limits: car, current: header.current, entries: upcoming,
+    offset: queueOffset, onPage: setQueueOffset, ...{ playingHere },
+  });
+  const shownOffset = upNext?.offset;
+  useLayoutEffect(() => {
+    if (shownOffset !== undefined && shownOffset !== queueOffset) setQueueOffset(shownOffset);
+  }, [queueOffset, shownOffset]);
+
+  const ready = useRef(false);
+  const lists = useMemo(() => tabs.map(tab => tab.list), [tabs]);
+  const rootJson = useMemo(() => state.status !== 'restoring' && lists.length ? JSON.stringify(lists) : null, [lists, state.status]);
+  useNativeSync(rootJson, async () => {
+    if (!rootJson || !await sendRoot(native, lists, rootJson, !ready.current)) return false;
+    ready.current = true;
+    gate.notify();
+    return true;
+  }, roots);
+
+  // Store actions by screen instance, only after React commits. A failed reveal can
+  // then return to the previous instance without replacing its actions or offset.
+  const pages = useRef(new WeakMap<Screen, BrowsePage>());
+  const sent = useRef(new WeakMap<Screen, string>());
+  const visible = queueOpen ? upNext : page;
+  useLayoutEffect(() => {
+    if (top && visible?.list.id === top.id) pages.current.set(top, visible);
+  }, [top, visible]);
+  const pageJson = !opening && visible && top?.id === visible.list.id ? JSON.stringify(visible.list) : null;
+  useNativeSync(pageJson, async () => {
+    if (!top || !visible || !pageJson || sent.current.get(top) === pageJson) return true;
+    await sendUpdate(native, visible.list, pageJson);
+    sent.current.set(top, pageJson);
+    return true;
   });
 
-  // Retain the latest rendered page for every screen currently on the stack so popping Back or
-  // re-opening an existing lower screen never drops actions or flashes "Loading…".
-  const renderedPagesRef = useRef(new Map<string, BrowsePage>());
-  const visiblePage = queueOpen ? upNext : page;
-  const pages = useMemo(() => {
-    const map = renderedPagesRef.current;
-    const keepIds = new Set([...tabs.map(tab => tab.list.id), ...screens.map(screen => screen.id)]);
-    for (const id of map.keys()) {
-      if (!keepIds.has(id)) map.delete(id);
-    }
-    for (const tab of tabs) map.set(tab.list.id, tab);
-    if (visiblePage) map.set(visiblePage.list.id, visiblePage);
-    return [...map.values()];
-  }, [screens, tabs, visiblePage]);
-
-  const favorite = track ? { available: true, active: likedCurrent } : { available: false, active: false };
   const albumId = header.current?.albumId ?? track?.album?.id;
   const artist = track?.artists[0];
   const nowPlaying = {
     shuffle: header.shuffle, repeat: header.repeat,
-    liked: favorite.available ? favorite.active : null,
-    hasTrack: playingHere && Boolean(header.current),
+    liked: track ? liked : null, hasTrack: playingHere,
     upNext: Boolean(header.current || header.hasUpcoming), album: Boolean(albumId || artist),
   };
-
-  // Track root readiness independently from incremental tab updates so an in-flight update
-  // never flips `ready` back to `false` and drops taps; retry cleanly if `setRoot` fails.
-  const rootApplied = useRef<{ generation: number; account: string | null; json: string; ready: boolean } | null>(null);
-  const [rootRetry, setRootRetry] = useState(0);
-  const lastSentPageJson = useRef(new Map<string, string>());
-  useEffect(() => {
-    if (!enabled) {
-      rootApplied.current = null;
-      lastSentPageJson.current.clear();
-      navigate(noScreens);
-      return;
-    }
-    // Native `_launch` already shows "Opening Squirmy…" while the account restores; avoid
-    // replacing the root template and destroying the renderer before sign-in state is known.
-    if (state.status === 'restoring') return;
-    const lists = tabs.map(tab => tab.list);
-    if (!lists.length) return;
-    const json = JSON.stringify(lists);
-    const before = rootApplied.current;
-    const reset = !before || before.generation !== car.generation || before.account !== account;
-    if (!reset && before.json === json && before.ready) return;
-    if (reset) {
-      lastSentPageJson.current.clear();
-      navigate(noScreens);
-    }
-    const request = { generation: car.generation, account, json, ready: !reset && Boolean(before?.ready) };
-    rootApplied.current = request;
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    void sendRoot(native, lists, json, reset).then(ok => {
-      if (rootApplied.current?.generation !== car.generation || rootApplied.current.account !== account) return;
-      if (ok) {
-        rootApplied.current.ready = true;
-      } else if (rootApplied.current === request) {
-        rootApplied.current = null;
-        retryTimer = setTimeout(() => setRootRetry(value => value + 1), 300);
-      }
-    }, () => {
-      if (rootApplied.current === request) {
-        rootApplied.current = null;
-        retryTimer = setTimeout(() => setRootRetry(value => value + 1), 300);
-      }
-    });
-    return () => clearTimeout(retryTimer);
-  }, [native, car.generation, enabled, account, state.status, tabs, navigate, rootRetry]);
-
-  const pageJson = visiblePage ? JSON.stringify(visiblePage.list) : undefined;
-  useEffect(() => {
-    if (!enabled || !visiblePage || !pageJson) return;
-    if (lastSentPageJson.current.get(visiblePage.list.id) === pageJson) return;
-    lastSentPageJson.current.set(visiblePage.list.id, pageJson);
-    void sendUpdate(native, visiblePage.list, pageJson).catch(() => undefined);
-  }, [native, enabled, visiblePage, pageJson]);
-
-  const { shuffle, repeat, liked, hasTrack, upNext: hasQueue, album } = nowPlaying;
-  useEffect(() => {
-    if (enabled) void native.setNowPlaying({ shuffle, repeat, liked, hasTrack, upNext: hasQueue, album }).catch(() => undefined);
-  }, [native, enabled, car.generation, shuffle, repeat, liked, hasTrack, hasQueue, album]);
-
-  const alerted = useRef<number | null>(null);
-  useEffect(() => {
-    if (state.status === 'signedIn' && alerted.current !== null) {
-      alerted.current = null;
-      void native.dismissAlert?.().catch(() => undefined);
-      return;
-    }
-    if (!car.active || state.status === 'restoring' || state.status === 'signedIn' || alerted.current === car.generation) return;
-    alerted.current = car.generation;
-    const title = state.status === 'pending' ? 'Waiting for approval' : 'Sign in on your iPhone';
-    const detail = state.status === 'pending' ? pendingApprovalMessage : signInMessage;
-    void native.showAlert(title, detail).catch(() => undefined);
-  }, [native, car.active, car.generation, state.status]);
-
-  const hasLocalTrack = useCallback((tracks: readonly TrackSummary[]) =>
-    tracks.some(song => downloaded(song.id) || Boolean(cache?.has(song.id))), [cache, downloaded]);
-
-  const live = useRef({
-    account, api, pages, actions, current: header.current, track, favorite, offline, viewer, canPlay, hasLocalTrack,
-    albumId, artist, connection: header.connection, thisDeviceId, buildInitialPage,
+  const nowPlayingJson = JSON.stringify(nowPlaying);
+  const applied = useRef<string | null>(null);
+  useNativeSync(nowPlayingJson, async () => {
+    await native.setNowPlaying(nowPlaying);
+    applied.current = nowPlayingJson;
+    gate.notify();
+    return true;
   });
-  live.current = {
-    account, api, pages, actions, current: header.current, track, favorite, offline, viewer, canPlay, hasLocalTrack,
-    albumId, artist, connection: header.connection, thisDeviceId, buildInitialPage,
+
+  const snapshot = {
+    actions, trackStore, setLiked, track, liked, albumId, artist, playingHere, nowPlayingJson,
+    thisDeviceId, offline, connection: header.connection, canPlay,
+    local: (id: string) => (downloaded(id) || Boolean(cache?.has(id))) && fileAllowed(id),
+    tabs, screens, buildInitialPage,
   };
-  // Screen ids whose `native.push` is still in flight; an earlier delayed `onTemplateAppear`
-  // (e.g. from a tab switch or pop) must never prune them out of `screensRef` and leave them stuck on "Loading…".
-  const pendingPushesRef = useRef(new Set<string>());
-  const [gate] = useState(() => new ReadinessGate());
-  useEffect(() => gate.notify());
-  useEffect(() => {
+  const live = useRef(snapshot);
+  useLayoutEffect(() => {
+    live.current = snapshot;
+    gate.notify();
+  });
+
+  useLayoutEffect(() => {
     let disposed = false;
-    let selectionInFlight: CarPlaySelection | undefined;
-    let visibleTemplate: string | undefined;
-    const pendingPushes = pendingPushesRef.current;
+    let pushing = false;
+    let lastPush: Screen | undefined;
+    let selection: { templateId: string; navigating: boolean; cancel: () => void } | undefined;
+    const connected = () => !disposed && getCarPlayState().connected && getCarPlayState().generation === car.generation;
+    const alert = (title: string, detail: string) => {
+      if (connected()) void native.showAlert(title, detail).catch(() => undefined);
+    };
+    const navigationFailed = () => alert('Couldn’t open that screen', 'Go back and try again.');
 
     const appear = native.addListener('onTemplateAppear', ({ templateId, stack, generation }) => {
-      if (generation !== getCarPlayState().generation) return;
-      visibleTemplate = templateId;
+      if (!connected() || generation !== car.generation) return;
+      if (selection && templateId !== selection.templateId && !selection.navigating) selection.cancel();
+      // A Back event may reach JS after the push promise, followed by the real
+      // appearance of that same template. Retain one target to reconcile either order.
+      const shown = lastPush?.id === templateId ? lastPush : undefined;
+      setStack(previous => {
+        const next = previous.every(screen => stack.includes(screen.id))
+          ? previous : previous.filter(screen => stack.includes(screen.id));
+        return shown && !next.includes(shown) ? reveal(next, shown) : next;
+      });
       gate.notify();
-      const previous = screensRef.current;
-      const next = previous.filter(screen => stack.includes(screen.id) || pendingPushes.has(screen.id));
-      if (next.length !== previous.length) navigate(next);
     });
 
-    const open = async (route: BrowseRoute | null, finishRequestId?: string) => {
-      const initialPage = route ? live.current.buildInitialPage(route) : queueLoadingPage();
-      const id = initialPage.list.id;
-      const previous = screensRef.current;
-      const existing = previous.findIndex(screen => screen.id === id);
-      if (existing >= 0) {
-        const rendered = renderedPagesRef.current.get(id) ?? initialPage;
-        const json = JSON.stringify(rendered.list);
-        lastSentPageJson.current.set(id, json);
-        await sendPush(native, rendered.list, json, finishRequestId);
-        return;
-      }
-      if (!route) setQueueOffset(0);
-      renderedPagesRef.current.set(id, initialPage);
-      const initialJson = JSON.stringify(initialPage.list);
-      lastSentPageJson.current.set(id, initialJson);
-      pendingPushes.add(id);
-      navigate([...previous, { id, route }]);
+    const open = async (route: BrowseRoute | null, requestId?: string): Promise<boolean> => {
+      if (pushing) return false;
+      pushing = true;
       try {
-        if (!(await sendPush(native, initialPage.list, initialJson, finishRequestId))) {
-          lastSentPageJson.current.delete(id);
-          if (screensRef.current.at(-1)?.id === id) navigate(previous);
-          return;
+        if (!ready.current && !await gate.wait(() => ready.current, connected, PLAYBACK_READY_WAIT_MS)) {
+          navigationFailed();
+          return false;
         }
-        // Only send a post-push update if newer data rendered while the push was in flight.
-        const rendered = renderedPagesRef.current.get(id);
-        if (rendered) {
-          const nextJson = JSON.stringify(rendered.list);
-          if (nextJson !== lastSentPageJson.current.get(id)) {
-            lastSentPageJson.current.set(id, nextJson);
-            await sendUpdate(native, rendered.list, nextJson);
-          }
+        if (!connected()) return false;
+        const initial = route ? live.current.buildInitialPage(route) : null;
+        const screen = { id: initial?.list.id ?? queueId, route };
+        if (initial) {
+          const previous = live.current.screens.find(item => item.id === screen.id);
+          const cached = previous && pages.current.get(previous);
+          pages.current.set(screen, cached && !cached.list.loading ? cached : initial);
+        } else {
+          setQueueOffset(0);
         }
-      } catch (error) {
-        lastSentPageJson.current.delete(id);
-        if (screensRef.current.at(-1)?.id === id) navigate(previous);
-        throw error;
+        setOpening(screen);
+        // Up Next subscribes only while open. Let its first committed render supply
+        // the actual first page, even when we are re-opening a paged queue.
+        if (!initial) await gate.wait(() => pages.current.has(screen), connected, 1000);
+        const first = pages.current.get(screen);
+        if (!connected()) return false;
+        if (!first) {
+          navigationFailed();
+          return false;
+        }
+        const json = JSON.stringify(first.list);
+        if (!await sendPush(native, first.list, json, requestId)) {
+          navigationFailed();
+          return false;
+        }
+        if (connected()) {
+          lastPush = screen;
+          sent.current.set(screen, json);
+          setStack(previous => reveal(previous, screen));
+        }
+        return true;
+      } catch {
+        navigationFailed();
+        return false;
       } finally {
-        pendingPushes.delete(id);
+        pushing = false;
+        if (!disposed) setOpening(undefined);
       }
     };
 
-    const select = async (event: CarPlaySelection) => {
-      const { generation, requestId, templateId, itemId } = event;
-      const { account, api, actions } = live.current;
-      const valid = () => !disposed && getCarPlayState().connected && getCarPlayState().generation === generation
-        && live.current.account === account && live.current.api === api && rootApplied.current?.account === account && rootApplied.current.ready;
-      // An incoming native selection proves `templateId` was visible when tapped; update
-      // `visibleTemplate` immediately so fast taps after tab switches aren't rejected by a lagging event.
-      visibleTemplate = templateId;
-      const stillVisible = () => valid() && (!visibleTemplate || visibleTemplate === templateId);
-      const expires = Date.now() + 10_000;
-      let releaseSelection: ReturnType<typeof setTimeout> | undefined;
-      let playing = false;
-      let finishedNativeSelection = !requestId;
-      try {
-        if (!valid() || selectionInFlight?.generation === generation) return;
-        selectionInFlight = event;
-        releaseSelection = setTimeout(() => {
-          if (selectionInFlight === event) selectionInFlight = undefined;
-        }, 10_000);
-        if (templateId === 'now-playing') {
-          const { albumId, artist, track, favorite } = live.current;
-          switch (itemId) {
-            case 'shuffle': return actions.toggleShuffle();
-            case 'repeat': return actions.cycleRepeat();
-            case 'like': if (track && favorite.available) setLiked('track', track.id, !favorite.active, track.title); return;
-            case 'up-next': return await open(null);
-            case 'album':
-              if (albumId) return await open({ type: 'album', id: albumId, title: track?.album?.title ?? 'Album' });
-              if (artist) return await open({ type: 'artist', id: artist.id, title: artist.name });
-              return;
+    const control = async (itemId: string) => {
+      const { actions, track, albumId, artist } = live.current;
+      if (!live.current.playingHere) return;
+      switch (itemId) {
+        case 'shuffle': return actions.toggleShuffle();
+        case 'repeat': return actions.cycleRepeat();
+        case 'like':
+          if (track) {
+            // Another tap can arrive before React commits the optimistic heart.
+            live.current.liked = !live.current.liked;
+            live.current.setLiked('track', track.id, live.current.liked, track.title);
           }
-        }
+          return;
+        case 'up-next': return open(null);
+        case 'album':
+          if (albumId) {
+            // CPListTemplate's navigation title is immutable. Give the playing
+            // track's summary time to arrive before creating the template.
+            const title = () => live.current.track?.album?.id === albumId ? live.current.track.album.title : undefined;
+            const current = () => connected() && live.current.playingHere && live.current.albumId === albumId;
+            if (!title()) await gate.wait(() => Boolean(title()), current, 1500);
+            if (current()) return open({ type: 'album', id: albumId, title: title() ?? 'Album' });
+          } else if (artist) return open({ type: 'artist', id: artist.id, title: artist.name });
+          return;
+      }
+    };
 
-        const action = renderedPagesRef.current.get(templateId)?.actions[itemId]
-          ?? live.current.pages.find(page => page.list.id === templateId)?.actions[itemId];
-        if (!action) return;
-        const canContinue = () => stillVisible() && Date.now() < expires;
-        const readyFor = (localReady: boolean) => () => canContinue() && isPlaybackReady({
-          thisDeviceId: live.current.thisDeviceId,
-          connection: live.current.connection,
-          offline: live.current.offline,
-          localReady,
-        });
-        const waitForReady = (localReady: boolean) => gate.wait(
-          readyFor(localReady),
-          canContinue,
-          Math.min(PLAYBACK_READY_WAIT_MS, Math.max(0, expires - Date.now())),
-        );
+    const select = async ({ generation, requestId, templateId, itemId }: CarPlaySelection) => {
+      let finished = !requestId;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        void native.finishSelection(requestId).catch(() => undefined);
+      };
+      if (!connected() || generation !== car.generation) return finish();
+      if (templateId === 'now-playing') {
+        try {
+          await control(itemId);
+        } catch {
+          alert('Couldn’t complete that action', 'Try again in a moment.');
+        } finally {
+          finish();
+        }
+        return;
+      }
+      if (!ready.current || selection || pushing) return finish();
+      const screen = live.current.screens.find(item => item.id === templateId);
+      const rendered = screen ? pages.current.get(screen) : live.current.tabs.find(tab => tab.list.id === templateId);
+      const action = rendered?.actions[itemId];
+      if (!action) return finish();
+
+      const controller = new AbortController();
+      const expires = Date.now() + 10_000;
+      let loadTimer: ReturnType<typeof setTimeout> | undefined;
+      const canContinue = () => connected() && selection?.cancel === cancel && Date.now() < expires;
+      const cancel = () => {
+        clearTimeout(timer);
+        clearTimeout(loadTimer);
+        if (selection?.cancel === cancel) selection = undefined;
+        controller.abort();
+        gate.notify();
+        finish();
+      };
+      const timer = setTimeout(cancel, 10_000);
+      selection = { templateId, navigating: action.type === 'open', cancel };
+      try {
         if (action.type === 'open') {
-          finishedNativeSelection = true;
-          await open(action.route, requestId || undefined);
+          // Native finishes the row on a successful push. Keep the fallback for
+          // exceptions before dispatch, decode errors, and rejected navigation.
+          if (await open(action.route, requestId || undefined)) finished = true;
           return;
         }
         if (action.type === 'run') {
           await action.run();
           return;
         }
-        const initialLocalReady = action.type === 'play'
-          ? live.current.hasLocalTrack(action.tracks)
-          : live.current.hasLocalTrack([action.track]);
-        if (!await waitForReady(initialLocalReady)) {
-          if (canContinue()) await native.showAlert('Connecting to playback', 'Try again in a moment.');
+        let start = action.type === 'play' ? action.options.start : 0;
+        const shuffle = action.type === 'play' && action.options.shuffle;
+        let tracks = action.type === 'play' ? action.tracks : [action.track];
+        const readyFor = () => {
+          const { thisDeviceId, connection, offline, canPlay, local } = live.current;
+          return isPlaybackReady({
+            thisDeviceId, connection, offline,
+            localReady: connection !== 'online' && !offline && canStartLocally(tracks, { start, shuffle }, canPlay, local),
+          });
+        };
+        const waitForReady = async () => {
+          const ok = await gate.wait(readyFor, canContinue, Math.min(PLAYBACK_READY_WAIT_MS, expires - Date.now()));
+          if (!ok && canContinue()) alert('Connecting to playback', 'Try again in a moment.');
+          return ok && canContinue();
+        };
+        if (!await waitForReady()) return;
+        let playing: boolean;
+        if (action.type === 'play') {
+          if (action.loadTracks && !live.current.offline && live.current.connection === 'online') {
+            const load: (signal?: AbortSignal) => Promise<readonly TrackSummary[]> = action.loadTracks;
+            const selected = start === undefined ? undefined : tracks[start]?.id;
+            // Leave time to play a saved song if the server stops answering mid-page.
+            loadTimer = setTimeout(() => controller.abort(), Math.max(0, expires - Date.now() - 500));
+            try {
+              tracks = await load(controller.signal);
+            } catch (error) {
+              if (!canContinue()) return;
+              tracks = tracks.filter(track => live.current.canPlay(track) && live.current.local(track.id));
+              if (!tracks.length) throw error;
+            } finally {
+              clearTimeout(loadTimer);
+            }
+            if (!canContinue()) return;
+            // An offline fallback can filter earlier rows. Never play the song
+            // that happened to inherit the index of the tapped row.
+            if (start !== undefined && tracks[start]?.id !== selected) {
+              start = tracks.findIndex(track => track.id === selected);
+              if (start < 0) {
+                alert('Song unavailable', 'Choose a song that’s available on this iPhone.');
+                return;
+              }
+            }
+            if (!await waitForReady()) return;
+          }
+          live.current.trackStore.prime(tracks);
+          playing = live.current.actions.playHere(tracks, { ...action.options, start });
+        } else {
+          playing = live.current.actions.playQueueEntryHere(action.entryId, action.track);
+        }
+        if (!playing) {
+          if (canContinue()) alert('Nothing to play', 'Choose a song that’s available on this iPhone.');
           return;
         }
-        switch (action.type) {
-          case 'play': {
-            const tracks = action.loadTracks ? await action.loadTracks() : action.tracks;
-            const localReady = live.current.hasLocalTrack(tracks);
-            if (action.loadTracks && !await waitForReady(localReady)) {
-              if (canContinue()) await native.showAlert('Connecting to playback', 'Try again in a moment.');
-              return;
-            }
-            if (readyFor(localReady)()) {
-              trackStore.prime(tracks);
-              playing = live.current.actions.playHere(tracks, action.options);
-            }
-            break;
-          }
-          case 'queue':
-            playing = live.current.actions.playQueueEntryHere(action.entryId, action.track);
-            break;
-        }
-        if (!playing && canContinue()) {
-          await native.showAlert('Nothing to play', 'Choose a song that’s available on this iPhone.');
+        finish();
+        const published = () => live.current.playingHere && applied.current === live.current.nowPlayingJson;
+        if (await gate.wait(published, canContinue, PLAYBACK_READY_WAIT_MS) && canContinue()) {
+          if (!await native.showNowPlaying().catch(() => false)) navigationFailed();
         }
       } catch {
-        if (stillVisible() && Date.now() < expires) await native.showAlert('Couldn’t complete that action', 'Check your server connection and try again.').catch(() => undefined);
+        if (canContinue()) alert('Couldn’t complete that action', 'Check your server connection and try again.');
       } finally {
-        clearTimeout(releaseSelection);
-        if (!finishedNativeSelection && requestId) {
-          finishedNativeSelection = true;
-          void native.finishSelection(requestId).catch(() => undefined);
-        }
-        if (playing && valid()) {
-          await native.showNowPlaying().catch(() => undefined);
-        }
-        if (selectionInFlight === event) selectionInFlight = undefined;
+        cancel();
       }
     };
-    const selection = native.addListener('onSelect', event => { void select(event); });
+    const listener = native.addListener('onSelect', event => { void select(event); });
     return () => {
       disposed = true;
+      selection?.cancel();
       gate.notify();
-      selection.remove();
+      listener.remove();
       appear.remove();
     };
-  }, [gate, native, navigate, setLiked, trackStore]);
+  }, [car.generation, gate, native]);
 
   return null;
 }

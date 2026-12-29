@@ -129,6 +129,44 @@ final class StreamStoreTests: XCTestCase {
     XCTAssertEqual(files(), [], "a failed prefetched stream must delete its cache file after the last reader discards it")
   }
 
+  func testReplacingAFailedPrefetchBeforeItsCompletionReleasesOnlyTheOldFile() throws {
+    final class Loader: ByteLoader {
+      var requests: [ByteLoadHandler] = []
+      func load(_ url: URL, from offset: Int64, to end: Int64?, handler: ByteLoadHandler) -> ByteLoadTask {
+        requests.append(handler)
+        return FakeTask()
+      }
+    }
+
+    for keepReader in [false, true] {
+      let loader = Loader()
+      let store = StreamStore(loader: loader, directory: directory)
+      let key = "a:original"
+      store.prefetch(cacheKey: key, url: url("a"))
+      let reader = try XCTUnwrap(try store.source(for: item("a", key: key)) as? CacheReader)
+      let old = reader.cache.file.lastPathComponent
+      // Hold the store in the state between ByteCache marking a permanent failure
+      // and its completion acquiring the store lock. No scheduler timing needed.
+      let refused = ByteResponse(status: 404, start: 0, total: nil, acceptsRanges: false, contentType: nil)
+      XCTAssertFalse(loader.requests[0].response(refused))
+      reader.cache.cancel()
+      XCTAssertTrue(reader.cache.hasFailed)
+      if !keepReader { store.discard(reader) }
+
+      // Retry once through a new prefetch and once through a direct load.
+      if keepReader { store.prefetch(cacheKey: key, url: url("a", 2)) }
+      let replacement = try XCTUnwrap(try store.source(for: item("a", signature: 2, key: key)) as? CacheReader)
+      XCTAssertEqual(loader.requests.count, 2)
+      XCTAssertEqual(files().contains(old), keepReader)
+      if keepReader { store.discard(reader) }
+      XCTAssertEqual(files(), [replacement.cache.file.lastPathComponent])
+      XCTAssertEqual(store.downloading, [key])
+      store.cancelPrefetch(cacheKey: key)
+      store.discard(replacement)
+      XCTAssertEqual(files(), [])
+    }
+  }
+
   func testPlayingTwoTracksFetchesEachOnceAndKeepsBoth() throws {
     let pair = Fixtures.pair("flac", "flac")
     let a = try server.serve("a", pair.a)
