@@ -43,7 +43,8 @@ export class OfflinePlayback {
       throw new ApiError(403, 'explicit_blocked', 'Explicit content is turned off.')
     }
     if (item) {
-      const blob = await this.store?.audio(item).catch(() => undefined)
+      // A failed read can recover. Only a successful lookup with no match proves eviction.
+      const blob = await this.store?.audio(item).catch(() => null)
       if (epoch !== this.epoch) throw new Error('Playback was stopped')
       if (blob) {
         let url = this.urls.get(item.cacheKey)
@@ -66,8 +67,7 @@ export class OfflinePlayback {
         // its next load, since the user may remove the download or its bytes may be evicted.
         return { ...item.descriptor, url, expiresAt: new Date(0).toISOString() }
       }
-      // Cache bytes were evicted by the browser: clean up the stale metadata entry.
-      void this.store?.evictMissing(item).catch(() => {})
+      if (blob === undefined) void this.store?.evictMissing(item).catch(() => {})
     }
     if (offline) throw new ApiError(404, 'offline_missing', 'This song isn’t downloaded.')
     return remote()

@@ -516,12 +516,13 @@ export class OfflineDownloadStore {
       this.remoteDirty = false
       return this.refresh()
     }
-    if (this.storage.readRevision) {
-      return this.storage.readRevision().then(revision => {
-        if (revision === this.knownRevision) return
-        return this.refresh()
-      })
-    }
+    return this.refreshIfChanged()
+  }
+
+  // A peer may have committed before its broadcast arrives. Check the stored revision
+  // under the account lock before deciding which bytes or index entries to delete.
+  private async refreshIfChanged() {
+    if (this.storage.readRevision && await this.storage.readRevision() === this.knownRevision) return
     return this.refresh()
   }
 
@@ -580,12 +581,16 @@ export class OfflineDownloadStore {
 
   /** Reconcile evicted audio bytes and clean up bytes left by an interrupted write or removal. */
   reconcile() {
-    return this.run(() => this.reconcileCurrent())
+    return this.run(async () => {
+      await this.refreshIfChanged()
+      await this.reconcileCurrent()
+    })
   }
 
   /** Removes one track whose audio bytes were evicted from Cache Storage on playback. */
   evictMissing(item: OfflineTrack) {
     return this.run(async () => {
+      await this.refreshIfChanged()
       const key = keyOf(item.track)
       const current = this.tracks[key]
       if (!current || current.cacheKey !== item.cacheKey) return
