@@ -722,6 +722,7 @@ export function usePlaylistActions() {
   };
 
   return {
+    isCurrentSession,
     create: (name: string) => create.mutateAsync(name),
     rename: (id: string, name: string) => rename.mutateAsync({ id, name }),
     /** Resolves once the server has deleted it; a refusal is shown on the playlist's page. */
@@ -814,6 +815,7 @@ export function useCustomMixActions() {
   };
 
   return {
+    isCurrentSession,
     /** Makes a mix and its first run; resolves with it. */
     create: (request: CreateCustomMixRequest) => run(api => api.radio.createMix(request)).then(settle),
     /** Changes a mix's name, recipe or schedule; the server makes it again with the new recipe. */

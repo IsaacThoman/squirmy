@@ -119,14 +119,18 @@ export function useOpenPage() {
 export function useAddToPlaylist() {
   const playlists = usePlaylistActions();
   return (playlist: PlaylistSummary, tracks: readonly TrackSummary[], what: string) => {
+    if (!playlists.isCurrentSession()) return;
     playlists.add(playlist, tracks).then(
       ({ added, skipped }) => {
+        if (!playlists.isCurrentSession()) return;
         const message = added === 0 ? `“${playlist.name}” already has ${what}`
           : skipped ? `Added ${added} new ${added === 1 ? 'song' : 'songs'} to “${playlist.name}”`
           : `Added ${what} to “${playlist.name}”`;
         playbackStatus.report({ message });
       },
-      () => playbackStatus.report({ message: `Couldn’t add ${what} to “${playlist.name}”` }),
+      () => {
+        if (playlists.isCurrentSession()) playbackStatus.report({ message: `Couldn’t add ${what} to “${playlist.name}”` });
+      },
     );
   };
 }
