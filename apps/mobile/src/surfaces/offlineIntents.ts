@@ -13,14 +13,29 @@ export function offlineMusic(
   client: QueryClient,
   library: Pick<LibraryStore, 'index'> | null,
   downloads: Pick<DownloadManager, 'tracks' | 'collectionTracks' | 'summary' | 'isDownloaded'> | null,
-  cache: Pick<StreamingCache, 'tracks' | 'has'> | null,
+  cache: Pick<StreamingCache, 'tracks' | 'has' | 'summary'> | null,
   canPlay: (track: TrackSummary) => boolean,
 ) {
   const index = library?.index.loaded ? library.index : undefined;
   const playable = (tracks: readonly TrackSummary[]) => tracks
     .map(track => index?.currentTrack(track) ?? track)
     .filter(track => (downloads?.isDownloaded(track.id) || cache?.has(track.id)) && canPlay(track));
-  const files = uniqueTracks(playable([...(downloads?.tracks() ?? []), ...(cache?.tracks() ?? [])]));
+  let cachedStreams: TrackSummary[] | undefined;
+  const keptStreams = () => (cachedStreams ??= cache?.tracks() ?? []);
+  let cachedFiles: TrackSummary[] | undefined;
+  const files = (): TrackSummary[] => {
+    if (cachedFiles) return cachedFiles;
+    const streams = keptStreams();
+    const recovered: TrackSummary[] = [];
+    // A stream may have been saved before the player knew the recording's name.
+    if (cache && index && cache.summary().count > streams.length) {
+      for (const track of index.tracks.values()) {
+        if (cache.has(track.id)) recovered.push(track);
+      }
+    }
+    cachedFiles = uniqueTracks(playable([...(downloads?.tracks() ?? []), ...streams, ...recovered]));
+    return cachedFiles;
+  };
   // A preset or similar mix is cached by its seed. Shortcuts only keep the resulting id.
   const mixes = client.getQueriesData<MixDetail>({ queryKey: queryKeys.home() })
     .flatMap(([, mix]) => mix?.id && Array.isArray(mix.tracks) ? [mix] : []);
@@ -31,13 +46,18 @@ export function offlineMusic(
   function tracks(item: Pick<IntentItem, 'kind' | 'id'>): TrackSummary[] {
     const id = item.id.slice(item.id.indexOf(':') + 1);
     switch (item.kind) {
-      case 'track': return files.filter(song => song.id === id);
-      case 'artist': return files.filter(song => song.artists.some(artist => artist.id === id));
+      case 'track': {
+        const direct = playable([...(downloads?.tracks() ?? []), ...keptStreams()].filter(song => song.id === id));
+        if (direct.length) return uniqueTracks(direct);
+        const stored = index?.recording(id);
+        return stored ? playable([stored]) : [];
+      }
+      case 'artist': return files().filter(song => song.artists.some(artist => artist.id === id));
       case 'album': {
         const album = index?.album(id) ?? client.getQueryData<AlbumDetail>(queryKeys.album(id));
         const songs = playable(album?.discs.flatMap(disc => disc.tracks) ?? downloads?.collectionTracks(item.id) ?? []);
         if (songs.length) return songs;
-        return files.filter(song => song.album?.id === id).sort((a, b) =>
+        return files().filter(song => song.album?.id === id).sort((a, b) =>
           (a.disc ?? 1) - (b.disc ?? 1) || (a.position ?? Infinity) - (b.position ?? Infinity));
       }
       case 'playlist': {
@@ -53,7 +73,7 @@ export function offlineMusic(
         if (liked) return playable(liked);
         const cached = client.getQueryData<InfiniteData<Page<TrackSummary>>>([...queryKeys.likes(), 'track']);
         const listed = cached?.pages.flatMap(page => page.items) ?? [];
-        return uniqueTracks([...playable(listed), ...playable(downloads?.collectionTracks('liked') ?? []), ...files.filter(song => song.liked)]);
+        return uniqueTracks([...playable(listed), ...playable(downloads?.collectionTracks('liked') ?? []), ...files().filter(song => song.liked)]);
       }
     }
   }
@@ -65,7 +85,7 @@ export function offlineMusic(
       const id = kind === 'liked' ? kind : `${kind}:${key}`;
       if (!found.has(id)) found.set(id, { id, kind, title, subtitle });
     };
-    for (const song of files) {
+    for (const song of files()) {
       add('track', song.id, song.title, song.artistCredit);
       if (song.album) add('album', song.album.id, song.album.title, song.artistCredit);
       for (const artist of song.artists) add('artist', artist.id, artist.name);
@@ -84,7 +104,7 @@ export function offlineMusic(
 
   return {
     tracks,
-    library: () => files.filter(song => song.inLibrary || downloads?.isDownloaded(song.id)),
+    library: () => files().filter(song => song.inLibrary || downloads?.isDownloaded(song.id)),
     search: (query: string) => [...items().values()]
       .map(item => ({ item, score: localMatch(query, item.title, item.subtitle ? [item.subtitle] : null) }))
       .filter(({ item, score }) => score > 0 && (item.kind !== 'playlist' && item.kind !== 'mix' || tracks(item).length))
