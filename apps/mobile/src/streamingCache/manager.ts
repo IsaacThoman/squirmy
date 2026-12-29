@@ -317,7 +317,7 @@ export class StreamingCache {
     return () => this.listeners.delete(listener);
   };
 
-  /** Called with the track whose file arrived or went, so playback can change where that track plays from. */
+  /** Called when a track gains or loses a file, or its file becomes playable or blocked. */
   onFilesChanged(listener: (trackId: string) => void): () => void {
     this.fileListeners.add(listener);
     return () => this.fileListeners.delete(listener);
@@ -351,7 +351,7 @@ export class StreamingCache {
     return this.ports.libraryBlocked?.(id) ?? this.copies(id).some(rowBlocked);
   }
 
-  /** Persist a block on every copy without telling the player it gained or lost a file. */
+  /** Persist a block on every copy and invalidate the player's cached file URL once. */
   setBlocked(id: string, blocked: boolean): void {
     if (this.disposed || this.afterLoad(() => this.setBlocked(id, blocked))) return;
     // A fetch can already have the old summary while it waits for the cover.
@@ -369,8 +369,7 @@ export class StreamingCache {
       this.dirtyPlayed.delete(key);
     }
     this.ports.index.put(rows);
-    this.filesVersion += 1;
-    this.changed();
+    this.changed([id]);
   }
 
   /** Every cached track the app knew when it was fetched, for hydrating queue rows with no connection. */
@@ -863,7 +862,7 @@ export class StreamingCache {
     this.playedTimer = setTimeout(() => this.flush(), delay);
   }
 
-  /** Tells readers the cache changed and, with `trackIds`, that those tracks gained or lost their file. */
+  /** Tells readers the cache changed and, with `trackIds`, which tracks need a fresh playback lookup. */
   private changed(trackIds: Iterable<string> = []): void {
     const tracks = [...trackIds];
     this.version += 1;

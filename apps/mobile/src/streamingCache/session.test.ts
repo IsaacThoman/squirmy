@@ -325,6 +325,42 @@ async function mount(initial: Session, cacheOptions?: Parameters<typeof makeCach
 }
 
 describe('followSession', () => {
+  it('rechecks a preloaded file when a song was blocked while out of the queue', async () => {
+    const original = initialPlaying(seeds(1, 2, 3));
+    const transport = new TestTransport(original);
+    const { cache } = makeCache({ rows: [cachedRow(1), cachedRow(2), cachedRow(3)] });
+    await cache.start();
+    const engine = new FakeEngine();
+    const resolvePlayback = vi.fn(async ({ trackId }: { trackId: string }) => {
+      const file = cache.playback(trackId, 'original');
+      if (!file) throw new Error('Unavailable offline');
+      return file;
+    });
+    const client = new SessionClient({
+      transport, device: { id: PHONE, name: 'Phone', kind: 'ios' },
+      player: { engine, resolvePlayback, baseUrl: 'https://music.test' },
+      now: () => BASE_NOW,
+    });
+    const stop = followSession(cache, client);
+    cleanups.push(() => { stop(); client.dispose(); cache.dispose(); });
+    client.start();
+    transport.connect();
+    await vi.waitFor(() => expect(engine.preloaded?.url).toBe('file:///cache/seed-2.flac'));
+    transport.apply({ type: 'removeFromQueue', entryId: original.queue[0]!.id }, PHONE);
+    await vi.waitFor(() => expect(engine.preloaded?.url).toBe('file:///cache/seed-3.flac'));
+
+    cache.setBlocked(id(2), true);
+    resolvePlayback.mockClear();
+    // Undo can bring back a queue snapshot from before the block.
+    transport.pushSession(original);
+    await vi.waitFor(() => expect(resolvePlayback).toHaveBeenCalledExactlyOnceWith(original.queue[0]));
+    expect(engine.preloaded).toBeNull();
+    expect(engine.loaded?.url).toBe('file:///cache/seed-1.flac');
+
+    cache.setBlocked(id(2), false);
+    await vi.waitFor(() => expect(engine.preloaded?.url).toBe('file:///cache/seed-2.flac'));
+  });
+
   it('skips outlook recomputation on irrelevant notifications, including JSON-deserialized server states', async () => {
     const initial = initialPlaying(seeds(1, 2, 3, 4, 5, 6), s =>
       reduceSession(s, { command: { type: 'setSleepTimer', timer: { kind: 'time', durationMs: 600_000 } }, now: BASE_NOW, commandId: 'sleep', deviceId: PHONE }),
