@@ -25,7 +25,7 @@ export type SpeakerOptions = {
   /** Unset: the account's Wi-Fi quality setting. */
   quality?: StreamQuality
   /** Hardware volume. Unset: volume scales the samples. */
-  mixer?: { set(volume: number): void } | null
+  mixer?: { set(volume: number): void; close?(): void } | null
   /** The session's and the engine's clock. Defaults to `Date.now`. */
   now?: () => number
   /** The server rejected the sign-in: the speaker was signed out (or the account disabled). */
@@ -76,7 +76,9 @@ export function startSpeaker(options: SpeakerOptions): Speaker {
       // held to each song's peak and never turns a song up.
       canBoost: false,
       limiter: false,
-      systemVolume: Boolean(options.mixer),
+      // Keep volume out of each entry's gain. The speaker writes the next song to
+      // the sink before SessionClient can update its gain at the gapless boundary.
+      systemVolume: true,
       resolvePlayback: entry => api.streaming.playback(entry.trackId, {
         albumId: entry.albumId ?? undefined, quality, codecs: SPEAKER_CODECS, containers: 'fmp4', engine: 'native',
       }).then(descriptor => ({ ...descriptor, cacheKey: null })),
@@ -141,14 +143,43 @@ export function startSpeaker(options: SpeakerOptions): Speaker {
   const applySettings = (settings: UserSettings) => {
     client.setNormalization(settings.normalization)
     client.setNormalizationTarget(settings.normalizationTarget)
-    if (!options.quality) quality = settings.qualityWifi
+    if (!options.quality && quality !== settings.qualityWifi) {
+      quality = settings.qualityWifi
+      // Resolved streams include the old quality. Leave the current song playing.
+      client.forgetPlayback()
+    }
   }
-  const loadSettings = () => api.userdata.settings().then(applySettings, (error: unknown) => onLog('Could not read the account’s settings', error))
+  let settingsGeneration = 0
+  const loadSettings = () => {
+    const generation = ++settingsGeneration
+    return api.userdata.settings().then(
+      settings => {
+        if (generation === settingsGeneration) applySettings(settings)
+      },
+      (error: unknown) => {
+        if (generation === settingsGeneration) onLog('Could not read the account’s settings', error)
+      },
+    )
+  }
   const settingsKey = queryKeys.settings()[0]
-  socket.on('invalidate', ({ keys }) => {
+  const onInvalidate = ({ keys }: { keys: readonly (readonly unknown[])[] }) => {
     if (keys.some(key => key[0] === settingsKey)) void loadSettings()
+  }
+  const onConnect = () => void loadSettings()
+  socket.on('invalidate', onInvalidate)
+  socket.on('connect', onConnect)
+  cleanup.push(() => {
+    settingsGeneration++
+    socket.off('invalidate', onInvalidate)
+    socket.off('connect', onConnect)
   })
-  socket.on('connect', () => void loadSettings())
+  // Socket.IO leaves a server-disconnected socket closed. Reauthenticate so a role
+  // change rejoins the session and a revoked token sends the speaker back to pairing.
+  const reconnect = (reason: string) => {
+    if (reason === 'io server disconnect' && !signedOut) socket.connect()
+  }
+  socket.on('disconnect', reconnect)
+  cleanup.push(() => socket.off('disconnect', reconnect))
   socket.on('connect_error', error => {
     if (error.message === 'unauthorized') signOut()
     else onLog(`Could not reach ${server}: ${error.message}`)
@@ -156,6 +187,7 @@ export function startSpeaker(options: SpeakerOptions): Speaker {
 
   if (options.mixer) {
     const mixer = options.mixer
+    cleanup.push(() => mixer.close?.())
     let volume: number | undefined
     cleanup.push(client.subscribe(() => {
       const next = client.getSnapshot().session.volumes[device.id]
@@ -163,6 +195,8 @@ export function startSpeaker(options: SpeakerOptions): Speaker {
       volume = next
       mixer.set(next)
     }))
+  } else {
+    cleanup.push(client.subscribe(() => engine.setVolume(client.getSnapshot().session.volumes[device.id] ?? 1)))
   }
 
   const discord = options.discord

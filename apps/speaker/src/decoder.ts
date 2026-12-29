@@ -124,7 +124,9 @@ class FfmpegDecoder implements Decoder {
       if (!response.ok || !response.body) throw new Error(`The stream answered ${response.status}`)
       // Where the stream starts, at the delivered rate. A server that ignored `start` starts at 0.
       const delivered = Number(response.headers.get(START_FRAME_HEADER) ?? 0)
-      const ratio = request.media?.gapless ? format.sampleRate / request.media.gapless.sampleRate : 1
+      // The descriptor already knows the delivered rate while exact gapless measurements are pending.
+      const streamRate = request.media?.gapless?.sampleRate ?? request.media?.sampleRate
+      const ratio = streamRate ? format.sampleRate / streamRate : 1
       const startsAt = Number.isFinite(delivered) ? Math.round(delivered * ratio) : 0
       this.drop += Math.max(0, request.startFrame - startsAt)
       body = Readable.fromWeb(response.body as never)

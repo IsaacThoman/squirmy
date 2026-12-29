@@ -3,6 +3,7 @@ import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { AppRoutes } from '@/App'
+import { currentUser } from '@/fixtures/server'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
 
@@ -19,6 +20,13 @@ describe('TV, speaker and watch pairing page', () => {
     await userEvent.type(screen.getByLabelText('Password'), 'right password')
     await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
     expect(await screen.findByRole('heading', { name: 'Sign in Living Room Apple TV?' })).toBeInTheDocument()
+  })
+
+  it('waits for account approval before looking up a pairing code', async () => {
+    const { services, api } = fakeServices({ user: { ...currentUser, role: 'pending' } })
+    renderWithApp(<AppRoutes />, '/pair?code=ABCD-2345', services)
+    expect(await screen.findByRole('heading', { name: 'Waiting for approval' })).toBeInTheDocument()
+    expect(api.auth.lookupTvPairing).not.toHaveBeenCalled()
   })
 
   it('shows the code and address and sends approval only when confirmed', async () => {
@@ -67,12 +75,13 @@ describe('TV, speaker and watch pairing page', () => {
     expect(await screen.findByRole('heading', { name: 'Apple Watch approved' })).toBeInTheDocument()
   })
 
-  it('takes a speaker’s code from Settings → Security to the approval', async () => {
-    const { services, api } = fakeServices()
+  it('keeps the session connected while adding a speaker from Settings → Security', async () => {
+    const { services, api, socket } = fakeServices()
     api.auth.lookupTvPairing.mockResolvedValueOnce({ id: '00000000-0000-4000-8000-000000000000', deviceName: 'Living room', ipAddress: '192.168.1.30', deviceKind: 'speaker' })
     renderWithApp(<AppRoutes />, '/settings/security', services)
     await userEvent.click(await screen.findByRole('button', { name: 'Add a speaker' }))
     const dialog = await screen.findByRole('dialog', { name: 'Add a speaker' })
+    expect(socket.connected).toBe(true)
     await userEvent.type(within(dialog).getByLabelText('Speaker code'), 'abcd-234')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
     expect(within(dialog).getByText('Enter the eight characters the speaker shows.')).toBeInTheDocument()
@@ -80,5 +89,9 @@ describe('TV, speaker and watch pairing page', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
     expect(await screen.findByRole('heading', { name: 'Sign in Living room?' })).toBeInTheDocument()
     expect(api.auth.lookupTvPairing).toHaveBeenCalledWith({ code: 'ABCD2345' })
+    expect(socket.connected).toBe(true)
+    await userEvent.click(screen.getByRole('button', { name: 'Approve speaker' }))
+    expect(await screen.findByRole('heading', { name: 'Speaker approved' })).toBeInTheDocument()
+    expect(socket.connected).toBe(true)
   })
 })

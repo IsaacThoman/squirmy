@@ -6,7 +6,7 @@ import {
 } from '@squirmy/contracts'
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
-import { db } from '../../database/client.js'
+import { db, type Executor } from '../../database/client.js'
 import { acquisitionHoldings, acquisitionProviders } from '../../database/schema.js'
 import { AppError, conflict, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
@@ -156,28 +156,44 @@ async function shown(row: ProviderRow): Promise<AcquisitionProvider> {
   return toProvider(row, counts.get(row.id) ?? 0, statuses.get(row.id) ?? null, holdings.get(row.id))
 }
 
+/** Capabilities of a provider row that is currently active: enabled, valid and configured. */
+export function activeCapabilities(row: Pick<ProviderRow, 'enabled' | 'capabilities'>): ProviderCapabilities | null {
+  if (!row.enabled || row.capabilities === null) return null
+  const capabilities = ProviderCapabilities.safeParse(row.capabilities)
+  if (!capabilities.success || capabilities.data.settings?.configured === false) return null
+  return capabilities.data
+}
+
+/** Whether a provider row is active and counts its holdings as part of the collection. */
+export function isCollectionProvider(row: Pick<ProviderRow, 'enabled' | 'includeInCollection' | 'capabilities'>): boolean {
+  return row.includeInCollection && activeCapabilities(row)?.holdings !== undefined
+}
+
 /**
  * Enabled providers that have described themselves, highest priority first. One that takes
  * settings and said it has none it accepts is left out: it would answer nothing until an
  * admin configures it. Cached in memory, so availability checks cost nothing when no
  * provider is set up.
  */
-export async function activeProviders(): Promise<ActiveProvider[]> {
-  if (cache && Date.now() - cache.at < cacheMs) return cache.value
-  const rows = await db.select().from(acquisitionProviders)
+export async function activeProviders(executor: Executor = db): Promise<ActiveProvider[]> {
+  // Transactions read their own snapshot; bypass the global cache on both read and write so
+  // a long-lived repeatable-read snapshot neither reads newer writes nor repopulates stale rows.
+  const useCache = executor === db
+  if (useCache && cache && Date.now() - cache.at < cacheMs) return cache.value
+  const rows = await executor.select().from(acquisitionProviders)
     .where(and(eq(acquisitionProviders.enabled, true), isNotNull(acquisitionProviders.capabilities)))
     .orderBy(desc(acquisitionProviders.priority), acquisitionProviders.id)
   const value = rows.flatMap((row): ActiveProvider[] => {
-    const capabilities = ProviderCapabilities.safeParse(row.capabilities)
-    if (!capabilities.success || capabilities.data.settings?.configured === false) return []
+    const capabilities = activeCapabilities(row)
+    if (!capabilities) return []
     return [{
       id: row.id, name: row.name, baseUrl: row.baseUrl, secret: openSecret(row.secretEncrypted), missEpoch: row.missEpoch,
-      coverage: (row.coverageOverride as ProviderCoverage | null) ?? capabilities.data.coverage, priority: row.priority, capabilities: capabilities.data,
+      coverage: (row.coverageOverride as ProviderCoverage | null) ?? capabilities.coverage, priority: row.priority, capabilities,
       managed: row.adapterId !== null,
-      collection: row.includeInCollection && capabilities.data.holdings !== undefined,
+      collection: row.includeInCollection && capabilities.holdings !== undefined,
     }]
   })
-  cache = { value, at: Date.now() }
+  if (useCache) cache = { value, at: Date.now() }
   return value
 }
 

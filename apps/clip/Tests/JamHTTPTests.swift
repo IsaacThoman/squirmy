@@ -302,8 +302,8 @@ struct JamHTTPTests {
     let session = RoomProtocol.session()
     defer { session.invalidateAndCancel() }
     let client = JamClient(invite(), memory: JamMemory(defaults), session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    // Scope the poll to the test so cancellation finishes before the session is invalidated.
+    async let _: Void = client.follow()
     try await eventually { client.connected }
     try await check(client)
   }
@@ -897,8 +897,7 @@ struct JamHTTPTests {
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     let client = JamClient(invite(), memory: JamMemory(defaults), session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.canEditLibrary }
     let song = JamSave.track(TrackSummary(id: RoomProtocol.songID, title: "Sunrise", artistCredit: "June", liked: false))
     let hearts = client.heartStore
@@ -932,8 +931,7 @@ struct JamHTTPTests {
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     let client = JamClient(invite(), memory: JamMemory(defaults), session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.canEditLibrary }
     let revision = client.libraryRevision
     var failures: [String] = []
@@ -959,8 +957,7 @@ struct JamHTTPTests {
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     let client = JamClient(invite(), memory: JamMemory(defaults), session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.canEditLibrary }
     let song = JamSave.track(TrackSummary(id: RoomProtocol.songID, title: "Sunrise", artistCredit: "June", liked: true))
     RoomProtocol.readOnly.withLock { $0 = true }
@@ -1041,8 +1038,7 @@ struct JamHTTPTests {
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     let client = JamClient(invite(), memory: JamMemory(defaults), session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.connected }
     let entry = QueueEntry(id: "row", trackId: "a", durationMs: 2000)
     client.request(entry)
@@ -1068,8 +1064,7 @@ struct JamHTTPTests {
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     let client = JamClient(invite(), memory: JamMemory(defaults), session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.connected }
 
     var clientChanges = 0

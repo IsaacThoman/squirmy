@@ -1129,7 +1129,7 @@ export function useSessionSelection<T>(select: (snapshot: SessionClientSnapshot)
  * The session client for a request from outside the app (Siri, Shortcuts, a widget's button):
  * null until it runs. `settled` resolves true once every command made has reached the server
  * and, for `playback`, once the music sounds here or another device was told to play; false
- * if that took longer than `timeoutMs`.
+ * if the client shuts down or the wait exceeds `timeoutMs`.
  */
 export function useSessionRuntime() {
   const runtime = useContext(RuntimeContext);
@@ -1144,7 +1144,8 @@ export function useSessionRuntime() {
 }
 
 export type SettleRuntime = {
-  client: Pick<SessionClient, 'getSnapshot' | 'subscribe' | 'save'> & Partial<Pick<SessionClient, 'hasUnackedCommands' | 'onCommandSettled'>>;
+  client: Pick<SessionClient, 'getSnapshot' | 'subscribe' | 'save'>
+    & Partial<Pick<SessionClient, 'hasUnackedCommands' | 'onCommandSettled' | 'isDisposed'>>;
   engine: Pick<PlayerEngine, 'getStatus' | 'subscribe'>;
   loading: { subscribe: (listener: () => void) => () => void };
   isOffline: () => boolean;
@@ -1153,6 +1154,7 @@ export type SettleRuntime = {
 export function settled(runtime: SettleRuntime, wait: 'command' | 'playback', timeoutMs: number): Promise<boolean> {
   let sawErrorEntryId: string | null = null;
   const evaluate = (): 'wait' | 'done' | 'abort' => {
+    if (runtime.client.isDisposed?.()) return 'abort';
     const { connection, session, isActiveDevice } = runtime.client.getSnapshot();
     const offline = runtime.isOffline();
     if (offline && !isActiveDevice) return 'abort';
