@@ -1,10 +1,13 @@
-import { CustomMixConfig, MixDetail, MixSchedule, SyncChanges, SyncSnapshotPage, syncTrackKey } from '@squirmy/contracts'
+import { CustomMixConfig, MixDetail, MixSchedule, PROVIDER_PROTOCOL_VERSION, ProviderCapabilities, SyncChanges, SyncSnapshotPage, syncTrackKey } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db, getDb } from '../../database/client.js'
 import {
+  acquisitionMisses,
+  acquisitionProviders,
+  albums,
   artists,
   artistSongMixes,
   artistTopTracks,
@@ -27,6 +30,9 @@ import { body, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
 import { announceAvailability } from '../acquisition/resolve.js'
+import { invalidateProviders } from '../acquisition/providers.js'
+import { sealSecret } from '../acquisition/settings.js'
+import { mostListenedTrackIdsByArtist, topTrackIdsByArtist } from '../catalog/artist-songs.js'
 import { HOME_MIX_LIMIT } from '../radio/home-mixes.js'
 import { homeMixId, openArtistMix } from '../radio/index.js'
 import { likeEntity, unlikeEntity } from '../userdata/likes.js'
@@ -669,12 +675,308 @@ describe('library sync saved mix track changes', () => {
       expect(delta.seq).toBe(await currentSeq())
       expect(delta.tracks.map((track) => track.id).sort()).toEqual(expectedIds.sort())
       // Bounded constant statement counts for 81 saved live mixes inside readLog tx and full changes().
-      expect(txStatements).toBeLessThanOrEqual(8)
+      expect(txStatements).toBeLessThanOrEqual(14)
       expect(dbExecSpy.mock.calls.length).toBeLessThanOrEqual(45)
     } finally {
       txSpy.mockRestore()
       dbExecSpy.mockRestore()
     }
     expect(await getChanges(other.headers, beforeBurst)).toMatchObject({ seq: await currentSeq(), resync: false, tracks: [] })
+  })
+
+  it('normalizes mixed-case artist UUIDs in batched top and most-listened helpers without exceeding TOP_TRACKS', async () => {
+    const user = await signIn({ username: 'mixed_case_artist_user' })
+    const artist = await createArtist({ name: 'Mixed Case Artist' })
+    const album = await createAlbum({
+      artist,
+      title: 'Mixed Case Album',
+      owned: true,
+      tracks: Array.from({ length: 12 }, (_, i) => ({ title: `MC Track ${String(i + 1).padStart(2, '0')}` })),
+    })
+    const listedThree = album.tracks.slice(0, 3).map((track) => track.recordingId)
+    await db.insert(artistTopTracks).values(listedThree.map((recordingId, idx) => ({
+      artistId: artist.id,
+      position: idx + 1,
+      recordingId,
+      source: 'deezer',
+    })))
+    await db.insert(plays).values({
+      id: newId(),
+      userId: user.id,
+      recordingId: album.tracks[5]!.recordingId,
+      albumId: album.albumId,
+      completed: true,
+      skipped: false,
+      excludeFromTaste: false,
+      msPlayed: 180_000,
+    })
+
+    const upper = artist.id.toUpperCase()
+    const lower = artist.id.toLowerCase()
+
+    const upperOnly = await topTrackIdsByArtist([upper])
+    expect(upperOnly.get(upper)).toEqual(listedThree)
+
+    const bothCaseTop = await topTrackIdsByArtist([upper, lower])
+    expect(bothCaseTop.get(upper)).toEqual(listedThree)
+    expect(bothCaseTop.get(lower)).toEqual(listedThree)
+
+    const bothCaseListened = await mostListenedTrackIdsByArtist(user.id, [upper, lower])
+    expect(bothCaseListened.get(upper)).toEqual([album.tracks[5]!.recordingId])
+    expect(bothCaseListened.get(lower)).toEqual([album.tracks[5]!.recordingId])
+  })
+
+  it('resolves Rediscover redirects and applies playable visibility rules before the 20-track cap', async () => {
+    const nonRequester = await signIn({ username: 'rediscover_nonreq', canAcquire: false })
+    const requester = await signIn({ username: 'rediscover_req', canAcquire: true })
+    const artist = await createArtist({ name: 'Rediscover Cap Artist' })
+
+    // Enable an assume_available provider so unowned tracks are on_demand (playable for requester, not for nonRequester).
+    const providerId = newId()
+    await db.insert(acquisitionProviders).values({
+      id: providerId,
+      name: 'Mock OnDemand',
+      baseUrl: 'http://127.0.0.1:1',
+      secretEncrypted: sealSecret('test-secret'),
+      enabled: true,
+      coverage: 'assume_available',
+      priority: 1,
+      capabilities: ProviderCapabilities.parse({
+        protocol: PROVIDER_PROTOCOL_VERSION,
+        name: 'Mock',
+        coverage: 'assume_available',
+        kinds: ['recording'],
+      }),
+    })
+    invalidateProviders()
+
+    try {
+      const ownedAlbum = await createAlbum({
+        artist,
+        title: 'Rediscover Owned Album',
+        owned: true,
+        tracks: Array.from({ length: HOME_MIX_LIMIT + 1 }, (_, i) => ({ title: `Owned Red ${String(i + 1).padStart(2, '0')}` })),
+      })
+      const unownedAlbum = await createAlbum({
+        artist,
+        title: 'Rediscover Unowned Album',
+        owned: false,
+        tracks: [{ title: 'Unavailable Slot One' }, { title: 'OnDemand Slot Two' }],
+      })
+      const unavailableId = unownedAlbum.tracks[0]!.recordingId
+      const onDemandId = unownedAlbum.tracks[1]!.recordingId
+      // Mark slot 1 as missed by the provider so its availability is 'none' for everyone.
+      await db.insert(acquisitionMisses).values({
+        providerId,
+        entityType: 'recording',
+        entityId: unavailableId,
+        providerEpoch: 0,
+      })
+      // Create a merged recording pointing at ownedAlbum.tracks[0].
+      const mergedRecId = newId()
+      await db.insert(recordings).values({
+        id: mergedRecId,
+        title: 'Old Rediscover Rec',
+        titleKey: 'old rediscover rec',
+        artistCredit: artist.name,
+        primaryArtistId: artist.id,
+        matchKey: 'rediscover cap artist|old rediscover rec',
+        mergedIntoId: ownedAlbum.tracks[0]!.recordingId,
+      })
+
+      // Position 1: unavailable ('none'); Position 2: on_demand; Positions 3..22: 20 owned tracks (pos 3 via merged recording id).
+      const rediscoverEntries = [
+        { id: unavailableId, albumId: unownedAlbum.albumId },
+        { id: onDemandId, albumId: unownedAlbum.albumId },
+        { id: mergedRecId, albumId: ownedAlbum.albumId },
+        ...ownedAlbum.tracks.slice(1, HOME_MIX_LIMIT).map((track) => ({ id: track.recordingId, albumId: ownedAlbum.albumId })),
+      ]
+      for (const account of [nonRequester, requester]) {
+        await db.insert(homePicks).values({ userId: account.id, generatedAt: new Date(), rediscover: rediscoverEntries })
+        await likeEntity(account.id, 'mix', homeMixId(account.id, 'rediscover'))
+      }
+
+      const lastOwnedId = ownedAlbum.tracks[HOME_MIX_LIMIT - 1]!.recordingId
+      const mergedTargetId = ownedAlbum.tracks[0]!.recordingId
+
+      // Verify snapshot parity: nonRequester skips both unavailable and onDemand, keeping lastOwnedId (#22); requester skips unavailable, keeps onDemand, drops lastOwnedId.
+      const nonReqSnapIds = (await walkSnapshot(nonRequester.headers)).flatMap((page) => page.tracks).map((track) => track.id)
+      expect(nonReqSnapIds).toContain(mergedTargetId)
+      expect(nonReqSnapIds).toContain(lastOwnedId)
+      expect(nonReqSnapIds).not.toContain(unavailableId)
+      expect(nonReqSnapIds).not.toContain(onDemandId)
+
+      const reqSnapIds = (await walkSnapshot(requester.headers)).flatMap((page) => page.tracks).map((track) => track.id)
+      expect(reqSnapIds).toContain(onDemandId)
+      expect(reqSnapIds).toContain(mergedTargetId)
+      expect(reqSnapIds).not.toContain(unavailableId)
+      expect(reqSnapIds).not.toContain(lastOwnedId)
+
+      // Global track updates must match snapshot for both accounts.
+      const since = await currentSeq()
+      await publishChanges('all', [{ kind: 'updated', entity: 'track', ids: [unavailableId, onDemandId, mergedTargetId, lastOwnedId] }])
+
+      expect((await readLog(nonRequester.id, since)).entries?.map((entry) => entry.id).sort()).toEqual(
+        [mergedTargetId, lastOwnedId].sort(),
+      )
+      expect((await getChanges(nonRequester.headers, since)).tracks.map((track) => track.id).sort()).toEqual(
+        [mergedTargetId, lastOwnedId].sort(),
+      )
+
+      expect((await readLog(requester.id, since)).entries?.map((entry) => entry.id).sort()).toEqual(
+        [onDemandId, mergedTargetId].sort(),
+      )
+      expect((await getChanges(requester.headers, since)).tracks.map((track) => track.id).sort()).toEqual(
+        [onDemandId, mergedTargetId].sort(),
+      )
+    } finally {
+      await db.delete(acquisitionProviders).where(eq(acquisitionProviders.id, providerId))
+      invalidateProviders()
+    }
+  })
+
+  it('uses resolved album context and albumForTrackWhen for stored-mix explicit checks and resolves merged recordings', async () => {
+    const restricted = await signIn({ username: 'ctx_explicit_restricted', explicitRestricted: true, settings: { allowExplicit: true } })
+    const artist = await createArtist({ name: 'Context Explicit Artist' })
+
+    // Standard album and older compilation album.
+    const compilation = await createAlbum({
+      artist,
+      title: 'Old Compilation',
+      type: 'compilation',
+      owned: true,
+      tracks: [{ title: 'Comp Track A' }, { title: 'Comp Track B' }],
+    })
+    const standard = await createAlbum({
+      artist,
+      title: 'Standard Studio Album',
+      type: 'album',
+      owned: true,
+      tracks: [{ title: 'Std Track A' }, { title: 'Std Track B' }],
+    })
+
+    // Recording A: older compilation file is clean (explicit: false), newer standard album file is explicit (explicit: true).
+    // Recording B (inverted): older compilation file is explicit (explicit: true), newer standard album file is clean (explicit: false).
+    const recA = standard.tracks[0]!.recordingId
+    const recB = standard.tracks[1]!.recordingId
+    const olderTime = new Date(Date.now() - 10 * DAY_MS)
+    const newerTime = new Date(Date.now() - 1 * DAY_MS)
+
+    // Link compilation files to recA and recB so each recording has 2 files: older compilation vs newer standard album.
+    await db.update(mediaFiles)
+      .set({ recordingId: recA, addedAt: olderTime, tags: { title: 'Std Track A', artist: artist.name, album: compilation.title, explicit: false } })
+      .where(eq(mediaFiles.id, compilation.tracks[0]!.fileId!))
+    await db.update(mediaFiles)
+      .set({ addedAt: newerTime, tags: { title: 'Std Track A', artist: artist.name, album: standard.title, explicit: true } })
+      .where(eq(mediaFiles.id, standard.tracks[0]!.fileId!))
+
+    await db.update(mediaFiles)
+      .set({ recordingId: recB, addedAt: olderTime, tags: { title: 'Std Track B', artist: artist.name, album: compilation.title, explicit: true } })
+      .where(eq(mediaFiles.id, compilation.tracks[1]!.fileId!))
+    await db.update(mediaFiles)
+      .set({ addedAt: newerTime, tags: { title: 'Std Track B', artist: artist.name, album: standard.title, explicit: false } })
+      .where(eq(mediaFiles.id, standard.tracks[1]!.fileId!))
+
+    // Merged album pointing to standard album + merged recording pointing to recB.
+    const mergedAlbumId = newId()
+    await db.insert(albums).values({
+      id: mergedAlbumId,
+      title: 'Merged Into Standard',
+      titleKey: 'merged into standard',
+      artistCredit: artist.name,
+      primaryArtistId: artist.id,
+      matchKey: 'context explicit artist|merged into standard',
+      mergedIntoId: standard.albumId,
+    })
+    const mergedRecBId = newId()
+    await db.insert(recordings).values({
+      id: mergedRecBId,
+      title: 'Old Rec B',
+      titleKey: 'old rec b',
+      artistCredit: artist.name,
+      primaryArtistId: artist.id,
+      matchKey: 'context explicit artist|old rec b',
+      mergedIntoId: recB,
+    })
+
+    const baseConfig = CustomMixConfig.parse({ sources: [{ kind: 'seeds', albums: [standard.albumId], mode: 'strict', weight: 100 }] })
+    // Mix 1: albumId: null (relies on albumForTrackWhen choosing Standard Studio Album over Old Compilation).
+    await db.insert(customMixes).values({
+      id: newId(),
+      userId: restricted.id,
+      name: 'Null Album Mix',
+      config: baseConfig,
+      schedule: MixSchedule.parse({ cadence: 'manual' }),
+      artistIds: [artist.id],
+      tracks: [
+        { id: recA, albumId: null, durationMs: 180_000 },
+        { id: mergedRecBId, albumId: null, durationMs: 180_000 },
+      ],
+    })
+    // Mix 2: mergedAlbumId pointing at Standard Studio Album.
+    await db.insert(customMixes).values({
+      id: newId(),
+      userId: restricted.id,
+      name: 'Merged Album Mix',
+      config: baseConfig,
+      schedule: MixSchedule.parse({ cadence: 'manual' }),
+      artistIds: [artist.id],
+      tracks: [
+        { id: recA, albumId: mergedAlbumId, durationMs: 180_000 },
+        { id: recB, albumId: mergedAlbumId, durationMs: 180_000 },
+      ],
+    })
+
+    // Snapshot must hide recA (explicit on standard album) and include recB (clean on standard album).
+    const snapIds = (await walkSnapshot(restricted.headers)).flatMap((page) => page.tracks).map((track) => track.id)
+    expect(snapIds).toEqual([recB])
+
+    // Global updates to recA and recB must match snapshot: emit recB only (never recA).
+    const since = await currentSeq()
+    await publishChanges('all', [{ kind: 'updated', entity: 'track', ids: [recA, recB] }])
+
+    expect((await readLog(restricted.id, since)).entries?.map((entry) => entry.id)).toEqual([recB])
+    const delta = await getChanges(restricted.headers, since)
+    expect(delta.tracks.map(syncTrackKey)).toEqual([`${recB}|${standard.albumId}`])
+  })
+
+  it('passes explicit eligibility to Most played so hidden explicit tracks do not consume slots or leak deltas', async () => {
+    const restricted = await signIn({ username: 'mp_explicit_restricted', explicitRestricted: true, settings: { allowExplicit: true } })
+    const artist = await createArtist({ name: 'MP Explicit Artist' })
+    const album = await createAlbum({
+      artist,
+      title: 'MP Explicit Album',
+      owned: true,
+      tracks: [
+        { title: 'MP Top Explicit', explicit: true },
+        ...Array.from({ length: HOME_MIX_LIMIT }, (_, i) => ({ title: `MP Clean ${String(i + 1).padStart(2, '0')}`, explicit: false })),
+      ],
+    })
+    const explicitTopId = album.tracks[0]!.recordingId
+    const twentiethCleanId = album.tracks[HOME_MIX_LIMIT]!.recordingId
+
+    const playRows: (typeof plays.$inferInsert)[] = []
+    // Explicit track has the highest play count; clean tracks 1..20 follow in descending play count.
+    for (let k = 0; k < 5; k++) {
+      playRows.push({ id: newId(), userId: restricted.id, recordingId: explicitTopId, albumId: album.albumId, completed: true, skipped: false, excludeFromTaste: false, msPlayed: 180_000 })
+    }
+    for (let i = 1; i <= HOME_MIX_LIMIT; i++) {
+      const count = i === HOME_MIX_LIMIT ? 1 : 2
+      for (let k = 0; k < count; k++) {
+        playRows.push({ id: newId(), userId: restricted.id, recordingId: album.tracks[i]!.recordingId, albumId: album.albumId, completed: true, skipped: false, excludeFromTaste: false, msPlayed: 180_000 })
+      }
+    }
+    await db.insert(plays).values(playRows)
+    await likeEntity(restricted.id, 'mix', homeMixId(restricted.id, 'most-played'))
+
+    const snapIds = (await walkSnapshot(restricted.headers)).flatMap((page) => page.tracks).map((track) => track.id)
+    expect(snapIds).toContain(twentiethCleanId)
+    expect(snapIds).not.toContain(explicitTopId)
+
+    const since = await currentSeq()
+    await publishChanges('all', [{ kind: 'updated', entity: 'track', ids: [explicitTopId, twentiethCleanId] }])
+
+    expect((await readLog(restricted.id, since)).entries?.map((entry) => entry.id)).toEqual([twentiethCleanId])
+    expect((await getChanges(restricted.headers, since)).tracks.map((track) => track.id)).toEqual([twentiethCleanId])
   })
 })

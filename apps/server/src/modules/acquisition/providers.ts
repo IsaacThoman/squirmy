@@ -6,7 +6,7 @@ import {
 } from '@squirmy/contracts'
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
-import { db } from '../../database/client.js'
+import { db, type Executor } from '../../database/client.js'
 import { acquisitionHoldings, acquisitionProviders } from '../../database/schema.js'
 import { AppError, conflict, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
@@ -162,9 +162,9 @@ async function shown(row: ProviderRow): Promise<AcquisitionProvider> {
  * admin configures it. Cached in memory, so availability checks cost nothing when no
  * provider is set up.
  */
-export async function activeProviders(): Promise<ActiveProvider[]> {
+export async function activeProviders(executor: Executor = db): Promise<ActiveProvider[]> {
   if (cache && Date.now() - cache.at < cacheMs) return cache.value
-  const rows = await db.select().from(acquisitionProviders)
+  const rows = await executor.select().from(acquisitionProviders)
     .where(and(eq(acquisitionProviders.enabled, true), isNotNull(acquisitionProviders.capabilities)))
     .orderBy(desc(acquisitionProviders.priority), acquisitionProviders.id)
   const value = rows.flatMap((row): ActiveProvider[] => {

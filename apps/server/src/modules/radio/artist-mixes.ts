@@ -6,7 +6,7 @@ import { db } from '../../database/client.js'
 import { artistSongMixes } from '../../database/schema.js'
 import { notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
-import { likedTrackIdsByArtist, mostListenedTrackIdsByArtist, topTrackIdsByArtist } from '../catalog/artist-songs.js'
+import { artistSongIds, mostListenedTrackIdsByArtist, topTrackIdsByArtist } from '../catalog/artist-songs.js'
 import { blockedArtistIds } from '../catalog/blocked.js'
 import { resolveOne } from '../catalog/redirects.js'
 import { completedPlay, uuidArray } from '../catalog/sql.js'
@@ -79,18 +79,25 @@ export async function hydrateArtistMixRows(userId: string, rows: readonly Artist
   const topIds = [...new Set(rows.flatMap((row) => (row.artistSongs.kind === 'top' ? [row.artistSongs.artistId] : [])))]
   const mostListenedArtistIds = [...new Set(rows.flatMap((row) => (row.artistSongs.kind === 'most-listened' ? [row.artistSongs.artistId] : [])))]
   const likedArtistIds = [...new Set(rows.flatMap((row) => (row.artistSongs.kind === 'liked' ? [row.artistSongs.artistId] : [])))]
-  const [topByArtist, mostListenedByArtist, likedByArtist] = await Promise.all([
-    topIds.length ? topTrackIdsByArtist(topIds) : Promise.resolve(new Map<string, string[]>()),
-    mostListenedArtistIds.length ? mostListenedTrackIdsByArtist(userId, mostListenedArtistIds) : Promise.resolve(new Map<string, string[]>()),
-    likedArtistIds.length ? likedTrackIdsByArtist(userId, likedArtistIds) : Promise.resolve(new Map<string, string[]>()),
-  ])
-  const lists = rows.map(({ artistSongs }) => (
-    artistSongs.kind === 'top'
-      ? topByArtist.get(artistSongs.artistId) ?? []
-      : artistSongs.kind === 'liked'
-        ? likedByArtist.get(artistSongs.artistId) ?? []
-        : mostListenedByArtist.get(artistSongs.artistId) ?? []
-  ))
+  let lists: string[][]
+  if (rows.length === 1) {
+    const single = rows[0]!.artistSongs
+    lists = [await artistSongIds(userId, single.artistId, single.kind)]
+  } else {
+    const [topByArtist, mostListenedByArtist, likedEntries] = await Promise.all([
+      topIds.length ? topTrackIdsByArtist(topIds) : Promise.resolve(new Map<string, string[]>()),
+      mostListenedArtistIds.length ? mostListenedTrackIdsByArtist(userId, mostListenedArtistIds) : Promise.resolve(new Map<string, string[]>()),
+      Promise.all(likedArtistIds.map(async (artistId) => [artistId, await artistSongIds(userId, artistId, 'liked')] as const)),
+    ])
+    const likedByArtist = new Map(likedEntries)
+    lists = rows.map(({ artistSongs }) => (
+      artistSongs.kind === 'top'
+        ? topByArtist.get(artistSongs.artistId) ?? []
+        : artistSongs.kind === 'liked'
+          ? likedByArtist.get(artistSongs.artistId) ?? []
+          : mostListenedByArtist.get(artistSongs.artistId) ?? []
+    ))
+  }
   const refs = [...new Set(lists.flat())].filter(id => !wanted || wanted.has(id)).map(id => ({ id }))
   if (wanted && !refs.length) return []
 
