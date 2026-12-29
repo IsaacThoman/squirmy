@@ -287,19 +287,21 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('StreamingCache', () => {
-  it('applies a block to every quality without replacing the audio, changing accounts or announcing new files', async () => {
+  it('invalidates playback once per block change across qualities without replacing the audio or touching another account', async () => {
     const seed = [row(1), row(1, { quality: 'high' }), row(2)];
     const { cache, index, files, changed } = await setup({ seed, online: false });
     const before = cache.getFilesVersion();
     cache.setBlocked(id(1), true);
     cache.setBlocked(id(1), true);
     expect(cache.getFilesVersion()).toBe(before + 1);
-    expect(changed).toEqual([]);
+    expect(changed).toEqual([1]);
     expect(cache.savedTrack(id(1))?.blocked).toBe(true);
     expect((await index.load()).map(item => item.track?.blocked)).toEqual([true, true, false]);
     const second = await setup({ account: 'b', files, seed: [row(1, { file: 'other-account.flac' })], online: false });
     expect(second.cache.savedTrack(id(1))?.blocked).toBe(false);
     cache.setBlocked(id(1), false);
+    expect(changed).toEqual([1, 1]);
+    expect(files.fetches).toEqual([]);
     expect(await index.load()).toEqual(seed);
     cache.dispose();
     second.cache.dispose();
@@ -315,7 +317,7 @@ describe('StreamingCache', () => {
     cache.setBlocked(id(3), true);
     expect(cache.playback(id(3), 'original')).toBeNull();
     expect(cache.getFilesVersion()).toBe(before + 1);
-    expect(changed).toEqual([]);
+    expect(changed).toEqual([3]);
     cache.dispose();
 
     const other = await setup({ account: 'b', files, seed: [row(3, { track: null, file: 'other.flac' })], online: false });
