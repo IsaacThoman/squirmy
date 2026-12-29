@@ -8,6 +8,8 @@ version = '1.0.0'
 
 android {
   namespace 'com.squirmy.audio'
+  // The Media3 session creates a notification channel during the crossfade test.
+  testOptions.unitTests.includeAndroidResources = true
 }
 
 dependencies {
