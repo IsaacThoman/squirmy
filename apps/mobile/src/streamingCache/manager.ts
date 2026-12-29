@@ -667,6 +667,7 @@ export class StreamingCache {
   private async record(target: Target, descriptor: PlaybackDescriptor, name: string, written: number, job: Job): Promise<boolean> {
     const { trackId } = target;
     const track = await this.ports.source.track(trackId, target.albumId).catch(() => null);
+    if (job.cancelled || this.disposed) return false;
     job.art = track?.album?.artwork ? await this.fetchArt(track.album.artwork, job) : null;
     if (job.cancelled || this.disposed) return false;
 
