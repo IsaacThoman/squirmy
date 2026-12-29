@@ -601,6 +601,8 @@ export class SessionClient {
       this.stopped = { at: this.serverNow(), holdEngine: true }
       this.local = this.rebase()
     }
+    // Command listeners must see the offline session without discarded edits.
+    this.publish()
     this.notifyCommandSettled()
   }
 

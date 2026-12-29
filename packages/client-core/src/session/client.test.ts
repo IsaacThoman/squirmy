@@ -4582,6 +4582,20 @@ describe('SessionClient per-request command tracking', () => {
     return context
   }
 
+  it('shows the offline session without a discarded Next to command listeners on disposal', async () => {
+    const { client } = await playingHere()
+    client.dispatch({ type: 'next' })
+    expect(client.getSnapshot().session.current?.trackId).toBe(track(2))
+    const listener = vi.fn(() => {
+      const { connection, session } = client.getSnapshot()
+      return { connection, trackId: session.current?.trackId, pending: client.hasUnackedCommands() }
+    })
+    const stop = client.onCommandSettled(listener)
+    client.dispose()
+    stop()
+    expect(listener).toHaveReturnedWith({ connection: 'offline', trackId: track(1), pending: false })
+  })
+
   it('does not repeat a failed Next across restarts even if the server applied it before disposal', async () => {
     const { client, transport, server, engine, settle } = await playingHere()
     const tracker = client.trackCommands()
