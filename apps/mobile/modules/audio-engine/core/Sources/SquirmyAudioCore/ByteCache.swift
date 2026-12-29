@@ -46,11 +46,20 @@ final class ByteCache: ByteSource {
   /// Ranges are fetched to the end of a block of this many bytes, at least `holeMinimum` at a time.
   static let block: Int64 = 64 * 1024
   static let holeMinimum: Int64 = 256 * 1024
+  /// Waits between retries of a failed Range request, in seconds.
+  static let holeRetryDelays: [Double] = [0.5, 1, 2]
   /// A read this close ahead of the sequential download waits for it instead of asking.
   private let nearWindow: Int64
   /// Waits between attempts to resume a download that failed, in seconds. A network that
   /// comes back within about a minute resumes where it stopped.
   private let retryDelays: [Double]
+
+  private struct Hole {
+    let id: Int
+    var range: Range<Int64>
+    var task: ByteLoadTask
+    var attempts: Int
+  }
 
   private let url: URL
   private let loader: ByteLoader
@@ -59,6 +68,7 @@ final class ByteCache: ByteSource {
   let file: URL
   private let descriptor: Int32
   private let writer: (Int32, UnsafeRawPointer, Int, off_t) -> Int
+  private let holeRetryDelays: [Double]
   private let onFinish: (Result<Int64, EngineError>) -> Void
   private let condition = NSCondition()
   private let log: (String) -> Void
@@ -76,7 +86,11 @@ final class ByteCache: ByteSource {
   private var sequential: ByteLoadTask?
   private var sequentialSerial = 0
   private var retries = 0
-  private var holes: [(range: Range<Int64>, task: ByteLoadTask, attempts: Int)] = []
+  private var holes: [Hole] = []
+  private var holeSerial = 0
+  /// Ranges whose bounded Range retries were exhausted while the sequential download is still
+  /// running or retrying to deliver them.
+  private var failedHoles = RangeSet()
 
   /// Starts downloading `url` into `file`, which is replaced. `onFinish` is called once, from
   /// the network's queue, when the download has the whole stream (with its length) or has
@@ -85,6 +99,7 @@ final class ByteCache: ByteSource {
        retryDelays: [Double] = [0.5, 1, 2, 4, 8, 8, 8, 8, 8, 8],
        writer: @escaping (Int32, UnsafeRawPointer, Int, off_t) -> Int = { pwrite($0, $1, $2, $3) },
        log: @escaping (String) -> Void = { _ in },
+       holeRetryDelays: [Double] = ByteCache.holeRetryDelays,
        onFinish: @escaping (Result<Int64, EngineError>) -> Void = { _ in }) throws {
     self.url = url
     self.nearWindow = nearWindow
@@ -93,6 +108,7 @@ final class ByteCache: ByteSource {
     self.file = file
     self.writer = writer
     self.log = log
+    self.holeRetryDelays = holeRetryDelays
     self.onFinish = onFinish
     try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
     descriptor = open(file.path, O_RDWR | O_CREAT | O_TRUNC, 0o644)
@@ -351,12 +367,12 @@ final class ByteCache: ByteSource {
           } else {
             self.complete = true
             if self.total == nil { self.total = position }
-            extraTasks = self.holes.map(\.task)
-            self.holes.removeAll()
             self.log("downloaded \(position) bytes")
             outcome = .success(self.total!)
           }
           if outcome != nil {
+            extraTasks = self.holes.map(\.task)
+            self.holes.removeAll()
             if self.finished { outcome = nil } else { self.finished = true }
           }
           self.condition.broadcast()
@@ -391,25 +407,51 @@ final class ByteCache: ByteSource {
   }
 
   private func requestHole(_ wanted: Range<Int64>) {
-    guard acceptsRanges, let total, !complete else { return }
+    guard acceptsRanges, let total, !complete, !cancelled, failure == nil else { return }
     // From the first byte missing: the start of what was asked may be here already.
     let start = have.end(of: wanted.lowerBound) ?? wanted.lowerBound
+    guard start < wanted.upperBound, start < total else { return }
     // Close ahead of the download, waiting is quicker than asking.
     if start >= frontier && start < frontier + nearWindow && sequential != nil { return }
     if holes.contains(where: { $0.range.contains(start) }) { return }
-    let end = min(total, max((wanted.upperBound + Self.block - 1) / Self.block * Self.block, start + Self.holeMinimum))
-    startHole(start..<end, attempts: 0)
+    if failedHoles.end(of: start) != nil { return }
+    var end = min(total, max((wanted.upperBound + Self.block - 1) / Self.block * Self.block, start + Self.holeMinimum))
+    if let nextHole = holes.map(\.range.lowerBound).filter({ $0 > start }).min() {
+      end = min(end, nextHole)
+    }
+    if let nextFailed = failedHoles.ranges.first(where: { $0.lowerBound > start }) {
+      end = min(end, nextFailed.lowerBound)
+    }
+    guard end > start else { return }
+    holeSerial += 1
+    let id = holeSerial
+    holes.append(Hole(id: id, range: start..<end, task: PendingTask(), attempts: 0))
+    launchHole(id: id, range: start..<end, attempts: 0)
   }
 
-  private func startHole(_ range: Range<Int64>, attempts: Int) {
+  private func launchHole(id: Int, range: Range<Int64>, attempts: Int) {
     var position = range.lowerBound
     var ignoredRange = false
+    var retryableError: EngineError?
+    var nonRetryableError: EngineError?
     log("fetching bytes \(range.lowerBound)-\(range.upperBound - 1)")
     let task = loader.load(url, from: range.lowerBound, to: range.upperBound, handler: ByteLoadHandler(
       response: { [weak self] head in
         guard let self else { return false }
         self.condition.lock()
         defer { self.condition.unlock() }
+        guard !self.cancelled, !self.complete, self.failure == nil,
+              self.holes.contains(where: { $0.id == id })
+        else { return false }
+        if head.status >= 400 {
+          let error = EngineError.http(head.status)
+          if Self.isRetryableStatus(head.status) {
+            retryableError = error
+          } else {
+            nonRetryableError = error
+          }
+          return false
+        }
         if head.status != 206 || head.start != range.lowerBound {
           // The server would send the whole stream instead: only the download can bring it.
           ignoredRange = true
@@ -419,10 +461,12 @@ final class ByteCache: ByteSource {
         return true
       },
       data: { [weak self] data in
-        guard let self, !ignoredRange else { return }
+        guard let self else { return }
         var failed: (error: EngineError, tasks: [ByteLoadTask], notify: Bool)?
         self.condition.lock()
-        if !self.cancelled, !self.complete, self.failure == nil {
+        if !ignoredRange, retryableError == nil, nonRetryableError == nil,
+           !self.cancelled, !self.complete, self.failure == nil,
+           self.holes.contains(where: { $0.id == id }) {
           let result = self.write(data, at: position)
           position += Int64(result.written)
           if let error = result.error {
@@ -440,18 +484,82 @@ final class ByteCache: ByteSource {
         guard let self else { return }
         self.condition.lock()
         defer { self.condition.unlock() }
-        guard let index = self.holes.firstIndex(where: { $0.range == range }) else { return }
-        self.holes.remove(at: index)
-        if !ignoredRange, error != nil || position < range.upperBound, !self.cancelled {
-          if attempts < 3 {
-            self.startHole(position..<range.upperBound, attempts: attempts + 1)
-          } else if self.sequential == nil {
-            self.failure = error.map(EngineError.wrapping) ?? EngineError(message: "The server sent less than asked for")
+        guard let index = self.holes.firstIndex(where: { $0.id == id }) else { return }
+        if ignoredRange || self.cancelled || self.complete || self.failure != nil {
+          self.holes.remove(at: index)
+          self.condition.broadcast()
+          return
+        }
+        let nextStart = self.have.end(of: position) ?? position
+        let incomplete = retryableError != nil || nonRetryableError != nil || error != nil || nextStart < range.upperBound
+        guard incomplete, nextStart < range.upperBound else {
+          self.holes.remove(at: index)
+          self.condition.broadcast()
+          return
+        }
+        let remaining = nextStart..<range.upperBound
+        let holeError = nonRetryableError ?? retryableError ?? error.map(EngineError.wrapping)
+          ?? EngineError(message: "The server sent less than asked for")
+        if nextStart >= self.frontier && nextStart < self.frontier + self.nearWindow && self.sequential != nil {
+          self.holes.remove(at: index)
+          self.condition.broadcast()
+          return
+        }
+        if nonRetryableError == nil, attempts < self.holeRetryDelays.count {
+          self.scheduleHoleRetry(at: index, id: id, range: remaining, attempts: attempts + 1, error: holeError)
+        } else {
+          self.holes.remove(at: index)
+          if self.sequential == nil {
+            if self.failure == nil { self.failure = holeError }
+          } else {
+            self.failedHoles.insert(remaining)
+            self.log("range \(remaining.lowerBound)-\(remaining.upperBound - 1) failed (\(holeError.message)); waiting for sequential download")
           }
         }
         self.condition.broadcast()
       }))
-    holes.append((range, task, attempts))
+    if let index = holes.firstIndex(where: { $0.id == id }) {
+      holes[index].range = range
+      holes[index].task = task
+      holes[index].attempts = attempts
+    }
+  }
+
+  private func scheduleHoleRetry(at index: Int, id: Int, range: Range<Int64>, attempts: Int, error: EngineError) {
+    let delay = holeRetryDelays[attempts - 1]
+    log("range \(range.lowerBound)-\(range.upperBound - 1) stopped (\(error.message)); retrying in \(delay) s")
+    let pending = PendingTask()
+    holes[index].range = range
+    holes[index].task = pending
+    holes[index].attempts = attempts
+    let work = { [weak self] in
+      guard let self else { return }
+      self.condition.lock()
+      defer { self.condition.unlock() }
+      guard let currentIndex = self.holes.firstIndex(where: { $0.id == id && $0.task === pending }) else { return }
+      guard !self.cancelled, !self.complete, self.failure == nil, self.acceptsRanges else {
+        self.holes.remove(at: currentIndex)
+        self.condition.broadcast()
+        return
+      }
+      let start = self.have.end(of: range.lowerBound) ?? range.lowerBound
+      guard start < range.upperBound else {
+        self.holes.remove(at: currentIndex)
+        self.condition.broadcast()
+        return
+      }
+      if start >= self.frontier && start < self.frontier + self.nearWindow && self.sequential != nil {
+        self.holes.remove(at: currentIndex)
+        self.condition.broadcast()
+        return
+      }
+      self.launchHole(id: id, range: start..<range.upperBound, attempts: attempts)
+    }
+    if delay > 0 {
+      retryQueue.asyncAfter(deadline: .now() + delay, execute: work)
+    } else {
+      retryQueue.async(execute: work)
+    }
   }
 }
 
