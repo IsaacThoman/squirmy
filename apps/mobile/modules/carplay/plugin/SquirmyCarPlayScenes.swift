@@ -56,12 +56,27 @@ final class SquirmyPlayMediaIntentHandler: NSObject, INPlayMediaIntentHandling {
     "track": .song, "album": .album, "artist": .artist, "playlist": .playlist,
   ]
   private static let identifierPrefix = "squirmy:"
+  // SiriKit has no mix type. Keep it in the identifier across resolve -> handle.
+  private static let mixPrefix = "mix:"
+
+  private static func item(for intent: INPlayMediaIntent) -> INMediaItem? {
+    if let first = intent.mediaItems?.first,
+       first.identifier?.hasPrefix(identifierPrefix) == true || clean(first.title) != nil {
+      return first
+    }
+    return intent.mediaContainer ?? intent.mediaItems?.first
+  }
+
+  private static func clean(_ value: String?) -> String? {
+    guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+    return trimmed
+  }
 
   func resolveMediaItems(
     for intent: INPlayMediaIntent,
     with completion: @escaping @Sendable ([INPlayMediaMediaItemResolutionResult]) -> Void
   ) {
-    if let item = intent.mediaItems?.first, item.identifier?.hasPrefix(Self.identifierPrefix) == true {
+    if let item = Self.item(for: intent), item.identifier?.hasPrefix(Self.identifierPrefix) == true {
       completion(INPlayMediaMediaItemResolutionResult.successes(with: [item]))
       return
     }
@@ -69,15 +84,16 @@ final class SquirmyPlayMediaIntentHandler: NSObject, INPlayMediaIntentHandling {
       completion([.notRequired()])
       return
     }
-    request(intent, resolve: true) { _, match in
-      guard let id = match?["id"] as? String,
+    request(intent, resolve: true) { success, match in
+      guard success, let id = match?["id"] as? String,
             let title = match?["title"] as? String,
             let kind = match?["type"] as? String,
-            let type = Self.mediaTypes[kind] else {
+            let type = kind == "mix" ? INMediaItemType.playlist : Self.mediaTypes[kind] else {
         completion([.unsupported()])
         return
       }
-      let item = INMediaItem(identifier: Self.identifierPrefix + id, title: title, type: type, artwork: nil)
+      let identifier = Self.identifierPrefix + (kind == "mix" ? Self.mixPrefix : "") + id
+      let item = INMediaItem(identifier: identifier, title: title, type: type, artwork: nil)
       completion(INPlayMediaMediaItemResolutionResult.successes(with: [item]))
     }
   }
@@ -89,32 +105,47 @@ final class SquirmyPlayMediaIntentHandler: NSObject, INPlayMediaIntentHandling {
   }
 
   private static func query(for intent: INPlayMediaIntent) -> String? {
-    let item = intent.mediaItems?.first ?? intent.mediaContainer
+    let item = Self.item(for: intent)
     let search = intent.mediaSearch
-    let clean: (String?) -> String? = { value in
-      guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
-      return trimmed
-    }
-    if let title = clean(item?.title) { return title }
-    let name = clean(search?.mediaName) ?? clean(search?.albumName)
+    let name = clean(item?.title) ?? clean(search?.mediaName) ?? clean(search?.albumName)
     let artist = clean(search?.artistName)
     if let name, let artist, !name.localizedCaseInsensitiveContains(artist) {
       return "\(name) \(artist)"
     }
-    return name ?? artist
+    if let named = name ?? artist { return named }
+    let tags = (search?.genreNames ?? []) + (search?.moodNames ?? [])
+    return clean(tags.compactMap(clean).joined(separator: " "))
   }
 
   private func request(_ intent: INPlayMediaIntent, resolve: Bool,
                        completion: @escaping (Bool, [String: Any]?) -> Void) {
-    let item = intent.mediaItems?.first ?? intent.mediaContainer
-    let mediaType = item?.type ?? intent.mediaSearch?.mediaType
-    let type = Self.mediaTypes.first { $0.value == mediaType }?.key
-    let identifier = item?.identifier.flatMap {
+    let item = Self.item(for: intent)
+    let search = intent.mediaSearch
+    let mediaType = (item?.type ?? .unknown) == .unknown ? search?.mediaType : item?.type
+    let rawId = (item?.identifier ?? search?.mediaIdentifier).flatMap {
       $0.hasPrefix(Self.identifierPrefix) ? String($0.dropFirst(Self.identifierPrefix.count)) : nil
     }
+    let mix = rawId?.hasPrefix(Self.mixPrefix) == true
+    let identifier = mix ? rawId.map { String($0.dropFirst(Self.mixPrefix.count)) } : rawId
+    let byTag = mediaType == .genre || (Self.clean(item?.title) == nil && Self.clean(search?.mediaName) == nil
+      && Self.clean(search?.albumName) == nil && Self.clean(search?.artistName) == nil
+      && (search?.genreNames?.isEmpty == false || search?.moodNames?.isEmpty == false))
+    let type = mix || byTag ? "mix" : Self.mediaTypes.first { $0.value == mediaType }?.key
     let query = Self.query(for: intent)
     let shuffle = intent.playShuffled
-    let resume = intent.resumePlayback ?? (query == nil && identifier == nil)
+    let resume = search?.reference == .currentlyPlaying || (intent.resumePlayback ?? (query == nil && identifier == nil))
+    let libraryOnly = search?.reference == .my
+    let placement: String? = switch intent.playbackQueueLocation {
+    case .next: "next"
+    case .later: "last"
+    default: nil
+    }
+    let repeatMode: String? = switch intent.playbackRepeatMode {
+    case .none: "off"
+    case .one: "one"
+    case .all: "all"
+    default: nil
+    }
 
     DispatchQueue.main.async {
       let app = UIApplication.shared
@@ -135,6 +166,9 @@ final class SquirmyPlayMediaIntentHandler: NSObject, INPlayMediaIntentHandling {
         shuffle: shuffle,
         resume: resume,
         resolve: resolve,
+        placement: placement,
+        repeatMode: repeatMode,
+        libraryOnly: libraryOnly,
         completion: finish
       )
     }

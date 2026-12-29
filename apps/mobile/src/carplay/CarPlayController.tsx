@@ -478,6 +478,7 @@ function MediaIntentRunner({ native, intent, owners, onOwn, onRemove }: {
   const queryClient = useQueryClient();
   const libraryStore = useLibraryStore();
   const downloads = useDownloadManager();
+  const cache = useStreamingCache();
   const { offline, holdOpen } = useRealtime();
   const viewer = useViewer();
   const { canPlay } = useAvailabilityNow();
@@ -485,82 +486,98 @@ function MediaIntentRunner({ native, intent, owners, onOwn, onRemove }: {
   const actions = usePlaybackActions();
   const runtime = useSessionRuntime();
   const connection = useSessionSelection(snapshot => snapshot.connection, Object.is);
-  const thisDeviceId = runtime?.thisDeviceId ?? '';
-
-  const live = useRef({ account, actions, canPlay, offline, viewer, libraryStore, downloads });
-  live.current = { account, actions, canPlay, offline, viewer, libraryStore, downloads };
-
-  useEffect(() => {
-    const timer = setTimeout(() => onRemove(intent.id), Math.max(0, intent.expiresAt - Date.now()));
-    return () => clearTimeout(timer);
-  }, [intent, onRemove]);
+  const restoring = state.status === 'restoring';
+  const [gate] = useState(() => new ReadinessGate());
+  const current = { account, api, actions, canPlay, offline, viewer, libraryStore, downloads, cache, runtime, connection, queryClient, trackStore };
+  const live = useRef(current);
+  live.current = current;
+  useEffect(() => gate.notify());
 
   useEffect(() => {
     const release = holdOpen();
     return () => {
-      // Keep the socket held briefly after a Siri `resolve` phase so BackgroundPresence doesn't
-      // park and disconnect the socket right before Siri's follow-up `handle` phase arrives.
-      if (intent.resolve) {
-        setTimeout(release, 5_000);
-      } else {
-        release();
-      }
+      // Keep the socket open between Siri's resolve and handle phases.
+      if (intent.resolve) setTimeout(release, 5_000);
+      else release();
     };
   }, [intent, holdOpen]);
 
-  const settled = state.status !== 'restoring' && (!api || intent.resolve || isPlaybackReady({ thisDeviceId, connection, offline }));
+  // One lifetime per request and account. A runtime appearing, a token refresh or the socket
+  // reconnecting can wake a waiter, but must never restart a search or dispatch a second play.
   useEffect(() => {
-    const owner = owners.current.get(intent.id);
-    if (owner && owner !== account) {
-      void native.completeMediaIntent(intent.id, false).catch(() => undefined);
-      onRemove(intent.id);
-      return;
-    }
-    if (!settled) return;
-    onOwn(intent.id, account);
     const controller = new AbortController();
-    const isCurrent = () => !controller.signal.aborted && Date.now() < intent.expiresAt && live.current.account === account;
-    if (!isCurrent()) return;
+    const { signal } = controller;
+    const deadline = Math.min(intent.expiresAt - 250, Date.now() + 10_000);
+    const remaining = () => deadline - Date.now();
+    const isCurrent = () => !signal.aborted && remaining() > 0 && live.current.account === account;
     const finish = (success: boolean, match?: MediaMatch) => {
+      if (signal.aborted) return;
       clearTimeout(timer);
-      if (!isCurrent()) return;
       controller.abort();
+      gate.notify();
       void native.completeMediaIntent(intent.id, success, match).catch(() => undefined);
       onRemove(intent.id);
     };
-    const timer = setTimeout(() => finish(false), Math.min(10_000, Math.max(0, intent.expiresAt - Date.now() - 250)));
-    const { viewer, offline } = live.current;
+    const timer = setTimeout(() => finish(false), Math.max(0, remaining()));
+    const wait = (ready: () => boolean) => gate.wait(ready, isCurrent, remaining());
     const answer = async () => {
+      const owner = owners.current.get(intent.id);
+      if (owner && owner !== account) return finish(false);
+      if (restoring) return;
+      if (!account || !live.current.api || !isCurrent()) return finish(false);
+      onOwn(intent.id, account);
+      if (!intent.resolve && !await wait(() => Boolean(live.current.runtime?.thisDeviceId))) return finish(false);
+      // A headless launch can reach this point before the indexes are read. They are local
+      // reads and can complete long before realtime decides that the phone is offline.
+      if (live.current.offline || live.current.connection !== 'online') {
+        const { downloads, cache, libraryStore } = live.current;
+        await Promise.all([downloads?.ready, cache?.ready, libraryStore?.start()]);
+      }
+      if (!isCurrent()) return;
+      const { api, viewer, offline, queryClient, libraryStore, downloads, cache, connection } = live.current;
       if (!api) return finish(false);
+      const ready = () => isPlaybackReady({
+        thisDeviceId: live.current.runtime?.thisDeviceId ?? '',
+        offline: live.current.offline, connection: live.current.connection,
+      });
       const context: MediaContext = {
-        api, viewer, offline, queryClient,
-        libraryStore: live.current.libraryStore,
-        downloads: live.current.downloads,
-        canPlay: track => live.current.canPlay(track), isCurrent, signal: controller.signal,
+        api, viewer, offline, queryClient, libraryStore, downloads, cache,
+        preferLocal: !offline && connection !== 'online',
+        canPlay: track => live.current.canPlay(track), isCurrent, signal,
         actions: {
           playHere: (...args) => live.current.actions.playHere(...args),
           resumeHere: () => live.current.actions.resumeHere(),
+          enqueue: (...args) => live.current.actions.enqueue(...args),
+          setRepeat: mode => live.current.actions.setRepeat(mode),
         },
-        prime: tracks => trackStore.prime(tracks),
+        waitForConnection: () => wait(ready),
+        prime: tracks => live.current.trackStore.prime(tracks),
       };
       if (intent.resolve) {
         const match = await resolveMedia(intent, context);
-        return finish(Boolean(match), match);
+        return finish(Boolean(match) && isCurrent(), match);
+      }
+      if (!intent.mediaId && !intent.query && intent.resume && !ready()) {
+        const snapshot = live.current.runtime?.snapshot();
+        const entry = snapshot?.session.current ?? snapshot?.queue.manual[0] ?? snapshot?.queue.queue[0];
+        const local = entry && (downloads?.isDownloaded(entry.trackId) || cache?.has(entry.trackId));
+        if (!local && !await wait(ready)) return finish(false);
       }
       const started = await playMedia(intent, context);
-      if (!started || !isCurrent()) return finish(false);
-      if (offline) return finish(true);
-      const remaining = intent.expiresAt - Date.now() - 250;
-      const ready = runtime && remaining > 0 && await runtime.settled('playback', remaining);
-      const snapshot = runtime?.snapshot();
-      finish(Boolean(ready && snapshot?.session.playing && snapshot.isActiveDevice));
+      const session = live.current.runtime;
+      if (!started || !session || !isCurrent()) return finish(false);
+      const queued = Boolean(intent.placement);
+      const done = await session.settled(queued ? 'command' : 'playback', remaining(), { requireLocal: !queued, signal });
+      const snapshot = session.snapshot();
+      finish(done && isCurrent() && (queued || (snapshot.session.playing && snapshot.isActiveDevice)));
     };
     void answer().catch(() => finish(false));
     return () => {
       clearTimeout(timer);
       controller.abort();
+      gate.notify();
     };
-  }, [account, api, intent, native, onOwn, onRemove, owners, queryClient, runtime, settled, trackStore]);
+  }, [account, restoring, gate, intent, native, onOwn, onRemove, owners]);
 
   return null;
 }
