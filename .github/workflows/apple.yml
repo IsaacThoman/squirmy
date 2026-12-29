@@ -2,13 +2,23 @@ name: Apple apps
 
 on:
   pull_request:
-    # Only what changes the native build. TypeScript in apps/mobile and the shared packages is
-    # covered by the typecheck and tests in ci.yml; run this workflow by hand when unsure.
+    # Only what changes the native Apple build. TypeScript in apps/mobile and the shared packages
+    # is covered by the typecheck and tests in ci.yml; run this workflow by hand when unsure.
     paths:
       - 'apps/mobile/modules/**'
+      - '!apps/mobile/modules/*/android/**'
+      - '!apps/mobile/modules/*/*.test.ts'
+      - '!apps/mobile/modules/*/*.test.tsx'
+      - '!apps/mobile/modules/**/*.md'
       - 'apps/watch/**'
+      - '!apps/watch/UITests/**'
+      - '!apps/watch/**/*.md'
       - 'apps/clip/**'
+      - '!apps/clip/bridge/**'
+      - '!apps/clip/**/*.md'
       - 'apps/mobile/assets/**'
+      - '!apps/mobile/assets/adaptive-icon.png'
+      - '!apps/mobile/assets/adaptive-icon-monochrome.png'
       - 'apps/mobile/app.config.js'
       - 'apps/mobile/app.json'
       - 'apps/mobile/index.ts'
@@ -19,6 +29,8 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/apple.yml'
+      - '.github/scripts/apple-changes.mjs'
+      - '.github/scripts/apple-changes.test.mjs'
       - '.github/scripts/launch-check.sh'
       - '.github/scripts/check-clip-privacy.sh'
       - '.github/scripts/strip-app-clip-target.sh'
@@ -32,25 +44,53 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Conservative router: skips Apple jobs only when changed paths are provably irrelevant to them
+  # (e.g., iOS-only Watch/Clip/CarPlay changes skip tvOS and audio-engine tests; Android-only module
+  # changes skip all Apple jobs). Fails open to all four jobs on workflow_dispatch, ambiguous/unknown
+  # paths, or diff errors.
+  changes:
+    name: Detect Apple changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ios: ${{ steps.route.outputs.ios }}
+      tvos: ${{ steps.route.outputs.tvos }}
+      audio_engine: ${{ steps.route.outputs.audio_engine }}
+      watch_kit: ${{ steps.route.outputs.watch_kit }}
+      simulator: ${{ steps.route.outputs.simulator }}
+      simulator_matrix: ${{ steps.route.outputs.simulator_matrix }}
+    steps:
+      - name: Check out router and diff metadata
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/apple-changes.mjs
+            .github/scripts/apple-changes.test.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Verify router tests and classify changed paths
+        id: route
+        run: |
+          node --test .github/scripts/apple-changes.test.mjs
+          node .github/scripts/apple-changes.mjs
+
   simulator:
     # Both apps share apps/mobile and its native modules, so a change to one can break the other.
     # Each is compiled for the simulator and opened there once (.github/scripts/launch-check.sh):
     # an app that compiles can still crash or deadlock as it starts.
     name: ${{ matrix.name }} launch check
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.simulator != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: iOS
-            platform: iOS
-            sdk: iphonesimulator
-            tv: '0'
-          - name: tvOS
-            platform: tvOS
-            sdk: appletvsimulator
-            tv: '1'
+        include: ${{ fromJSON(needs.changes.outputs.simulator_matrix || '[{"name":"iOS","platform":"iOS","sdk":"iphonesimulator","tv":"0"},{"name":"tvOS","platform":"tvOS","sdk":"appletvsimulator","tv":"1"}]') }}
     env:
       EXPO_TV: ${{ matrix.tv }}
       # Exercise the opt-in App Clip on the unsigned simulator build.
@@ -290,6 +330,8 @@ jobs:
     # The native audio engine's core (decoders, byte cache, timeline, feed loop) needs no app:
     # it runs on macOS, which has the same AVFoundation and AudioToolbox, against committed fixtures.
     name: Audio engine tests
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.audio_engine != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
@@ -305,6 +347,8 @@ jobs:
     # Everything in the watch app that is not UI (models, the API and socket clients, the session
     # reducer, downloads) is a Swift package whose tests run on macOS.
     name: Watch & Clip tests
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.watch_kit != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
