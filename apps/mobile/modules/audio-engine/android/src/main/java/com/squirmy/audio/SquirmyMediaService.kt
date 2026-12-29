@@ -52,12 +52,12 @@ class SquirmyMediaService : MediaLibraryService() {
   }
 
   // The Activity mounts its own session client. Preserve the user's active Play request
-  // across that handoff only; opening the app after a pause must stay paused.
+  // across that handoff only; opening the app after a pause, end or interruption must stay paused.
   internal fun handOffToActivity() {
     if (resumeRoot == null) return
     val account = engine.recent.account
     val id = engine.shownEntryId()
-    if (account != null && id != null && (engine.resuming || engine.existingPlayer?.playWhenReady == true)) {
+    if (account != null && id != null && engine.hasActivePlayRequest()) {
       engine.activityResume = mapOf("account" to account, "entryId" to id)
     }
     stopResumeRoot()

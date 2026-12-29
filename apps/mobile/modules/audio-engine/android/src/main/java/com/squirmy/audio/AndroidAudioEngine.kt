@@ -116,6 +116,18 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   fun hasPendingActivityResume(): Boolean =
     activityResume != null || service?.hasResumeRoot == true
 
+  internal fun hasActivePlayRequest(): Boolean {
+    if (resuming) return true
+    val player = existingPlayer ?: return false
+    if (!player.playWhenReady || focusInterrupted ||
+      player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+      return false
+    }
+    return player.playbackState == Player.STATE_READY ||
+      player.playbackState == Player.STATE_BUFFERING ||
+      (recoveringEntryId != null && current != null)
+  }
+
   fun currentStatus(): Map<String, Any?> = snapshot.toMap()
 
   private fun nextOptimistic(transform: (StatusSnapshot, Long) -> StatusSnapshot): Long =
