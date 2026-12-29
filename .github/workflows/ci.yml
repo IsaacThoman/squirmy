@@ -1087,6 +1087,9 @@ jobs:
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
+        with:
+          skip-electron-download: 'true'
+          install-args: '--prefer-offline'
 
       - name: Build shared packages
         run: npm run build:packages
@@ -1104,9 +1107,77 @@ jobs:
             echo "SQUIRMY_IOS_BUILD_NUMBER=$(date -u +%s)"
           } >> "$GITHUB_ENV"
 
+      # Exact-only dependency cache self-contained on refs/heads/main (does not assume dev
+      # caches exist, and omits restore-keys so stale pod tarballs never accumulate).
+      - name: Restore CocoaPods and React Native cache
+        id: pods_cache
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/Library/Caches/ReactNative
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: testflight-pods-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json', 'apps/mobile/modules/**/*.podspec') }}
+
+      - name: Clean partial CocoaPods cache on restore error
+        if: steps.pods_cache.outcome != 'success'
+        run: rm -rf "$HOME/Library/Caches/ReactNative" "$HOME/Library/Caches/CocoaPods" "$HOME/.cocoapods/repos"
+
       - name: Generate the native ${{ matrix.name }} project
         working-directory: apps/mobile
-        run: npx expo prebuild --platform ios --clean
+        run: |
+          set -euo pipefail
+          start=$SECONDS
+          npx expo prebuild --platform ios --clean
+          echo "TestFlight prebuild timing (${{ matrix.name }}): prebuild=$((SECONDS - start))s pods_cache_hit=${{ steps.pods_cache.outputs.cache-hit || 'false' }}"
+
+      # Save immediately after successful prebuild (before signing secrets enter the job),
+      # using iOS as single writer to avoid duplicate saves across the matrix.
+      - name: Check CocoaPods and React Native cache size
+        id: pods_size
+        continue-on-error: true
+        if: >-
+          matrix.platform == 'ios' &&
+          steps.pods_cache.outcome == 'success' &&
+          steps.pods_cache.outputs.cache-hit != 'true' &&
+          steps.pods_cache.outputs.cache-primary-key != ''
+        run: |
+          pods_kb=0
+          for dir in "$HOME/Library/Caches/ReactNative" "$HOME/Library/Caches/CocoaPods" "$HOME/.cocoapods/repos"; do
+            if [ -d "$dir" ]; then
+              dir_kb=$(du -sk "$dir" 2>/dev/null | awk '{print $1}' || true)
+              pods_kb=$((pods_kb + ${dir_kb:-0}))
+            fi
+          done
+          pods_mb=$((pods_kb / 1024))
+          max_kb=${PODS_CACHE_MAX_KB:-1258291}
+          max_mb=$((max_kb / 1024))
+          echo "TestFlight CocoaPods+RN cache size: ${pods_mb} MB (${pods_kb} KB; limit: ${max_mb} MB)"
+          if [ "$pods_kb" -gt 0 ] && [ "$pods_kb" -le "$max_kb" ]; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Skipping TestFlight CocoaPods+RN cache save: measured ${pods_mb} MB (${pods_kb} KB; allowed: 1 KB..${max_mb} MB)."
+            echo "save=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save CocoaPods and React Native cache
+        if: >-
+          matrix.platform == 'ios' &&
+          steps.pods_cache.outcome == 'success' &&
+          steps.pods_cache.outputs.cache-hit != 'true' &&
+          steps.pods_cache.outputs.cache-primary-key != '' &&
+          steps.pods_size.outputs.save == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/Library/Caches/ReactNative
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: ${{ steps.pods_cache.outputs.cache-primary-key }}
 
       # Keep signing credentials out of npm, Expo prebuild and CocoaPods.
       - name: Archive and upload to TestFlight
