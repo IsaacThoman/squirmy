@@ -27,6 +27,9 @@ const keyB = accountKey(serverB.url, userB.id);
 const mocks = vi.hoisted(() => ({
   clearMusicMemory: vi.fn(async () => undefined),
   clearCache: vi.fn(),
+  removeFile: vi.fn(),
+  removeAccountDownloads: vi.fn(async () => undefined),
+  removeStreamingCache: vi.fn(async () => undefined),
   logout: vi.fn(async () => undefined),
   deleteAccount: vi.fn(async () => undefined),
   unauthorized: [] as Array<() => void>,
@@ -54,6 +57,9 @@ vi.mock('../data/prefetchQueue', () => ({ clearPrefetchQueue: vi.fn() }));
 vi.mock('expo-sqlite/localStorage/install', () => ({}));
 vi.mock('expo-sqlite/kv-store', () => ({ default: {} }));
 vi.mock('../library-store/database', () => ({ removeLibrary: vi.fn() }));
+vi.mock('../downloads/database', () => ({ removeAccountDownloads: mocks.removeAccountDownloads }));
+vi.mock('../downloads/files', () => ({ downloadFiles: () => ({ remove: mocks.removeFile }) }));
+vi.mock('../streamingCache/database', () => ({ removeStreamingCache: mocks.removeStreamingCache }));
 vi.mock('../data/cache', () => ({
   cacheMaxAgeMs: 60_000,
   detailMemoryMs: 60_000,
@@ -122,6 +128,8 @@ beforeEach(() => {
   });
   mocks.clearMusicMemory.mockClear();
   mocks.clearCache.mockClear();
+  mocks.removeAccountDownloads.mockClear();
+  mocks.removeStreamingCache.mockClear();
   mocks.logout.mockClear();
   mocks.unauthorized = [];
   mocks.loginExternal.mockReset();
@@ -255,6 +263,8 @@ describe('AccountProvider', () => {
       const request = { currentPassword: 'secret' };
       mocks.deleteAccount.mockRejectedValueOnce(new Error('refused'));
       await act(async () => { await expect(view.result.current.deleteAccount(request)).rejects.toThrow('refused'); });
+      expect(mocks.removeAccountDownloads).not.toHaveBeenCalled();
+      expect(mocks.removeStreamingCache).not.toHaveBeenCalled();
       expect(recentSearchesJson(keyA)).toContain('Song a');
       expect(localStorage.getItem(recentSearchesStorageKey(keyA))).toContain('Song a');
 
@@ -398,12 +408,36 @@ describe('AccountProvider', () => {
     }
   });
 
-  it('clears native playback cache and Siri MusicMemory when deleting the active account', async () => {
+  it.each(['signedIn', 'pending'])('removes only the deleted account’s cache after its final writes (%s)', async status => {
+    if (status === 'pending') mocks.initial!.user = { ...userA, role: 'pending' };
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe(status));
+      const stop = vi.fn();
+      await act(async () => { await view.result.current.deleteAccount({ currentPassword: 'secret' }, stop); });
+      expect(stop).toHaveBeenCalledBefore(mocks.removeAccountDownloads);
+      expect(stop).toHaveBeenCalledBefore(mocks.removeStreamingCache);
+      expect(mocks.removeAccountDownloads).toHaveBeenCalledExactlyOnceWith(keyA, mocks.removeFile);
+      expect(mocks.removeStreamingCache).toHaveBeenCalledExactlyOnceWith(keyA);
+      expect(mocks.clearCache).toHaveBeenCalledWith(`${keyA}:`);
+      expect(mocks.clearMusicMemory).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('keeps the new account open when deletion of the previous account finishes late', async () => {
+    const done = Promise.withResolvers<undefined>();
+    mocks.deleteAccount.mockReturnValueOnce(done.promise);
     const view = renderHook(useAccount, { wrapper: AccountProvider });
     try {
       await waitFor(() => expect(view.result.current.state.status).toBe('signedIn'));
-      await act(async () => { await view.result.current.deleteAccount({ currentPassword: 'secret' }); });
-      expect(mocks.clearCache).toHaveBeenCalledWith(`${keyA}:`);
+      const deleting = view.result.current.deleteAccount({ currentPassword: 'secret' });
+      await act(async () => { await view.result.current.switchTo(keyB); });
+      await act(async () => { done.resolve(undefined); await deleting; });
+      expect(mocks.removeAccountDownloads).toHaveBeenCalledExactlyOnceWith(keyA, mocks.removeFile);
+      expect(mocks.removeStreamingCache).toHaveBeenCalledExactlyOnceWith(keyA);
+      expect(view.result.current.state).toMatchObject({ status: 'signedIn', token: 'token-b' });
       expect(mocks.clearMusicMemory).toHaveBeenCalledTimes(1);
     } finally {
       view.unmount();

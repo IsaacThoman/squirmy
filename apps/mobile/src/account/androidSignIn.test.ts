@@ -25,6 +25,9 @@ vi.mock('../inlineFeedback', () => ({}));
 vi.mock('../data/handoff', () => ({ clearHandoffs() {} }));
 vi.mock('../data/accountStorage', () => ({}));
 vi.mock('../library-store/database', () => ({}));
+vi.mock('../downloads/database', () => ({}));
+vi.mock('../downloads/files', () => ({}));
+vi.mock('../streamingCache/database', () => ({}));
 vi.mock('expo-sqlite/kv-store', () => ({ default: { getItemAsync: readCache } }));
 vi.mock('../data/cache', async original => ({
   ...await original<typeof import('../data/cache')>(),

@@ -1,4 +1,5 @@
 import { openDatabaseAsync, openDatabaseSync, type SQLiteDatabase } from 'expo-sqlite';
+import { otherAccountsBytes } from '../account/accounts';
 import type { DownloadIndex } from './manager';
 import type { CollectionRow, DownloadRow } from './model';
 
@@ -37,6 +38,9 @@ let writeQueue: Promise<void> = Promise.resolve();
 let pendingWrites = 0;
 /** Accounts with a queued removal not yet committed, excluded from cached usage immediately. */
 const pendingRemovals = new Map<string, number>();
+// A read already running on the shared connection can finish after a removal commits.
+let removalVersion = 0;
+const removalListeners = new Set<(account: string, usage: ReturnType<typeof usageOf>, removed: ReadonlySet<string>) => void>();
 /** Latest known per-account download usage, kept current across async reads and removals. */
 let cachedUsage: Map<string, { bytes: number; count: number }> | null = null;
 
@@ -130,6 +134,23 @@ type SqlParam = string | number | null;
  */
 export function downloadIndex(account: string): DownloadIndex {
   return {
+    subscribeOtherUsage: listener => {
+      // Measure in parallel with load. A deletion can commit before this initial read returns.
+      let initial = true;
+      void downloadUsageAsync().then(usage => {
+        if (initial) listener(otherAccountsBytes(usage, account));
+      }, () => undefined);
+      const changed = (key: string, usage: ReturnType<typeof usageOf>, removed: ReadonlySet<string>) => {
+        if (key === account) return;
+        initial = false;
+        listener(otherAccountsBytes(usage, account), removed);
+      };
+      removalListeners.add(changed);
+      return () => {
+        initial = false;
+        removalListeners.delete(changed);
+      };
+    },
     load: async () => {
       await writeQueue;
       const db = await openAsync();
@@ -250,14 +271,16 @@ export function downloadUsage(): Map<string, { bytes: number; count: number }> {
 /** `downloadUsage`, read off the JavaScript thread after queued writes finish. */
 export async function downloadUsageAsync(): Promise<Map<string, { bytes: number; count: number }>> {
   await writeQueue;
+  const version = removalVersion;
   const usage = usageOf(await (await openAsync()).getAllAsync<UsageColumns>(usageQuery));
+  if (version !== removalVersion && cachedUsage) return snapshotUsage(cachedUsage);
   cachedUsage = new Map(usage);
   return snapshotUsage(usage);
 }
 
 /**
- * Removes the downloads of an account that is not the one in use (that one's manager
- * removes its own). Rows go first, then only the files they named that no other account
+ * Removes the downloads of an account without a running manager.
+ * Rows go first, then only the files they named that no other account
  * uses, so the running manager's transfers are left alone. Serialized on `writeQueue` so
  * it never races queued async mutations on the shared SQLite handle.
  */
@@ -267,6 +290,7 @@ export function removeAccountDownloads(account: string, remove: (name: string) =
   return enqueueWrite(async db => {
     let names: Set<string> = new Set();
     let referenced: Set<string> = new Set();
+    let usage: ReturnType<typeof usageOf> = new Map();
     try {
       await db.withExclusiveTransactionAsync(async txn => {
         const [downloads, collections] = await Promise.all([
@@ -282,7 +306,7 @@ export function removeAccountDownloads(account: string, remove: (name: string) =
           txn.getAllAsync<UsageColumns>(usageQuery),
         ]);
         referenced = await namesOfAsync(remainingDownloads, remainingCollections);
-        cachedUsage = usageOf(usageRows);
+        usage = usageOf(usageRows);
       });
     } catch (error) {
       cachedUsage = null;
@@ -292,6 +316,14 @@ export function removeAccountDownloads(account: string, remove: (name: string) =
       if (remaining <= 1) pendingRemovals.delete(account);
       else pendingRemovals.set(account, remaining - 1);
     }
-    for (const name of names) if (!referenced.has(name)) remove(name);
+    // Publish the transaction's result. An older usage read may have finished during commit.
+    removalVersion += 1;
+    cachedUsage = usage;
+    for (const name of names) {
+      if (referenced.has(name)) names.delete(name);
+      else remove(name);
+    }
+    const current = snapshotUsage(usage);
+    for (const listener of removalListeners) listener(account, current, names);
   });
 }

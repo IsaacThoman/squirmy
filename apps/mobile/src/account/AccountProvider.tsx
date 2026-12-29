@@ -22,7 +22,10 @@ import {
   cacheMaxAgeMs, detailMemoryMs, removeCache, restoreCache, restorePages, saveCache, stopRestoring, type CacheSaver,
 } from '../data/cache';
 import { HttpReach } from '../data/reachability';
+import { removeAccountDownloads } from '../downloads/database';
+import { downloadFiles } from '../downloads/files';
 import { removeLibrary } from '../library-store/database';
+import { removeStreamingCache } from '../streamingCache/database';
 import { announce } from '../inlineFeedback';
 import { accountKey, type AccountChoice, type AccountStore } from './accounts';
 import { hasSession, reduceAuth, ssoRedirectResult, type AuthEvent, type AuthState } from './auth';
@@ -176,10 +179,10 @@ type AccountContextValue = {
   signOut: () => void;
   /**
    * Deletes the account in use on the server, then forgets it here: its token, its saved
-   * library and queued hearts. `removeFiles` runs once the server has deleted it, while the
-   * account is still open, to remove its downloads and streaming cache.
+   * library and queued hearts. `stopTransfers` runs once the server has deleted it, before
+   * its downloads and streaming cache are removed.
    */
-  deleteAccount: (request: DeleteAccountRequest, removeFiles?: () => void) => Promise<void>;
+  deleteAccount: (request: DeleteAccountRequest, stopTransfers?: () => void) => Promise<void>;
   /** Goes to Connect, to sign in to another server or as someone else. The account in use stays signed in. */
   addAccount: () => void;
   /** While adding an account, goes back to the one that was in use; null when there is none to go back to. */
@@ -397,17 +400,22 @@ export function AccountProvider({ children }: PropsWithChildren) {
         release();
         dispatch({ type: 'signedOut' });
       },
-      deleteAccount: async (request, removeFiles) => {
+      deleteAccount: async (request, stopTransfers) => {
         if (!api || !current) return;
         await api.auth.deleteAccount(request);
-        removeFiles?.();
-        release();
+        stopTransfers?.();
+        // A pending account has no live cache, and signing out can beat the index read. Remove
+        // by account after any final writes, preserving covers still used by other accounts.
+        if (!Platform.isTV) void removeAccountDownloads(current, downloadFiles().remove);
+        void removeStreamingCache(current);
+        const active = current === currentRef.current;
+        if (active) release();
         store.remove(current);
         removeCache(current);
         NativeAudio?.clearCache?.(`${current}:`);
         removeLibrary(current);
         removeAccountItems(current);
-        dispatch({ type: 'deleted' });
+        if (active) dispatch({ type: 'deleted' });
       },
       addAccount: () => {
         login.cancel();
