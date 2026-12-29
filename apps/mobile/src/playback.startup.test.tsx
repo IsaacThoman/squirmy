@@ -32,15 +32,25 @@ const harness = vi.hoisted(() => {
   const carPlayListeners = new Set<() => void>();
   const authListeners = new Set<() => void>();
   const realtimeListeners = new Set<() => void>();
+  const sessionListeners = new Set<() => void>();
+  const release = vi.fn();
   const nowPlaying = {
     setCarPlayConnected: vi.fn(async () => undefined),
-    setQueuePosition: vi.fn(async () => undefined),
+    setQueue: vi.fn(async () => undefined),
     holdBackgroundTime: vi.fn(async () => undefined),
-    addListener: vi.fn(() => ({ remove: vi.fn() })),
+    addListener: vi.fn((_event: string, _listener: (event: { entryId: string }) => void) => ({ remove: vi.fn() })),
     currentOutputs: vi.fn(() => []),
     currentOutputsAsync: vi.fn(async () => []),
   };
   return {
+    sessionListeners,
+    connection: 'online' as 'online' | 'offline' | 'connecting',
+    playing: false,
+    offline: false,
+    active: true,
+    holdOpen: vi.fn(() => release),
+    release,
+    dispatch: vi.fn(),
     carPlayConnected: false,
     carPlayListeners,
     authStatus: 'signedIn' as 'restoring' | 'connect' | 'signedIn',
@@ -76,14 +86,17 @@ vi.mock('@squirmy/client-core', async original => ({
     }
     getSnapshot = () => {
       const { state, queue } = splitSession(createInitialSession());
-      const session: SessionState = { ...state, current: currentEntry };
+      const session: SessionState = { ...state, current: currentEntry, playing: harness.playing, activeDeviceId: harness.active ? 'phone' : 'web' };
       return {
         session, queue, canSetSleepTimer: true, canSetRate: true, canJam: true, detached: false,
-        isActiveDevice: true, connection: 'online', devices: [], outage: null, away: null, signal: null,
+        isActiveDevice: harness.active, connection: harness.connection, devices: [], outage: null, away: null, signal: null,
       };
     };
-    subscribe = unsubscribe;
-    dispatch = vi.fn();
+    subscribe = (listener: () => void) => {
+      harness.sessionListeners.add(listener);
+      return () => harness.sessionListeners.delete(listener);
+    };
+    dispatch = harness.dispatch;
     serverNow = () => Date.now();
     getPositionMs = () => 0;
     failureOf = () => undefined;
@@ -120,7 +133,11 @@ vi.mock('./data/realtime', () => ({
       harness.realtimeListeners.add(listener);
       return () => harness.realtimeListeners.delete(listener);
     }, () => harness.socket);
-    return { socket, offline: false, setPlayingHere: nothing };
+    const offline = useSyncExternalStore(listener => {
+      harness.realtimeListeners.add(listener);
+      return () => harness.realtimeListeners.delete(listener);
+    }, () => harness.offline);
+    return { socket, offline, setPlayingHere: nothing, holdOpen: harness.holdOpen };
   },
 }));
 vi.mock('./account/storage', () => ({
@@ -182,6 +199,11 @@ function Wrapper({ children }: PropsWithChildren) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  harness.connection = 'online';
+  harness.active = true;
+  harness.playing = false;
+  harness.offline = false;
+  harness.sessionListeners.clear();
   harness.carPlayConnected = false;
   harness.carPlayListeners.clear();
   harness.authStatus = 'signedIn';
@@ -216,6 +238,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe('PlaybackProvider like-change isolation and cold-start startup', () => {
@@ -297,6 +320,129 @@ describe('PlaybackProvider like-change isolation and cold-start startup', () => 
       unmount();
     });
     expect(harness.nowPlaying.setCarPlayConnected).toHaveBeenLastCalledWith(false);
+  });
+
+  function idlePlay() {
+    const listener = harness.nowPlaying.addListener.mock.calls.find(([event]) => event === 'onIdlePlay')![1];
+    listener({ entryId: '' });
+  }
+
+  it('listens before enabling idle Play, then resumes exactly once after startup and hello', async () => {
+    harness.socket = null;
+    harness.carPlayConnected = true;
+    harness.connection = 'connecting';
+    await act(async () => render(<Wrapper />));
+    expect(harness.nowPlaying.addListener.mock.invocationCallOrder[0]).toBeLessThan(harness.nowPlaying.setCarPlayConnected.mock.invocationCallOrder[0]!);
+    idlePlay();
+    idlePlay();
+    expect(harness.holdOpen).toHaveBeenCalledOnce();
+    await act(async () => {
+      harness.socket = {};
+      notify(harness.realtimeListeners);
+    });
+    expect(harness.dispatch).not.toHaveBeenCalled();
+    harness.connection = 'online';
+    notify(harness.sessionListeners);
+    notify(harness.sessionListeners);
+    expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'play', playHere: true });
+    expect(harness.release).toHaveBeenCalledOnce();
+  });
+
+  it('waits for confirmed offline mode before using the restored session', async () => {
+    harness.connection = 'offline';
+    harness.carPlayConnected = true;
+    await act(async () => render(<Wrapper />));
+    idlePlay();
+    expect(harness.dispatch).not.toHaveBeenCalled();
+    await act(async () => {
+      harness.offline = true;
+      notify(harness.realtimeListeners);
+    });
+    expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'play', playHere: true });
+    expect(harness.release).toHaveBeenCalledOnce();
+  });
+
+  it('keeps idle Play listening across replacement of the runtime', async () => {
+    harness.carPlayConnected = true;
+    await act(async () => render(<Wrapper />));
+    await act(async () => {
+      harness.socket = null;
+      notify(harness.realtimeListeners);
+    });
+    idlePlay();
+    expect(harness.dispatch).not.toHaveBeenCalled();
+    await act(async () => {
+      harness.socket = {};
+      notify(harness.realtimeListeners);
+    });
+    expect(harness.sessionClientCount).toBe(2);
+    expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'play', playHere: true });
+    expect(harness.nowPlaying.addListener.mock.calls.filter(([event]) => event === 'onIdlePlay')).toHaveLength(1);
+  });
+
+  it('sets the requested modes without cycling or toggling the session', async () => {
+    await act(async () => render(<Wrapper />));
+    const controls = harness.connectNowPlaying.mock.calls[0]![2];
+    controls.onShuffle(false);
+    controls.onRepeat('one');
+    expect(harness.dispatch).toHaveBeenCalledWith({ type: 'setShuffle', value: false, seed: expect.any(Number) });
+    expect(harness.dispatch).toHaveBeenCalledWith({ type: 'setRepeat', value: 'one' });
+  });
+
+  it('consumes an automatic Play without taking over from a running device or cancelling pending music', async () => {
+    harness.connection = 'connecting';
+    harness.carPlayConnected = true;
+    await act(async () => render(<Wrapper />));
+    const { beginPendingPlay } = await import('./library/pending');
+    const pending = beginPendingPlay(harness.api as Parameters<typeof beginPendingPlay>[0]);
+    idlePlay();
+    harness.playing = true;
+    harness.active = false;
+    harness.connection = 'online';
+    notify(harness.sessionListeners);
+    idlePlay();
+    harness.playing = false;
+    notify(harness.sessionListeners);
+    expect(harness.dispatch).not.toHaveBeenCalled();
+    expect(pending.aborted).toBe(false);
+    expect(harness.release).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['disconnect', 'timeout', 'account switch'])('forgets an idle request after %s', async cause => {
+    harness.carPlayConnected = true;
+    harness.connection = 'connecting';
+    await act(async () => render(<Wrapper />));
+    vi.useFakeTimers();
+    idlePlay();
+    await act(async () => {
+      if (cause === 'disconnect') {
+        harness.carPlayConnected = false;
+        notify(harness.carPlayListeners);
+      } else if (cause === 'account switch') {
+        harness.account = 'account-2';
+        notify(harness.authListeners);
+      } else vi.advanceTimersByTime(10_000);
+    });
+    harness.connection = 'online';
+    notify(harness.sessionListeners);
+    expect(harness.dispatch).not.toHaveBeenCalled();
+    expect(harness.release).toHaveBeenCalledOnce();
+  });
+
+  it('can reacquire expired background time on the next loading update and releases it on transfer', async () => {
+    harness.playing = true;
+    await act(async () => render(<Wrapper />));
+    expect(harness.nowPlaying.holdBackgroundTime).toHaveBeenCalledExactlyOnceWith(currentEntry.id);
+    const expire = harness.nowPlaying.addListener.mock.calls.find(([event]) => event === 'onBackgroundTimeExpired')![1];
+    expire({ entryId: 'old' });
+    notify(harness.sessionListeners);
+    expect(harness.nowPlaying.holdBackgroundTime).toHaveBeenCalledOnce();
+    expire({ entryId: currentEntry.id });
+    notify(harness.sessionListeners);
+    expect(harness.nowPlaying.holdBackgroundTime).toHaveBeenCalledTimes(2);
+    harness.active = false;
+    notify(harness.sessionListeners);
+    expect(harness.nowPlaying.holdBackgroundTime).toHaveBeenLastCalledWith(null);
   });
 
   it('pre-warms clientDevice and startEngine in parallel during restore and reuses them once the socket opens', async () => {
