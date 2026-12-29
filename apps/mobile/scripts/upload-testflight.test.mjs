@@ -167,7 +167,7 @@ echo "mock"
     `#!${bashPath}
 set -euo pipefail
 printf '%s\\n' "$*" >> ${JSON.stringify(path.join(logDir, 'plistbuddy.log'))}
-touch "\${@: -1}"
+: >> "\${@: -1}"
 `,
   );
 
@@ -183,8 +183,12 @@ for arg in "$@"; do
     exit 0
   fi
 done
-count=$(( $(cat ${JSON.stringify(attemptFile)} 2>/dev/null || echo 0) + 1 ))
-printf '%s' "$count" > ${JSON.stringify(attemptFile)}
+count=0
+if [[ -r ${JSON.stringify(attemptFile)} ]]; then
+  IFS= read -r count < ${JSON.stringify(attemptFile)} || true
+fi
+count=$(( \${count:-0} + 1 ))
+printf '%s\\n' "$count" > ${JSON.stringify(attemptFile)}
 case ${JSON.stringify(xcodebuildBehavior)} in
   success|export-fail) exit 0 ;;
   archive-fail) echo "error: mock compile error" >&2; exit 1 ;;
@@ -314,36 +318,34 @@ describe('ci.yml testflight workflow & platform guard (cross-platform)', () => {
 });
 
 describe.skipIf(!canRunPosixShellTests())('upload-testflight.sh & workflow shell steps (POSIX)', () => {
-  it('preserves iOS and tvOS archiving, signing, symbols, timing output, and cleanup', () => {
-    for (const [arg, expectedPlatform] of [
-      ['ios', 'iOS'],
-      ['tvos', 'tvOS'],
-    ]) {
-      const h = createMockHarness({ podfilePlatform: arg });
-      const res = h.run(arg);
+  it.each([
+    ['ios', 'iOS'],
+    ['tvos', 'tvOS'],
+  ])('preserves %s archiving, signing, symbols, timing output, and cleanup', (arg, expectedPlatform) => {
+    const h = createMockHarness({ podfilePlatform: arg });
+    const res = h.run(arg);
 
-      expect(res.status, res.stderr).toBe(0);
-      const [archiveCall, exportCall] = h.readLog('xcodebuild.log').trim().split('\n');
-      expect(archiveCall).toContain(`-destination generic/platform=${expectedPlatform}`);
-      expect(archiveCall).toContain('CODE_SIGN_STYLE=Automatic');
-      expect(archiveCall).toContain('DEVELOPMENT_TEAM=MOCKTEAM01');
-      expect(archiveCall).not.toContain('COMPILATION_CACHE_ENABLE_CACHING');
-      expect(archiveCall).not.toContain('DEBUG_INFORMATION_FORMAT=dwarf');
-      expect(exportCall).toContain('-exportArchive');
+    expect(res.status, res.stderr).toBe(0);
+    const [archiveCall, exportCall] = h.readLog('xcodebuild.log').trim().split('\n');
+    expect(archiveCall).toContain(`-destination generic/platform=${expectedPlatform}`);
+    expect(archiveCall).toContain('CODE_SIGN_STYLE=Automatic');
+    expect(archiveCall).toContain('DEVELOPMENT_TEAM=MOCKTEAM01');
+    expect(archiveCall).not.toContain('COMPILATION_CACHE_ENABLE_CACHING');
+    expect(archiveCall).not.toContain('DEBUG_INFORMATION_FORMAT=dwarf');
+    expect(exportCall).toContain('-exportArchive');
 
-      expect(h.readLog('plistbuddy.log')).toContain('Add :method string app-store-connect');
-      expect(h.readLog('security.log')).toContain('delete-keychain');
-      expect(readdirSync(h.runnerTemp).filter((e) => e.startsWith('squirmy-testflight.'))).toEqual([]);
-      expect(res.stdout).toMatch(
-        new RegExp(`TestFlight timing \\(${expectedPlatform}, success\\): archive=\\d+s export=\\d+s total=\\d+s`),
-      );
-      for (const secret of h.secrets) {
-        expect(`${res.stdout}\n${res.stderr}`).not.toContain(secret);
-      }
+    expect(h.readLog('plistbuddy.log')).toContain('Add :method string app-store-connect');
+    expect(h.readLog('security.log')).toContain('delete-keychain');
+    expect(readdirSync(h.runnerTemp).filter((e) => e.startsWith('squirmy-testflight.'))).toEqual([]);
+    expect(res.stdout).toMatch(
+      new RegExp(`TestFlight timing \\(${expectedPlatform}, success\\): archive=\\d+s export=\\d+s total=\\d+s`),
+    );
+    for (const secret of h.secrets) {
+      expect(`${res.stdout}\n${res.stderr}`).not.toContain(secret);
     }
   });
 
-  it('preserves Watch profile retry, archive-retry/export failure timing, and rejects Podfile mismatch', () => {
+  it('fetches missing Watch provisioning profiles and retries archive on success', () => {
     const missingUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
     const retryHarness = createMockHarness({ xcodebuildBehavior: 'retry-success', missingProfileUuid: missingUuid });
     const retryRes = retryHarness.run('ios');
@@ -356,7 +358,10 @@ describe.skipIf(!canRunPosixShellTests())('upload-testflight.sh & workflow shell
     expect(retryRes.stdout).toMatch(
       /TestFlight timing \(iOS, success\): archive=\d+s profile_fetch=\d+s retry=\d+s export=\d+s total=\d+s/,
     );
+  });
 
+  it('logs archive-retry-failed timing and cleans up when Watch profile retry archive fails', () => {
+    const missingUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
     const retryFail = createMockHarness({ xcodebuildBehavior: 'retry-fail', missingProfileUuid: missingUuid });
     const retryFailRes = retryFail.run('ios');
     expect(retryFailRes.status).toBe(1);
@@ -366,7 +371,9 @@ describe.skipIf(!canRunPosixShellTests())('upload-testflight.sh & workflow shell
     expect(retryFailRes.stdout).toMatch(
       /TestFlight timing \(iOS, archive-retry-failed\): archive=\d+s profile_fetch=\d+s retry=\d+s total=\d+s/,
     );
+  });
 
+  it('logs archive-failed timing without fetching profiles on non-profile archive failure', () => {
     const archiveFail = createMockHarness({ xcodebuildBehavior: 'archive-fail' });
     const failRes = archiveFail.run('ios');
     expect(failRes.status).toBe(1);
@@ -375,14 +382,18 @@ describe.skipIf(!canRunPosixShellTests())('upload-testflight.sh & workflow shell
     expect(archiveFail.readLog('security.log')).toContain('delete-keychain');
     expect(readdirSync(archiveFail.runnerTemp).filter((e) => e.startsWith('squirmy-testflight.'))).toEqual([]);
     expect(failRes.stdout).toMatch(/TestFlight timing \(iOS, archive-failed\): archive=\d+s total=\d+s/);
+  });
 
+  it('logs export-failed timing and cleans up when archive export fails', () => {
     const exportFail = createMockHarness({ xcodebuildBehavior: 'export-fail' });
     const exportFailRes = exportFail.run('ios');
     expect(exportFailRes.status).toBe(1);
     expect(exportFail.readLog('security.log')).toContain('delete-keychain');
     expect(readdirSync(exportFail.runnerTemp).filter((e) => e.startsWith('squirmy-testflight.'))).toEqual([]);
     expect(exportFailRes.stdout).toMatch(/TestFlight timing \(iOS, export-failed\): archive=\d+s export=\d+s total=\d+s/);
+  });
 
+  it('rejects Podfile platform mismatch before creating a signing keychain', () => {
     const mismatch = createMockHarness({ podfilePlatform: 'ios' });
     expect(mismatch.run('tvos').status).toBe(1);
     expect(mismatch.readLog('security.log')).toBe('');
