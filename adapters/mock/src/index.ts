@@ -15,45 +15,37 @@ import { createProviderServer, ProviderBusyError, type DeliveryFile, type Provid
 
 const MAX_STDERR_BYTES = 64 * 1024
 
-function abortError(signal: AbortSignal): unknown {
-  if (signal.reason !== undefined) return signal.reason
-  const error = new Error('The operation was aborted')
-  error.name = 'AbortError'
-  return error
-}
-
-/** Runs a child process and waits for it to exit, killing it if `signal` aborts. */
+/** Runs a child process with native `signal` cancellation, waiting for exit before rejecting. */
 function runCommand(command: string, args: readonly string[], signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return Promise.reject(abortError(signal))
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'] })
+    const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'], signal })
     const stderr: Buffer[] = []
     let stderrBytes = 0
+    let abortErr: unknown
     let settled = false
     const finish = (error?: unknown) => {
       if (settled) return
       settled = true
-      signal?.removeEventListener('abort', onAbort)
       if (error) reject(error)
       else resolve()
     }
-    const onAbort = () => {
-      if (child.exitCode === null && child.signalCode === null) {
-        try {
-          child.kill()
-        } catch {}
-      }
-    }
-    signal?.addEventListener('abort', onAbort, { once: true })
     child.stderr.on('data', (chunk: Buffer) => {
       if (stderrBytes >= MAX_STDERR_BYTES) return
       const slice = chunk.subarray(0, MAX_STDERR_BYTES - stderrBytes)
       stderr.push(slice)
       stderrBytes += slice.length
     })
-    child.once('error', (error) => finish(signal?.aborted ? abortError(signal) : error))
+    child.on('error', (error) => {
+      // Wait for `close` after an in-flight abort so the subprocess has exited before cleanup runs.
+      if (signal?.aborted && child.pid !== undefined && (error.name === 'AbortError' || (error as NodeJS.ErrnoException).code === 'ABORT_ERR')) {
+        abortErr = error
+        return
+      }
+      finish(error)
+    })
     child.once('close', (code, term) => {
-      if (signal?.aborted) return finish(abortError(signal))
+      if (abortErr !== undefined) return finish(abortErr)
+      if (signal?.aborted) return finish(signal.reason ?? new DOMException('The operation was aborted', 'AbortError'))
       if (code === 0) return finish()
       const detail = Buffer.concat(stderr).toString('utf8').trim()
       finish(new Error(`${command} exited with ${code === null ? `signal ${term}` : `code ${code}`}${detail ? `: ${detail}` : ''}`))

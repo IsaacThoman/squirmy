@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -8,13 +8,28 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished }
 import { createMockProvider, type MockProvider, tonePitch } from './index.js'
 
 const shQuote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`
-const pathExists = (target: string) => stat(target).then(() => true, () => false)
 function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
     return true
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+/** Temporarily redirects `os.tmpdir()` into an isolated folder owned by the test. */
+function scopeTmpDir(dir: string): () => void {
+  const keys = ['TMPDIR', 'TMP', 'TEMP'] as const
+  const previous = keys.map((key) => [key, process.env[key]] as const)
+  for (const key of keys) process.env[key] = dir
+  let restored = false
+  return () => {
+    if (restored) return
+    restored = true
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
   }
 }
 
@@ -132,51 +147,25 @@ describe('mock provider', () => {
     mock.settings.has = () => true
   })
 
-  it.skipIf(process.platform === 'win32')('cancels in-flight tone synthesis on close, exits the subprocess, stops remaining album tracks, and removes partial temp dirs', async () => {
-    const workDir = await mkdtemp(path.join(tmpdir(), 'squirmy-mock-cancel-'))
-    const invocations: { pid: number; folder: string; outputPath: string }[] = []
+  /**
+   * Isolated fixture with its own private temp root (scoped into `os.tmpdir()`) and optional
+   * fake-ffmpeg Node child controlled through a localhost barrier server. Teardown only releases
+   * the barrier, closes the provider, restores env, and removes the test-owned root directory.
+   */
+  async function startIsolatedMock(options: { ffmpegPath?: string; script?: (barrierUrl: string) => string } = {}) {
+    const workDir = await mkdtemp(path.join(tmpdir(), 'squirmy-mock-test-'))
+    const providerTmp = path.join(workDir, 'tmp')
+    await mkdir(providerTmp)
+    const restoreTmp = scopeTmpDir(providerTmp)
+
+    const invocations: { pid: number }[] = []
     const held: ServerResponse[] = []
     let released = false
-    let markStarted: ((entry: { pid: number; folder: string; outputPath: string }) => void) | undefined
-    const firstStarted = new Promise<{ pid: number; folder: string; outputPath: string }>((resolve) => { markStarted = resolve })
+    let markStarted: ((entry: { pid: number }) => void) | undefined
+    const firstStarted = new Promise<{ pid: number }>((resolve) => { markStarted = resolve })
+    let barrier: Server | undefined
+    let isolated: MockProvider | undefined
 
-    const barrier = createServer((req, res) => {
-      const chunks: Buffer[] = []
-      req.on('data', (chunk: Buffer) => chunks.push(chunk))
-      req.on('end', () => {
-        if (req.url === '/started') {
-          const entry = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { pid: number; folder: string; outputPath: string }
-          invocations.push(entry)
-          res.writeHead(200, { 'content-type': 'application/json' }).end('{}')
-          markStarted?.(entry)
-          markStarted = undefined
-          return
-        }
-        held.push(res)
-      })
-    })
-    await new Promise<void>((resolve) => barrier.listen(0, '127.0.0.1', resolve))
-    const barrierUrl = `http://127.0.0.1:${(barrier.address() as AddressInfo).port}`
-
-    const scriptPath = path.join(workDir, 'fake-ffmpeg.mjs')
-    const wrapperPath = path.join(workDir, 'fake-ffmpeg')
-    await writeFile(scriptPath, `
-import { writeFileSync } from 'node:fs'
-import path from 'node:path'
-const outputPath = process.argv.at(-1)
-writeFileSync(outputPath, 'partial')
-await fetch(${JSON.stringify(`${barrierUrl}/started`)}, {
-  method: 'POST',
-  headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ pid: process.pid, folder: path.dirname(outputPath), outputPath }),
-})
-await fetch(${JSON.stringify(`${barrierUrl}/hold`)})
-`, 'utf8')
-    await writeFile(wrapperPath, `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(scriptPath)} "$@"\n`, 'utf8')
-    await chmod(wrapperPath, 0o755)
-
-    const cancelMock = createMockProvider({ secret: 'mock-cancel-secret', ffmpegPath: wrapperPath, onError: () => {} })
-    const cancelBase = await cancelMock.listen()
     let cleaned = false
     const cleanup = async () => {
       if (cleaned) return
@@ -185,188 +174,165 @@ await fetch(${JSON.stringify(`${barrierUrl}/hold`)})
       for (const res of held.splice(0)) {
         if (!res.writableEnded) res.writeHead(200).end()
       }
-      barrier.closeAllConnections()
-      await new Promise<void>((resolve) => barrier.close(() => resolve()))
-      for (const entry of invocations) {
-        try { process.kill(entry.pid, 'SIGKILL') } catch {}
+      if (barrier) {
+        barrier.closeAllConnections()
+        await new Promise<void>((resolve) => barrier!.close(() => resolve()))
       }
-      await cancelMock.close()
-      for (const entry of invocations) await rm(entry.folder, { recursive: true, force: true }).catch(() => {})
-      await rm(workDir, { recursive: true, force: true })
+      try {
+        await isolated?.close()
+      } finally {
+        restoreTmp()
+        await rm(workDir, { recursive: true, force: true })
+      }
     }
     onTestFinished(cleanup)
 
-    try {
-      const resolved = await (await fetch(`${cancelBase}/resolve`, {
-        method: 'POST',
-        headers: { authorization: 'Bearer mock-cancel-secret', 'content-type': 'application/json' },
-        body: JSON.stringify({
-          items: [{
-            ref: '1',
-            kind: 'album',
-            album: {
-              mbid: null, title: 'Sines', artist: 'Tone Generator', year: 2024, barcode: null,
-              tracks: [1, 2, 3].map((position) => ({
-                disc: 1, position, title: `Track ${position}`, durationMs: 2000, recordingMbid: null, isrcs: [],
-              })),
-            },
-          }],
-        }),
-      })).json() as { items: { offers: { offerId: string }[] }[] }
-
-      const jobId = '01937f0e-0000-7000-8000-000000000601'
-      const acquired = await fetch(`${cancelBase}/acquire`, {
-        method: 'POST',
-        headers: { authorization: 'Bearer mock-cancel-secret', 'content-type': 'application/json' },
-        body: JSON.stringify({
-          jobId,
-          offerId: resolved.items[0]!.offers[0]!.offerId,
-          delivery: { uploadUrl: `${sinkUrl}/files`, completeUrl: `${sinkUrl}/complete`, token: 'token' },
-        }),
+    let ffmpegPath = options.ffmpegPath
+    if (options.script) {
+      barrier = createServer((req, res) => {
+        const chunks: Buffer[] = []
+        req.on('data', (chunk: Buffer) => chunks.push(chunk))
+        req.on('end', () => {
+          if (req.url === '/started') {
+            const entry = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { pid: number }
+            invocations.push(entry)
+            res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ index: invocations.length }))
+            markStarted?.(entry)
+            markStarted = undefined
+            return
+          }
+          held.push(res)
+        })
       })
-      expect(acquired.status).toBe(200)
+      await new Promise<void>((resolve) => barrier!.listen(0, '127.0.0.1', resolve))
+      const barrierUrl = `http://127.0.0.1:${(barrier.address() as AddressInfo).port}`
+      const scriptPath = path.join(workDir, 'fake-ffmpeg.mjs')
+      const wrapperPath = path.join(workDir, 'fake-ffmpeg')
+      await writeFile(scriptPath, options.script(barrierUrl), 'utf8')
+      await writeFile(wrapperPath, `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(scriptPath)} "$@"\n`, 'utf8')
+      await chmod(wrapperPath, 0o755)
+      ffmpegPath = wrapperPath
+    }
 
-      const first = await firstStarted
+    const secret = 'mock-isolated-secret'
+    isolated = createMockProvider({ secret, ...(ffmpegPath ? { ffmpegPath } : {}), onError: () => {} })
+    const isolatedBase = await isolated.listen()
+
+    const call = async (route: string, body: unknown) => {
+      const response = await fetch(`${isolatedBase}${route}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      expect(response.status).toBe(200)
+      return response.json() as Promise<Record<string, unknown>>
+    }
+    const acquireAlbum = async (jobId: string, trackCount: number) => {
+      const resolved = await call('/resolve', {
+        items: [{
+          ref: '1',
+          kind: 'album',
+          album: {
+            mbid: null, title: 'Sines', artist: 'Tone Generator', year: 2024, barcode: null,
+            tracks: Array.from({ length: trackCount }, (_, i) => ({
+              disc: 1, position: i + 1, title: `Track ${i + 1}`, durationMs: 2000, recordingMbid: null, isrcs: [],
+            })),
+          },
+        }],
+      }) as { items: { offers: { offerId: string }[] }[] }
+      await call('/acquire', {
+        jobId,
+        offerId: resolved.items[0]!.offers[0]!.offerId,
+        delivery: { uploadUrl: `${sinkUrl}/files`, completeUrl: `${sinkUrl}/complete`, token: 'token' },
+      })
+    }
+    return {
+      isolated, workDir, providerTmp, invocations, firstStarted, call, acquireAlbum, cleanup,
+      get released() { return released },
+    }
+  }
+
+  it.skipIf(process.platform === 'win32')('cancels in-flight tone synthesis on close, exits the subprocess, stops remaining album tracks, and removes partial temp dirs', async () => {
+    const fixture = await startIsolatedMock({
+      script: (barrierUrl) => `
+import { writeFileSync } from 'node:fs'
+writeFileSync(process.argv.at(-1), 'partial')
+await fetch(${JSON.stringify(`${barrierUrl}/started`)}, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ pid: process.pid }),
+})
+try { await fetch(${JSON.stringify(`${barrierUrl}/hold`)}) } catch {}
+`,
+    })
+    try {
+      await fixture.acquireAlbum('01937f0e-0000-7000-8000-000000000601', 3)
+      const first = await fixture.firstStarted
       expect(isProcessAlive(first.pid)).toBe(true)
-      expect(await pathExists(first.folder)).toBe(true)
-      expect(await pathExists(first.outputPath)).toBe(true)
+      expect(await readdir(fixture.providerTmp)).toHaveLength(1)
 
-      await cancelMock.close()
-      expect(released).toBe(false)
+      await fixture.isolated.close()
+      expect(fixture.released).toBe(false)
       expect(isProcessAlive(first.pid)).toBe(false)
-      expect(await pathExists(first.folder)).toBe(false)
-      expect(invocations).toHaveLength(1)
+      expect(await readdir(fixture.providerTmp)).toEqual([])
+      expect(fixture.invocations).toHaveLength(1)
     } finally {
-      await cleanup()
+      await fixture.cleanup()
     }
   })
 
   it.skipIf(process.platform === 'win32')('removes partial temp directories and reports failure when tone synthesis errors mid-album', async () => {
-    const workDir = await mkdtemp(path.join(tmpdir(), 'squirmy-mock-error-'))
-    const invocations: { pid: number; folder: string; outputPath: string }[] = []
-
-    const barrier = createServer((req, res) => {
-      const chunks: Buffer[] = []
-      req.on('data', (chunk: Buffer) => chunks.push(chunk))
-      req.on('end', () => {
-        const entry = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { pid: number; folder: string; outputPath: string }
-        invocations.push(entry)
-        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ index: invocations.length }))
-      })
-    })
-    await new Promise<void>((resolve) => barrier.listen(0, '127.0.0.1', resolve))
-    const barrierUrl = `http://127.0.0.1:${(barrier.address() as AddressInfo).port}`
-
-    const scriptPath = path.join(workDir, 'fail-second-ffmpeg.mjs')
-    const wrapperPath = path.join(workDir, 'fail-second-ffmpeg')
-    await writeFile(scriptPath, `
+    const fixture = await startIsolatedMock({
+      script: (barrierUrl) => `
 import { writeFileSync } from 'node:fs'
-import path from 'node:path'
-const outputPath = process.argv.at(-1)
 const response = await fetch(${JSON.stringify(`${barrierUrl}/started`)}, {
   method: 'POST',
   headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ pid: process.pid, folder: path.dirname(outputPath), outputPath }),
+  body: JSON.stringify({ pid: process.pid }),
 })
 const { index } = await response.json()
 if (index === 1) {
-  writeFileSync(outputPath, 'track-1')
+  writeFileSync(process.argv.at(-1), 'track-1')
   process.exit(0)
 }
 process.stderr.write('synthetic tone failure\\n')
 process.exit(1)
-`, 'utf8')
-    await writeFile(wrapperPath, `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(scriptPath)} "$@"\n`, 'utf8')
-    await chmod(wrapperPath, 0o755)
-
-    const errorMock = createMockProvider({ secret: 'mock-error-secret', ffmpegPath: wrapperPath, onError: () => {} })
-    const errorBase = await errorMock.listen()
-    let cleaned = false
-    const cleanup = async () => {
-      if (cleaned) return
-      cleaned = true
-      barrier.closeAllConnections()
-      await new Promise<void>((resolve) => barrier.close(() => resolve()))
-      for (const entry of invocations) {
-        try { process.kill(entry.pid, 'SIGKILL') } catch {}
-      }
-      await errorMock.close()
-      for (const entry of invocations) await rm(entry.folder, { recursive: true, force: true }).catch(() => {})
-      await rm(workDir, { recursive: true, force: true })
-    }
-    onTestFinished(cleanup)
-
+`,
+    })
     try {
-      const resolved = await (await fetch(`${errorBase}/resolve`, {
-        method: 'POST',
-        headers: { authorization: 'Bearer mock-error-secret', 'content-type': 'application/json' },
-        body: JSON.stringify({
-          items: [{
-            ref: '1',
-            kind: 'album',
-            album: {
-              mbid: null, title: 'Broken', artist: 'Tone Generator', year: 2024, barcode: null,
-              tracks: [1, 2].map((position) => ({
-                disc: 1, position, title: `Track ${position}`, durationMs: 2000, recordingMbid: null, isrcs: [],
-              })),
-            },
-          }],
-        }),
-      })).json() as { items: { offers: { offerId: string }[] }[] }
-
       const jobId = '01937f0e-0000-7000-8000-000000000602'
-      await fetch(`${errorBase}/acquire`, {
-        method: 'POST',
-        headers: { authorization: 'Bearer mock-error-secret', 'content-type': 'application/json' },
-        body: JSON.stringify({
-          jobId,
-          offerId: resolved.items[0]!.offers[0]!.offerId,
-          delivery: { uploadUrl: `${sinkUrl}/files`, completeUrl: `${sinkUrl}/complete`, token: 'token' },
-        }),
-      })
-      await errorMock.jobs.get(jobId)!.done
-      const job = errorMock.jobs.get(jobId)!
-      expect(invocations).toHaveLength(2)
+      await fixture.acquireAlbum(jobId, 2)
+      await fixture.isolated.jobs.get(jobId)!.done
+
+      const job = fixture.isolated.jobs.get(jobId)!
+      expect(fixture.invocations).toHaveLength(2)
       expect(job.status).toBe('failed')
       expect(job.error).toContain('synthetic tone failure')
       expect(completions.at(-1)).toEqual({ status: 'failed', error: expect.stringContaining('synthetic tone failure') })
-      expect(await pathExists(invocations[0]!.folder)).toBe(false)
-      for (const entry of invocations) expect(isProcessAlive(entry.pid)).toBe(false)
+      expect(await readdir(fixture.providerTmp)).toEqual([])
+      for (const entry of fixture.invocations) expect(isProcessAlive(entry.pid)).toBe(false)
     } finally {
-      await cleanup()
+      await fixture.cleanup()
     }
   })
 
-  it('reports failure cleanly when ffmpeg cannot be spawned', async () => {
-    const workDir = await mkdtemp(path.join(tmpdir(), 'squirmy-mock-missing-'))
-    const missingMock = createMockProvider({
-      secret: 'mock-missing-secret',
-      ffmpegPath: path.join(workDir, 'missing-ffmpeg'),
-      onError: () => {},
-    })
-    const missingBase = await missingMock.listen()
-    onTestFinished(async () => {
-      await missingMock.close()
-      await rm(workDir, { recursive: true, force: true })
-    })
-
-    const resolved = await (await fetch(`${missingBase}/resolve`, {
-      method: 'POST',
-      headers: { authorization: 'Bearer mock-missing-secret', 'content-type': 'application/json' },
-      body: JSON.stringify({ items: [{ ref: '1', kind: 'recording', recording }] }),
-    })).json() as { items: { offers: { offerId: string }[] }[] }
-    const jobId = '01937f0e-0000-7000-8000-000000000603'
-    await fetch(`${missingBase}/acquire`, {
-      method: 'POST',
-      headers: { authorization: 'Bearer mock-missing-secret', 'content-type': 'application/json' },
-      body: JSON.stringify({
+  it('reports failure cleanly and removes its temp dir when ffmpeg cannot be spawned', async () => {
+    const fixture = await startIsolatedMock()
+    try {
+      fixture.isolated.settings.ffmpegPath = path.join(fixture.workDir, 'missing-ffmpeg')
+      const resolved = await fixture.call('/resolve', { items: [{ ref: '1', kind: 'recording', recording }] }) as { items: { offers: { offerId: string }[] }[] }
+      const jobId = '01937f0e-0000-7000-8000-000000000603'
+      await fixture.call('/acquire', {
         jobId,
         offerId: resolved.items[0]!.offers[0]!.offerId,
         delivery: { uploadUrl: `${sinkUrl}/files`, completeUrl: `${sinkUrl}/complete`, token: 'token' },
-      }),
-    })
-    await missingMock.jobs.get(jobId)!.done
-    expect(missingMock.jobs.get(jobId)?.status).toBe('failed')
-    expect(completions.at(-1)).toEqual({ status: 'failed', error: expect.any(String) })
+      })
+      await fixture.isolated.jobs.get(jobId)!.done
+      expect(fixture.isolated.jobs.get(jobId)?.status).toBe('failed')
+      expect(completions.at(-1)).toEqual({ status: 'failed', error: expect.any(String) })
+      expect(await readdir(fixture.providerTmp)).toEqual([])
+    } finally {
+      await fixture.cleanup()
+    }
   })
 })
