@@ -5,13 +5,13 @@ import { useQueryClient } from '@tanstack/react-query';
 import * as Linking from 'expo-linking';
 import { router, useRootNavigationState } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { AppState } from 'react-native';
 import { scheduleOnUI } from 'react-native-worklets';
 import AppIntents, { type IntentRequest } from '../../modules/app-intents';
 import { useAccount, useServerUrl, useSignedInApi } from '../account/AccountProvider';
 import { useTrackStore } from '../data/library';
 import { useHome } from '../data/queries';
 import { useRealtime } from '../data/realtime';
+import { onBackgroundFlush } from '../data/backgroundFlush';
 import { useAvailabilityNow, useDownloadManager, useViewer } from '../downloads/DownloadsProvider';
 import { pageHref } from '../library/links';
 import { useCurrentTrack, usePlaybackActions, useSessionRuntime, useSessionSelection, type PlaybackActions } from '../playback';
@@ -291,14 +291,11 @@ function Surfaces({
   // Flush any pending debounced snapshot when the app leaves the foreground so widgets stay current.
   useEffect(() => {
     if (!native.hasWidgets) return;
-    const subscription = AppState.addEventListener('change', status => {
-      if (status !== 'active') {
-        clearTimeout(writeTimer.current);
-        writeTimer.current = undefined;
-        void writeWidgets.current();
-      }
+    return onBackgroundFlush(() => {
+      clearTimeout(writeTimer.current);
+      writeTimer.current = undefined;
+      void writeWidgets.current();
     });
-    return () => subscription.remove();
   }, [native.hasWidgets]);
 
   // Re-try artwork fetches when coming back online after a transient failure.

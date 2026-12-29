@@ -21,6 +21,7 @@ import { cancelPendingPlay } from './library/pending';
 import { clientDevice } from './account/storage';
 import { atmosCapable, audioFormatsKey } from './audioFormats';
 import { getCarPlayState, subscribeCarPlay } from './carplay/bridge';
+import { onBackgroundFlush } from './data/backgroundFlush';
 import { useLibraryActions, useLikeChanges, useTrack, useTrackStore } from './data/library';
 import { useUserSettings } from './data/queries';
 import { useRealtime } from './data/realtime';
@@ -620,9 +621,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const scheduleSave = () => { saveTimer ??= setTimeout(save, saveDelayMs); };
       const stopSaving = client.subscribe(scheduleSave);
       const stopSavingSummaries = external ? tracks.subscribe(scheduleSave) : undefined;
-      const appState = AppState.addEventListener('change', status => {
-        if (status !== 'active') save();
-      });
+      const stopFlushing = onBackgroundFlush(save);
       // In the background the socket stays open only while this phone plays (`BackgroundPresence`).
       // A phone still loading a song it was told to play, or stuck on one, counts as playing:
       // closed, its socket would let the server give up on it and pause everyone's session
@@ -657,7 +656,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         // Saved for the account as it leaves (sign-out or a switch keeps what it saved), so
         // opening it again offline finds the queue as it was.
         if (saveTimer !== undefined || external) save();
-        appState.remove();
+        stopFlushing();
         stopFollowing();
         stopFollowingEngine();
         setPlayingHere(false);

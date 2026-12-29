@@ -1,7 +1,8 @@
 import { Check, Monitor, Moon, Rows3, Rows4, Sun } from 'lucide-react'
 import { useId } from 'react'
 import { Row } from '@/components/ui/section'
-import { setAppearanceMode, setColorTheme, useAppearance, type AppearanceMode } from '@/lib/appearance'
+import { Switch } from '@/components/ui/switch'
+import { setAppearanceMode, setColorTheme, setOverrideBackdrop, useAppearance, type AppearanceMode } from '@/lib/appearance'
 import { COLOR_THEMES, resolvePalette, type ColorTheme, type ThemeAppearance } from '@/lib/color-themes'
 import { setDensity, useDensitySetting, type Density } from '@/lib/density'
 import { localStorageLocation } from '@/lib/device'
@@ -25,13 +26,15 @@ const segment = (selected: boolean) => cn(
   selected ? 'bg-primary font-medium text-primary-foreground focus-visible:ring-offset-1 focus-visible:ring-offset-background' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
 )
 
-/** Light, dark or the system's choice, the display density and the color theme. All are kept in this browser. */
+/** Light, dark or the system's choice, the display density, color theme and blur override. All are kept in this browser. */
 export function AppearanceSettings() {
   const appearance = useAppearance()
   const modeLabel = useId()
   const themeLabel = useId()
   const densityLabel = useId()
+  const overrideId = useId()
   const density = useDensitySetting()
+
   return (
     <>
       <Row label={<span id={modeLabel}>Theme</span>} description="System follows your device between light and dark.">
@@ -85,6 +88,13 @@ export function AppearanceSettings() {
           })}
         </div>
       </div>
+      <Row
+        htmlFor={overrideId}
+        label="Use solid backgrounds"
+        description="Use your theme’s background on collection pages and in Now Playing when the visualizer is off."
+      >
+        <Switch id={overrideId} checked={appearance.overrideBackdrop} onCheckedChange={setOverrideBackdrop} />
+      </Row>
     </>
   )
 }

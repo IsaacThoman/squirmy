@@ -35,8 +35,8 @@ describe('CarPlay browse templates', () => {
     }] };
     const result = homePage(home, { ...presentation, limits: { ...presentation.limits, maximumImageRowItems: 2 } });
     expect(visibleRows(result)[0]?.images).toEqual([
-      { id: 'home:recently-added:First', title: 'First', imageUrl: 'file:///rail-cover.webp' },
-      { id: 'home:recently-added:Second', title: 'Second', imageUrl: 'file:///rail-cover.webp' },
+      { id: 'home:recently-added:First', title: 'First', imageUrl: 'file:///rail-cover.webp', enabled: true, icon: 'music.note' },
+      { id: 'home:recently-added:Second', title: 'Second', imageUrl: 'file:///rail-cover.webp', enabled: true, icon: 'music.note' },
     ]);
     expect(result.actions['home:recently-added:Second']).toEqual({ type: 'open', route: { type: 'album', id: 'Second', title: 'Second' } });
     expect(result.actions['home:recently-added:Third']).toBeUndefined();
@@ -188,5 +188,65 @@ describe('CarPlay Up Next', () => {
       { id: 'unknown', title: 'Song not loaded', enabled: false },
     ]);
     expect(result.actions).toEqual({ repeat: { type: 'queue', entryId: 'repeat', track: summaries.get('repeat') } });
+  });
+});
+
+describe('CarPlay display budgets and availability', () => {
+  it('keeps at most four round covers in an artist rail even when the native grid holds 24', () => {
+    const artists = Array.from({ length: 24 }, (_, i) => ({
+      id: String(i), name: `Artist ${i}`, mbid: null, image: art, inLibrary: false, blocked: i === 17,
+    }));
+    const result = homePage({ sections: [{ kind: 'artists', id: 'top', title: 'Top artists', artists }] },
+      { ...presentation, limits: { ...presentation.limits, maximumImageRowItems: 24 } });
+    const [rail] = visibleRows(result);
+    expect(rail?.images).toHaveLength(4);
+    expect(rail?.images?.[0]).toMatchObject({ round: true, enabled: true, icon: 'person.crop.circle' });
+    expect(Object.keys(result.actions)).toHaveLength(4);
+  });
+
+  it('skips unfamiliar server kinds without dropping known Home and Library items', () => {
+    const future = { kind: 'future' };
+    const home = homePage({ sections: [
+      future, { kind: 'items', id: 'jump-back-in', title: '', items: [future, { kind: 'liked' }] },
+    ] } as HomeResponse, presentation);
+    expect(Object.keys(home.actions)).toEqual(['home:jump-back-in:liked']);
+    const library = libraryPage([future as LibraryItem, asLibraryItem('A')], presentation, firstPage);
+    expect(Object.keys(library.actions)).toEqual(['album:A']);
+  });
+
+  it('uses the viewer’s artist blocks and acquisition permissions on Home and Library', () => {
+    const artist = { id: 'blocked', name: 'Artist', mbid: null, image: art, inLibrary: false, blocked: true };
+    const ui = { ...presentation, viewer: { role: 'member' as const, canAcquire: false, blockedArtistIds: ['other'] } };
+    const items: LibraryItem[] = [
+      { kind: 'artist', artist, pinned: false, playedAt: null },
+      { ...asLibraryItem('A'), kind: 'album', album: { ...album('A'), artists: [{ id: 'other', name: 'Other' }] } },
+      { ...asLibraryItem('B'), kind: 'album', album: { ...album('B'), availability: 'none' } },
+      { ...asLibraryItem('C'), kind: 'album', album: { ...album('C'), availability: 'on_demand' } },
+    ];
+    const library = libraryPage(items, ui, firstPage);
+    expect(visibleRows(library).map(row => row.detail)).toEqual(['Artist blocked', 'Artist blocked', 'Not available', 'Not available']);
+    expect(library.actions).toEqual({});
+    const home: HomeResponse = { sections: [{ kind: 'items', id: 'jump-back-in', title: '', items }] };
+    expect(homePage(home, ui).actions).toEqual({});
+    expect(Object.keys(homePage(home, { ...ui, viewer: { ...ui.viewer, canAcquire: true } }).actions)).toEqual(['home:jump-back-in:album:C']);
+  });
+
+  it.each([0, 1, 2])('reserves list slots only for controls outside a %i-button header', maximumHeaderActions => {
+    const ui = { ...presentation, limits: { ...presentation.limits, maximumItems: 7, maximumHeaderActions } };
+    const songs = Array.from({ length: 12 }, (_, index) => track(String(index)));
+    const result = songsPage(albumRoute, songs, albumContext, ui, { ...firstPage, offset: 3 });
+    expect(visibleRows(result)).toHaveLength(7 + maximumHeaderActions);
+    expect(Object.keys(result.actions).filter(id => id.startsWith('song:'))).toHaveLength(3 + maximumHeaderActions);
+    expect(result.actions).toMatchObject({ play: { type: 'play' }, shuffle: { type: 'play' }, 'next-page': { type: 'run' } });
+  });
+
+  it('keeps an empty credit blank offline and never marks a remote current song as playing here', () => {
+    const current = entry('remote', 'A');
+    const song = { ...track('B'), artistCredit: '' };
+    const page = queuePage({
+      entries: [entry('next', 'B')], current, tracks: new Map([['next', song]]), playingHere: false,
+      presentation: { ...presentation, offline: true }, ...firstPage,
+    });
+    expect(visibleRows(page)).toEqual([expect.objectContaining({ id: 'next', enabled: true, playing: false, detail: '' })]);
   });
 });

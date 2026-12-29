@@ -559,35 +559,21 @@ export function usePagePrefetch(availability?: { offline: boolean; viewer: Viewe
   return useCallback((kind: PageKind, id: string, { later: background = false }: { later?: boolean } = {}) => {
     if (!api || !id) return;
     if (kind === 'mix') {
-      if (id.startsWith('preset:')) {
-        const slug = id.slice('preset:'.length);
-        if (!slug) return;
-        const queryKey = queryKeys.presetMix(slug);
-        if (queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching') return;
-        void queryClient.prefetchQuery({
-          queryKey,
-          queryFn: async () => {
-            const mix = await api.radio.presetMix(slug);
-            queryClient.setQueryData(queryKeys.mix(mix.id), mix);
-            patchDiscoverMix(queryClient, mix);
-            return prime(mix, value => value.tracks);
-          },
-        });
-        return;
-      }
-      const storedMix = store?.index.mix(id);
-      if (storedMix) return;
-      const queryKey = queryKeys.mix(id);
-      if (queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching') return;
-      void queryClient.prefetchQuery({
+      const slug = id.startsWith('preset:') ? id.slice('preset:'.length) : null;
+      if (slug === '' || (!slug && store?.index.mix(id))) return;
+      const queryKey = slug ? queryKeys.presetMix(slug) : queryKeys.mix(id);
+      const fetch = () => queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching' ? Promise.resolve() : queryClient.prefetchQuery({
         queryKey,
         queryFn: async () => {
-          const mix = await api.radio.mix(id);
-          store?.absorbMix(mix);
-          if (mix.presetSlug) patchDiscoverMix(queryClient, mix);
+          const mix = await (slug ? api.radio.presetMix(slug) : api.radio.mix(id));
+          if (slug) queryClient.setQueryData(queryKeys.mix(mix.id), mix);
+          else store?.absorbMix(mix);
+          if (slug || mix.presetSlug) patchDiscoverMix(queryClient, mix);
           return prime(mix, value => value.tracks);
         },
       });
+      if (background) enqueuePrefetch(`mix:${id}`, fetch);
+      else void fetch();
       return;
     }
     // A playlist the library store keeps opens from it with nothing to ask. A library album
