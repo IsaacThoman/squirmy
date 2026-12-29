@@ -59,6 +59,7 @@ jobs:
       watch_kit: ${{ steps.route.outputs.watch_kit }}
       simulator: ${{ steps.route.outputs.simulator }}
       simulator_matrix: ${{ steps.route.outputs.simulator_matrix }}
+      simulator_fast_compile: ${{ steps.route.outputs.simulator_fast_compile }}
     steps:
       - name: Check out router and diff metadata
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,6 +96,11 @@ jobs:
       EXPO_TV: ${{ matrix.tv }}
       # Exercise the opt-in App Clip on the unsigned simulator build.
       SQUIRMY_IOS_APP_CLIP_DOMAINS: music.example.com
+      # Only pull requests targeting dev use unoptimized Swift without debug symbols on the
+      # ephemeral simulator compile and matching non-Clip rebuild. dev->main promotions,
+      # workflow_dispatch, other base branches, and unexpected events fall back to normal
+      # optimized Release.
+      SIMULATOR_FAST_COMPILE: ${{ github.event_name == 'pull_request' && github.base_ref == 'dev' && needs.changes.outputs.simulator_fast_compile == 'true' && 'true' || 'false' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -119,32 +125,52 @@ jobs:
       # Release, so the JavaScript is bundled in, for the simulator's architecture only.
       # DEBUG_INFORMATION_FORMAT=dwarf skips dsymutil on ephemeral simulator builds and stays
       # aligned with the non-App Clip rebuild below so Xcode reuses the built Pods.
+      # Pull requests targeting dev also disable Swift optimization and debug symbol generation
+      # (keeping ENABLE_DEBUG_DYLIB=NO and original C optimization); dev->main promotions and
+      # workflow_dispatch retain normal optimized Release simulator builds.
       - name: Compile and bundle the app
         working-directory: apps/mobile
         run: |
           set -euo pipefail
           build_log="$RUNNER_TEMP/sim-build-${{ matrix.sdk }}.log"
           trap 'rm -f "$build_log"' EXIT
+          compile_profile=release-optimized
+          swift_optimized=yes
+          dwarf_symbols=yes
+          xcode_args=(
+            -workspace ios/Squirmy.xcworkspace
+            -scheme Squirmy
+            -configuration Release
+            -destination "generic/platform=${{ matrix.platform }} Simulator"
+            -derivedDataPath ios/build
+            "ARCHS=$(uname -m)"
+            CODE_SIGNING_ALLOWED=NO
+            DEBUG_INFORMATION_FORMAT=dwarf
+          )
+          if [ "${SIMULATOR_FAST_COMPILE:-false}" = "true" ]; then
+            compile_profile=dev-pr-fast
+            swift_optimized=no
+            dwarf_symbols=no
+            xcode_args+=(
+              SWIFT_OPTIMIZATION_LEVEL=-Onone
+              ENABLE_DEBUG_DYLIB=NO
+              GCC_GENERATE_DEBUGGING_SYMBOLS=NO
+            )
+          fi
           started=$(date +%s)
-          xcodebuild \
-            -workspace ios/Squirmy.xcworkspace \
-            -scheme Squirmy \
-            -configuration Release \
-            -destination "generic/platform=${{ matrix.platform }} Simulator" \
-            -derivedDataPath ios/build \
-            ARCHS="$(uname -m)" \
-            CODE_SIGNING_ALLOWED=NO \
-            DEBUG_INFORMATION_FORMAT=dwarf \
-            build 2>&1 | tee "$build_log"
+          xcodebuild "${xcode_args[@]}" build 2>&1 | tee "$build_log"
           elapsed=$(($(date +%s) - started))
           app="ios/build/Build/Products/Release-${{ matrix.sdk }}/Squirmy.app"
           test -x "$app/Squirmy"
           test -s "$app/main.jsbundle"
+          debug_dylib_count=$(find "$app" -name '*.debug.dylib' | wc -l | tr -d ' ')
+          test "$debug_dylib_count" -eq 0
           bundle_bytes=$(stat -f %z "$app/main.jsbundle")
           app_bytes=$(stat -f %z "$app/Squirmy")
           app_sha=$(shasum -a 256 "$app/Squirmy" | awk '{print $1}')
           dsym_count=$(grep -c '^GenerateDSYMFile ' "$build_log" || true)
-          echo "::notice::Simulator build evidence (${{ matrix.platform }}): elapsed=${elapsed}s debug_format=dwarf dsym_runs=${dsym_count} jsbundle_bytes=${bundle_bytes} binary_bytes=${app_bytes} binary_sha256=${app_sha:0:12}"
+          dwarf_oso=$({ nm -pa "$app/Squirmy" 2>/dev/null || true; } | grep -c ' OSO ' || true)
+          echo "::notice::Simulator build evidence (${{ matrix.platform }}): profile=${compile_profile} swift_optimized=${swift_optimized} dwarf_symbols=${dwarf_symbols} dwarf_oso=${dwarf_oso} debug_format=dwarf debug_dylibs=${debug_dylib_count} elapsed=${elapsed}s dsym_runs=${dsym_count} jsbundle_bytes=${bundle_bytes} binary_bytes=${app_bytes} binary_sha256=${app_sha:0:12}"
 
       # The watch app and its widgets, from apps/watch, inside the phone app with the phone's bundle id.
       - name: Check the embedded Apple Watch app
@@ -289,20 +315,36 @@ jobs:
           # Remove the App Clip and previous executable so an unchanged build cannot leave the old variant behind.
           rm -rf "$app/AppClips"
           rm -f "$app_bin"
+          compile_profile=release-optimized
+          swift_optimized=yes
+          dwarf_symbols=yes
+          xcode_args=(
+            -workspace ios/Squirmy.xcworkspace
+            -scheme Squirmy
+            -configuration Release
+            -destination "generic/platform=iOS Simulator"
+            -derivedDataPath ios/build
+            "ARCHS=$(uname -m)"
+            CODE_SIGNING_ALLOWED=NO
+            DEBUG_INFORMATION_FORMAT=dwarf
+          )
+          if [ "${SIMULATOR_FAST_COMPILE:-false}" = "true" ]; then
+            compile_profile=dev-pr-fast
+            swift_optimized=no
+            dwarf_symbols=no
+            xcode_args+=(
+              SWIFT_OPTIMIZATION_LEVEL=-Onone
+              ENABLE_DEBUG_DYLIB=NO
+              GCC_GENERATE_DEBUGGING_SYMBOLS=NO
+            )
+          fi
           started=$(date +%s)
-          xcodebuild \
-            -workspace ios/Squirmy.xcworkspace \
-            -scheme Squirmy \
-            -configuration Release \
-            -destination "generic/platform=iOS Simulator" \
-            -derivedDataPath ios/build \
-            ARCHS="$(uname -m)" \
-            CODE_SIGNING_ALLOWED=NO \
-            DEBUG_INFORMATION_FORMAT=dwarf \
-            build 2>&1 | tee "$build_log"
+          xcodebuild "${xcode_args[@]}" build 2>&1 | tee "$build_log"
           elapsed=$(($(date +%s) - started))
           test -x "$app_bin"
           test ! -e "$app/AppClips/SquirmyClip.app"
+          debug_dylib_count=$(find "$app" -name '*.debug.dylib' | wc -l | tr -d ' ')
+          test "$debug_dylib_count" -eq 0
           after_bytes=$(stat -f %z "$app_bin")
           after_sha=$(shasum -a 256 "$app_bin" | awk '{print $1}')
           if [ "$after_sha" = "$before_sha" ]; then
@@ -324,7 +366,8 @@ jobs:
           pods_libtool=$(grep -cE "^Libtool .*from project 'Pods'" "$build_log" || true)
           pods_compat=$(grep -cF 'PhaseScriptExecution Copy\ generated\ compatibility\ header' "$build_log" || true)
           dsym_count=$(grep -c '^GenerateDSYMFile ' "$build_log" || true)
-          echo "::notice::Non-Clip rebuild evidence: elapsed=${elapsed}s skip_bundling=${skip_bundling} react_host_compiled=${react_host_compiled} pods_swift=${pods_swift} pods_c=${pods_c} pods_libtool=${pods_libtool} pods_compat_headers=${pods_compat} dsym_runs=${dsym_count} binary_bytes=${before_bytes}->${after_bytes} binary_sha256=${before_sha:0:12}->${after_sha:0:12}"
+          dwarf_oso=$({ nm -pa "$app_bin" 2>/dev/null || true; } | grep -c ' OSO ' || true)
+          echo "::notice::Non-Clip rebuild evidence: profile=${compile_profile} swift_optimized=${swift_optimized} dwarf_symbols=${dwarf_symbols} dwarf_oso=${dwarf_oso} debug_format=dwarf debug_dylibs=${debug_dylib_count} elapsed=${elapsed}s skip_bundling=${skip_bundling} react_host_compiled=${react_host_compiled} pods_swift=${pods_swift} pods_c=${pods_c} pods_libtool=${pods_libtool} pods_compat_headers=${pods_compat} dsym_runs=${dsym_count} binary_bytes=${before_bytes}->${after_bytes} binary_sha256=${before_sha:0:12}->${after_sha:0:12}"
 
   audio-engine:
     # The native audio engine's core (decoders, byte cache, timeline, feed loop) needs no app:

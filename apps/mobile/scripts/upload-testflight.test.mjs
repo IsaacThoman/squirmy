@@ -338,7 +338,13 @@ describe.skipIf(!canRunPosixShellTests())('upload-testflight.sh & workflow shell
     expect(h.readLog('security.log')).toContain('delete-keychain');
     expect(readdirSync(h.runnerTemp).filter((e) => e.startsWith('squirmy-testflight.'))).toEqual([]);
     expect(res.stdout).toMatch(
-      new RegExp(`TestFlight timing \\(${expectedPlatform}, success\\): archive=\\d+s export=\\d+s total=\\d+s`),
+      new RegExp(`^TestFlight timing \\(${expectedPlatform}, success\\): archive=\\d+s export=\\d+s total=\\d+s$`, 'm'),
+    );
+    expect(res.stdout).toMatch(
+      new RegExp(
+        `^::notice::TestFlight timing \\(${expectedPlatform}, success\\): archive=\\d+s export=\\d+s total=\\d+s$`,
+        'm',
+      ),
     );
     for (const secret of h.secrets) {
       expect(`${res.stdout}\n${res.stderr}`).not.toContain(secret);
@@ -356,7 +362,10 @@ describe.skipIf(!canRunPosixShellTests())('upload-testflight.sh & workflow shell
       hasKeyPath: true,
     });
     expect(retryRes.stdout).toMatch(
-      /TestFlight timing \(iOS, success\): archive=\d+s profile_fetch=\d+s retry=\d+s export=\d+s total=\d+s/,
+      /^TestFlight timing \(iOS, success\): archive=\d+s profile_fetch=\d+s retry=\d+s export=\d+s total=\d+s$/m,
+    );
+    expect(retryRes.stdout).toMatch(
+      /^::notice::TestFlight timing \(iOS, success\): archive=\d+s profile_fetch=\d+s retry=\d+s export=\d+s total=\d+s$/m,
     );
   });
 
@@ -369,7 +378,10 @@ describe.skipIf(!canRunPosixShellTests())('upload-testflight.sh & workflow shell
     expect(retryFail.readLog('security.log')).toContain('delete-keychain');
     expect(readdirSync(retryFail.runnerTemp).filter((e) => e.startsWith('squirmy-testflight.'))).toEqual([]);
     expect(retryFailRes.stdout).toMatch(
-      /TestFlight timing \(iOS, archive-retry-failed\): archive=\d+s profile_fetch=\d+s retry=\d+s total=\d+s/,
+      /^TestFlight timing \(iOS, archive-retry-failed\): archive=\d+s profile_fetch=\d+s retry=\d+s total=\d+s$/m,
+    );
+    expect(retryFailRes.stdout).toMatch(
+      /^::notice::TestFlight timing \(iOS, archive-retry-failed\): archive=\d+s profile_fetch=\d+s retry=\d+s total=\d+s$/m,
     );
   });
 
@@ -381,7 +393,8 @@ describe.skipIf(!canRunPosixShellTests())('upload-testflight.sh & workflow shell
     expect(archiveFail.readLog('fetch-profiles.log')).toBe('');
     expect(archiveFail.readLog('security.log')).toContain('delete-keychain');
     expect(readdirSync(archiveFail.runnerTemp).filter((e) => e.startsWith('squirmy-testflight.'))).toEqual([]);
-    expect(failRes.stdout).toMatch(/TestFlight timing \(iOS, archive-failed\): archive=\d+s total=\d+s/);
+    expect(failRes.stdout).toMatch(/^TestFlight timing \(iOS, archive-failed\): archive=\d+s total=\d+s$/m);
+    expect(failRes.stdout).toMatch(/^::notice::TestFlight timing \(iOS, archive-failed\): archive=\d+s total=\d+s$/m);
   });
 
   it('logs export-failed timing and cleans up when archive export fails', () => {
@@ -390,7 +403,10 @@ describe.skipIf(!canRunPosixShellTests())('upload-testflight.sh & workflow shell
     expect(exportFailRes.status).toBe(1);
     expect(exportFail.readLog('security.log')).toContain('delete-keychain');
     expect(readdirSync(exportFail.runnerTemp).filter((e) => e.startsWith('squirmy-testflight.'))).toEqual([]);
-    expect(exportFailRes.stdout).toMatch(/TestFlight timing \(iOS, export-failed\): archive=\d+s export=\d+s total=\d+s/);
+    expect(exportFailRes.stdout).toMatch(/^TestFlight timing \(iOS, export-failed\): archive=\d+s export=\d+s total=\d+s$/m);
+    expect(exportFailRes.stdout).toMatch(
+      /^::notice::TestFlight timing \(iOS, export-failed\): archive=\d+s export=\d+s total=\d+s$/m,
+    );
   });
 
   it('rejects Podfile platform mismatch before creating a signing keychain', () => {
@@ -509,5 +525,47 @@ printf 'ELECTRON_SKIP=%s ARGS=%s\\n' "\${ELECTRON_SKIP_BINARY_DOWNLOAD:-}" "$*" 
     expect(over.status, over.stderr).toBe(0);
     expect(over.stdout).toContain('::warning::Skipping TestFlight CocoaPods+RN cache save:');
     expect(readFileSync(ghOutput, 'utf8')).toContain('save=false');
+  });
+
+  it('executes actual ci.yml TestFlight prebuild timing step and emits both raw log and safe ::notice::', () => {
+    const prebuildStep = testflightSteps.find((s) => s.name.startsWith('Generate the native'));
+    expect(prebuildStep).toBeDefined();
+
+    const tmp = makeTempDir();
+    const workDir = path.join(tmp, 'work');
+    const binDir = path.join(tmp, 'bin');
+    const npxLog = path.join(tmp, 'npx.log');
+    mkdirSync(workDir, { recursive: true });
+    const bashPath = createIsolatedPosixBin(binDir);
+
+    writeExecutable(
+      path.join(binDir, 'npx'),
+      `#!${bashPath}
+printf '%s\\n' "$*" > ${JSON.stringify(npxLog)}
+`,
+    );
+
+    const runPrebuild = (platformName, cacheHit) => {
+      const rendered = prebuildStep.run
+        .replaceAll('${{ matrix.name }}', platformName)
+        .replaceAll("${{ steps.pods_cache.outputs.cache-hit == 'true' && 'true' || 'false' }}", cacheHit);
+      expect(rendered).not.toContain('${{');
+      return spawnSync(bashPath, ['--noprofile', '--norc', '-c', rendered], {
+        cwd: workDir,
+        env: { PATH: binDir },
+        encoding: 'utf8',
+      });
+    };
+
+    const hitRes = runPrebuild('iOS', 'true');
+    expect(hitRes.status, hitRes.stderr).toBe(0);
+    expect(readFileSync(npxLog, 'utf8').trim()).toBe('expo prebuild --platform ios --clean');
+    expect(hitRes.stdout).toMatch(/^TestFlight prebuild timing \(iOS\): prebuild=\d+s pods_cache_hit=true$/m);
+    expect(hitRes.stdout).toMatch(/^::notice::TestFlight prebuild timing \(iOS\): prebuild=\d+s pods_cache_hit=true$/m);
+
+    const missRes = runPrebuild('tvOS', 'false');
+    expect(missRes.status, missRes.stderr).toBe(0);
+    expect(missRes.stdout).toMatch(/^TestFlight prebuild timing \(tvOS\): prebuild=\d+s pods_cache_hit=false$/m);
+    expect(missRes.stdout).toMatch(/^::notice::TestFlight prebuild timing \(tvOS\): prebuild=\d+s pods_cache_hit=false$/m);
   });
 });
