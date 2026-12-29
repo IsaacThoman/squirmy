@@ -326,6 +326,8 @@ final class FakeOutput: AudioOutput {
   private(set) var heardFrom: Int64?
   private(set) var starved = 0
   var failure: Error?
+  /// A transient failure of just the next replacement renderer.
+  var nextRebuildFailure: Error?
   /// When set, `rebuild()` leaves the output failed with this error (a renderer that fails immediately).
   var persistentFailure: Error?
   private(set) var rebuilt = 0
@@ -418,7 +420,8 @@ final class FakeOutput: AudioOutput {
   var isReadyForMoreMediaData: Bool { true }
   func rebuild() {
     rebuilt += 1
-    failure = persistentFailure
+    failure = nextRebuildFailure ?? persistentFailure
+    nextRebuildFailure = nil
     queued.removeAll()
     dropTaken()
     volume = 1
