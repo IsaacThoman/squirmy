@@ -52,7 +52,7 @@ import { albumWithTracks, ownedRecordings, providerAlbumQuery } from './catalog.
 import { acquire, busyWaitSeconds, jobStatus, ProviderCallError, resolveItems, saysBusy, type ProviderTrace } from './client.js'
 import { announceOutcome, stillWorking } from './outcomes.js'
 import { discardUnrequested, evictWhenOver } from './evict.js'
-import { backOffHolding, coveredHoldings, HOLDING_RETRY_MS } from './holdings.js'
+import { backOffHolding, coveredHoldings, HOLDING_RETRY_MS, isHoldingCovered } from './holdings.js'
 import { placeDelivery } from './place.js'
 import { deliveryUrls, getAcquisitionPolicy } from './policy.js'
 import { noteProviderDelivered, noteProviderFailure, recordProviderFailure } from './health.js'
@@ -371,7 +371,15 @@ async function createJob(input: NewJob, upcoming?: readonly RecordingTarget[]): 
         tier: input.tier, spatial: input.tier === 'dolby_atmos' ? 'dolby_atmos' : null,
         holdingFileId: input.holding?.fileId ?? null, offer: input.holding?.offer ?? null,
       }).onConflictDoNothing({ target: acquisitionJobs.idempotencyKey }).returning()
-      if (row) await enqueue<StartJob>('acquisition.start', { jobId: id, upcoming }, { singletonKey: id, tx })
+      if (!row) return undefined
+      if (input.holding) {
+        // Revalidate after taking the unique key: a concurrent finishJob that just backed
+        // off this holding committed before our insert could succeed.
+        const covered = input.recordingId !== null
+          && await isHoldingCovered(tx, { fileId: input.holding.fileId, providerId: input.providerId, recordingId: input.recordingId })
+        if (!covered) throw notFound('No provider can supply this track right now', 'not_available')
+      }
+      await enqueue<StartJob>('acquisition.start', { jobId: id, upcoming }, { singletonKey: id, tx })
       return row
     })
     if (created) {
