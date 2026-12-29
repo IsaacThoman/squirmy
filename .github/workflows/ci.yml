@@ -170,10 +170,15 @@ jobs:
           set -euo pipefail
           for _ in $(seq 240); do test -s "$RUNNER_TEMP/postgres-pull.status" && break; sleep 1; done
           pull_status=$(tr -d '[:space:]' < "$RUNNER_TEMP/postgres-pull.status" 2>/dev/null || true)
-          if [[ ! "$pull_status" =~ ^[0-9]+$ ]] || (( pull_status != 0 )); then
+          if [[ "$pull_status" != "0" ]]; then
             echo "::error::postgres:17 prefetch failed (status=${pull_status:-timeout})"
             cat "$RUNNER_TEMP/postgres-pull.log" 2>/dev/null || true
-            [[ "$pull_status" =~ ^[1-9][0-9]*$ ]] && exit "$pull_status"
+            exit 1
+          fi
+
+          psql_bin=$(command -v psql || find /usr/lib/postgresql -name psql -type f -print -quit 2>/dev/null || true)
+          if [[ -z "$psql_bin" ]]; then
+            echo "::error::psql client not found on PATH or under /usr/lib/postgresql"
             exit 1
           fi
 
@@ -185,38 +190,40 @@ jobs:
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
             -c checkpoint_timeout=1h -c work_mem=32MB >/dev/null
 
-          psql_bin=$(command -v psql || find /usr/lib/postgresql -name psql -type f -print -quit 2>/dev/null || true)
-          test -n "$psql_bin"
           ready_sql="SELECT 1 WHERE current_database() = 'postgres' AND current_user = 'postgres' AND current_setting('server_version_num')::int BETWEEN 170000 AND 179999 AND NOT pg_is_in_recovery();"
+          ready_deadline=$(( SECONDS + 60 ))
           for _ in $(seq 120); do
-            state=$(timeout --kill-after=5s 10s docker inspect --format '{{.State.Status}}' "$PG_CONTAINER_NAME" 2>/dev/null || echo missing)
-            case "$state" in
-              exited|dead|paused|removing|missing)
-                echo "::error::Disposable Postgres container ${PG_CONTAINER_NAME} stopped (state=${state})"
-                timeout --kill-after=5s 10s docker inspect --format 'Status={{.State.Status}} ExitCode={{.State.ExitCode}} Error={{.State.Error}}' "$PG_CONTAINER_NAME" 2>&1 || true
-                timeout --kill-after=5s 10s docker logs --tail 200 "$PG_CONTAINER_NAME" 2>&1 || true
-                exit 1
-                ;;
-            esac
-            if ready_out=$(PGCONNECT_TIMEOUT=3 timeout --kill-after=2s 5s "$psql_bin" "$SQUIRMY_TEST_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "$ready_sql" 2>"$RUNNER_TEMP/postgres-ready.err"); then
-              if [[ "$ready_out" == "1" ]]; then
-                echo "Disposable Postgres ready (${PG_CONTAINER_NAME}, ${SECONDS}s)."
-                exit 0
+            (( SECONDS >= ready_deadline )) && break
+            if state=$(timeout --kill-after=2s 5s docker inspect --format '{{.State.Status}}' "$PG_CONTAINER_NAME" 2>"$RUNNER_TEMP/postgres-inspect.err"); then
+              case "$state" in
+                exited|dead|paused|removing)
+                  echo "::error::Disposable Postgres container ${PG_CONTAINER_NAME} stopped (state=${state})"
+                  timeout --kill-after=2s 5s docker inspect --format 'Status={{.State.Status}} ExitCode={{.State.ExitCode}} Error={{.State.Error}}' "$PG_CONTAINER_NAME" 2>&1 || true
+                  timeout --kill-after=5s 10s docker logs --tail 200 "$PG_CONTAINER_NAME" 2>&1 || true
+                  exit 1
+                  ;;
+              esac
+              if [[ "$state" == "running" ]]; then
+                if ready_out=$(PGCONNECT_TIMEOUT=3 timeout --kill-after=2s 5s "$psql_bin" "$SQUIRMY_TEST_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "$ready_sql" 2>"$RUNNER_TEMP/postgres-ready.err"); then
+                  (( SECONDS >= ready_deadline )) && break
+                  if [[ "$ready_out" == "1" ]]; then
+                    echo "Disposable Postgres ready (${PG_CONTAINER_NAME}, ${SECONDS}s)."
+                    exit 0
+                  fi
+                  echo "::error::Disposable Postgres readiness query returned unexpected result (${ready_out:-empty})"
+                  timeout --kill-after=5s 10s docker logs --tail 200 "$PG_CONTAINER_NAME" 2>&1 || true
+                  exit 1
+                fi
               fi
-              echo "::error::Disposable Postgres readiness query returned unexpected result (${ready_out:-empty})"
-              timeout --kill-after=5s 10s docker logs --tail 200 "$PG_CONTAINER_NAME" 2>&1 || true
-              exit 1
             fi
+            (( SECONDS >= ready_deadline )) && break
             sleep 0.5
           done
-          echo "::error::Disposable Postgres did not become ready over TCP after 120 attempts"
+          echo "::error::Disposable Postgres did not become ready over TCP within 60s (max 120 attempts)"
+          cat "$RUNNER_TEMP/postgres-inspect.err" 2>/dev/null || true
           cat "$RUNNER_TEMP/postgres-ready.err" 2>/dev/null || true
           timeout --kill-after=5s 10s docker logs --tail 200 "$PG_CONTAINER_NAME" 2>&1 || true
           exit 1
-
-      - name: Verify disposable Postgres setup
-        if: matrix.shard == 1
-        run: node --test scripts/ci-test-postgres.test.mjs
 
       - name: Test server shard ${{ matrix.shard }}/2
         run: node scripts/ci-test-lanes.mjs server --shard ${{ matrix.shard }}/2
@@ -249,8 +256,8 @@ jobs:
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
 
-      - name: Verify test lane coverage and audio tools script
-        run: node --test scripts/ci-test-lanes.test.mjs scripts/setup-audio-tools.test.mjs
+      - name: Verify test lane coverage and CI scripts
+        run: node --test scripts/ci-test-lanes.test.mjs scripts/ci-test-postgres.test.mjs scripts/setup-audio-tools.test.mjs
 
       - name: Test mobile and packages
         run: node scripts/ci-test-lanes.mjs client
