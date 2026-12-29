@@ -10,7 +10,7 @@ import { QUEUE_LIMIT, UNDO_KEEP_MS, UNDO_LIMIT } from '@squirmy/contracts/runtim
 export type UndoStep = { commandId: string; at: number } & (
   /**
    * `placements`: each list the entry left and the id of the entry before it there (null: it was
-   * first). `orderAfter`: its predecessor in `playOrder` while shuffled.
+   * first). `orderAfter`: its predecessor in collection order, for undo while shuffled.
    */
   | { type: 'removeFromQueue'; entry: QueueEntry; placements: { list: RemovableList; after: string | null }[]; orderAfter: string | null | undefined }
   | { type: 'enqueue'; ids: string[] }
@@ -26,21 +26,34 @@ const EDITED_LISTS = ['manual', 'queue', 'autoplayQueue'] as const satisfies rea
 type RemovableList = EditedList | 'history' | 'playedInCycle'
 const REMOVABLE_LISTS = ['manual', 'queue', 'autoplayQueue', 'history', 'playedInCycle'] as const satisfies readonly RemovableList[]
 
+/** Shuffle may start between the edit and undo. Remember the same order shuffleOn would capture. */
+function orderPredecessor(before: Session, list: RemovableList, index: number): string | null | undefined {
+  if (list !== 'queue' && list !== 'playedInCycle') return undefined
+  if (before.shuffle) {
+    const rank = before.playOrder.indexOf(before[list][index]!.id)
+    return rank < 0 ? undefined : before.playOrder[rank - 1] ?? null
+  }
+  if (index > 0) return before[list][index - 1]!.id
+  if (list === 'playedInCycle') return null
+  if (before.current && !before.fromManual) return before.current.id
+  return before.playedInCycle.at(-1)?.id ?? null
+}
+
 /** The step that undoes `command`, which turned `before` into `after`; null for a command that cannot be undone. */
 export function undoStepFor(command: SessionCommand, commandId: string, before: Session, after: Session, at: number): UndoStep | null {
   switch (command.type) {
     case 'removeFromQueue': {
       let entry: QueueEntry | undefined
+      let orderAfter: string | null | undefined
       const placements: { list: RemovableList; after: string | null }[] = []
       for (const list of REMOVABLE_LISTS) {
         const index = before[list].findIndex(item => item.id === command.entryId)
         if (index < 0) continue
         entry ??= before[list][index]!
+        if (list === 'queue' || list === 'playedInCycle') orderAfter = orderPredecessor(before, list, index)
         placements.push({ list, after: before[list][index - 1]?.id ?? null })
       }
       if (!entry || !placements.length) return null
-      const order = before.playOrder.indexOf(command.entryId)
-      const orderAfter = order < 0 ? undefined : before.playOrder[order - 1] ?? null
       return { type: 'removeFromQueue', commandId, at, entry, placements, orderAfter }
     }
     case 'enqueue': {
@@ -52,8 +65,7 @@ export function undoStepFor(command: SessionCommand, commandId: string, before: 
       for (const list of EDITED_LISTS) {
         const index = before[list].findIndex(entry => entry.id === command.entryId)
         if (index < 0) continue
-        const order = list === 'queue' ? before.playOrder.indexOf(command.entryId) : -1
-        const orderAfter = order < 0 ? undefined : before.playOrder[order - 1] ?? null
+        const orderAfter = orderPredecessor(before, list, index)
         return {
           type: 'moveInQueue',
           commandId,

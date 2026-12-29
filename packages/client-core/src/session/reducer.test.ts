@@ -612,6 +612,52 @@ describe('reduceSession', () => {
   })
 
   describe('shuffle', () => {
+    it('keeps a repeated song at its original collection position under its new id', () => {
+      const before = run(playing(4, { shuffle: true, startIndex: 2 }), { type: 'setRepeat', value: 'one' })
+      const repeated = run(before, { type: 'trackEnded', entryId: before.current!.id })
+      expect(repeated.history.at(-1)).toBe(before.current)
+      expect(repeated.current!.id).not.toBe(before.current!.id)
+      expect(repeated.playOrder[2]).toBe(repeated.current!.id)
+      const back = run(repeated, { type: 'setShuffle', value: false, seed: 0 })
+      expect(trackNumbers(back.playedInCycle)).toEqual([1, 2])
+      expect(trackNumbers(back.queue)).toEqual([4])
+    })
+
+    it('preserves collection order when the final shuffled entry stops in place', () => {
+      let session = playing(4, { shuffle: true, seed: 1 })
+      while (session.queue.length) session = run(session, { type: 'next' })
+      expect(currentTrack(session)).toBe(1)
+      const stopped = run(session, { type: 'trackEnded', entryId: session.current!.id })
+      const back = run(stopped, { type: 'setShuffle', value: false, seed: 0 })
+      expect(back.playing).toBe(false)
+      expect(trackNumbers(back.playedInCycle)).toEqual([])
+      expect(trackNumbers(back.queue)).toEqual([2, 3, 4])
+    })
+
+    it.each([0, 1])('restores a removed context row at index %i when shuffle starts before undo', index => {
+      const before = playing(4)
+      const remove = { type: 'removeFromQueue' as const, entryId: before.queue[index]!.id }
+      const removed = run(before, remove)
+      const step = undoStepFor(remove, 'remove', before, removed, 1000)!
+      const shuffled = run(removed, { type: 'setShuffle', value: true, seed: 1 })
+      const restored = applyUndo(shuffled, step, 2000, 'undo')
+      if (typeof restored === 'string') throw new Error(restored)
+      expect(restored.playOrder).toEqual([before.current!, ...before.queue].map(entry => entry.id))
+      expect(run(restored, { type: 'setShuffle', value: false, seed: 0 }).queue).toEqual(before.queue)
+    })
+
+    it('restores the context order when a move to manual is undone after shuffling', () => {
+      const before = playing(6)
+      const move = { type: 'moveInQueue', entryId: before.queue[1]!.id, toList: 'manual', toIndex: 0 } as const
+      const moved = run(before, move)
+      const step = undoStepFor(move, 'move', before, moved, 1000)!
+      const shuffled = run(moved, { type: 'setShuffle', value: true, seed: 1 })
+      const restored = applyUndo(shuffled, step, 2000, 'undo')
+      if (typeof restored === 'string') throw new Error(restored)
+      expect(restored.manual).toEqual([])
+      expect(run(restored, { type: 'setShuffle', value: false, seed: 0 }).queue).toEqual(before.queue)
+    })
+
     it('shuffling then un-shuffling restores collection order', () => {
       let session = playing(12)
       const original = session.queue

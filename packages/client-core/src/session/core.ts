@@ -430,9 +430,13 @@ function advance(s: Session, context: Context, reason: AdvanceReason): Session {
   if (reason === 'ended' && s.repeat === 'one' && s.current && isPlayable(s.current)) {
     // Under a fresh id, from the same list as before.
     const again = { ...s.current, id: nextId() }
+    const rank = s.playOrder.indexOf(s.current.id)
+    const playOrder = rank < 0 ? s.playOrder : s.playOrder.slice()
+    if (rank >= 0) playOrder[rank] = again.id
     return {
       ...s,
       current: again,
+      playOrder,
       positionMs: 0,
       anchorAt: now,
       stalled: isPreparing(again),
@@ -451,7 +455,6 @@ function advance(s: Session, context: Context, reason: AdvanceReason): Session {
   const queued = s.queue.findIndex(isPlayable)
   if (queued >= 0) return { ...startEntry(s, s.queue[queued]!, now, playing, false), manual, queue: s.queue.slice(queued + 1) }
   const queue = s.queue.length ? [] : s.queue
-  const playOrder = s.playOrder.length ? [] : s.playOrder
 
   if (s.repeat === 'all') {
     // The context comes round again; what was queued by hand is not part of it.
@@ -479,16 +482,17 @@ function advance(s: Session, context: Context, reason: AdvanceReason): Session {
         ...startEntry(s, s.autoplayQueue[suggested]!, now, playing, false),
         manual,
         queue,
-        playOrder,
+        playOrder: s.playOrder.length ? [] : s.playOrder,
         autoplayQueue: s.autoplayQueue.slice(suggested + 1),
       }
     }
   }
 
   if (!s.current) return s
-  if (isPreparing(s.current)) return { ...s, manual, queue, playOrder, playing: false }
+  // Stopping in place keeps the context. Shuffle off still needs the last song's rank.
+  if (isPreparing(s.current)) return { ...s, manual, queue, playing: false }
   const positionMs = reason === 'failed' ? 0 : s.current.durationMs || positionAt(s, now)
-  return { ...s, manual, queue, playOrder, playing: false, positionMs, anchorAt: now, stalled: false }
+  return { ...s, manual, queue, playing: false, positionMs, anchorAt: now, stalled: false }
 }
 
 /**
