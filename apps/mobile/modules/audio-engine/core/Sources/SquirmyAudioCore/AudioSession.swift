@@ -52,11 +52,13 @@ final class AudioSessionController: EngineSession {
 
   func deactivate() {
     do {
-      try AVAudioSession.sharedInstance().setActive(false)
+      try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     } catch {
       log("couldn’t deactivate the audio session: \(error.localizedDescription)")
     }
   }
+
+  func invalidateConfiguration() { configured = false }
 
   private func observe() {
     let center = NotificationCenter.default
@@ -68,7 +70,7 @@ final class AudioSessionController: EngineSession {
           let context = note.userInfo?[AVAudioSession.deactivationContextKey] as? AVAudioSession.DeactivationContext
           // Our own deactivation comes through here too.
           guard context?.source == .system else { return }
-          self?.engine?.interruptionBegan()
+          self?.interruptionBegan(reason: context?.interruptionContext?.reason)
         },
         center.addObserver(forName: AVAudioSession.resumptionRecommendationNotification, object: session, queue: nil) { [weak self] note in
           let context = note.userInfo?[AVAudioSession.resumptionContextKey] as? AVAudioSession.ResumptionContext
@@ -81,7 +83,12 @@ final class AudioSessionController: EngineSession {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
+          #if os(iOS)
+          let reason = (note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt).flatMap(AVAudioSession.InterruptionReason.init(rawValue:))
+          self?.interruptionBegan(reason: reason)
+          #else
           self?.engine?.interruptionBegan()
+          #endif
         case .ended:
           let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
           self?.engine?.interruptionEnded(shouldResume: options.contains(.shouldResume))
@@ -98,11 +105,25 @@ final class AudioSessionController: EngineSession {
         self?.report(reason: reason, previous: previous)
       },
       center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: nil) { [weak self] _ in
-        self?.configured = false
-        _ = self?.activate()
         self?.engine?.mediaServicesReset()
       },
     ]
+  }
+
+  private func interruptionBegan(reason: AVAudioSession.InterruptionReason?) {
+    // Now Playing sessions can get a second notification for the same disconnect.
+    // It has no call to wait for, and the new route can already be the car.
+    if reason == .routeDisconnected {
+      report(reason: .oldDeviceUnavailable)
+    } else {
+      engine?.interruptionBegan()
+    }
+  }
+
+  static func disconnectChange(outputs: [AVAudioSession.Port]) -> OutputRoute.Change {
+    // Only continue when the OS already routes audio exclusively to CarPlay.
+    // A missing route or a fallback to the phone still needs to pause.
+    outputs == [.carAudio] ? .carHandoff : .oldDeviceUnavailable
   }
 
   /// The route's kind, rate and latency, which set how far ahead the engine renders and at
@@ -125,7 +146,7 @@ final class AudioSessionController: EngineSession {
     let change: OutputRoute.Change
     switch reason {
     case .oldDeviceUnavailable:
-      change = .oldDeviceUnavailable
+      change = Self.disconnectChange(outputs: ports.map(\.portType))
     case .newDeviceAvailable, .routeConfigurationChange:
       // A group can still appear as a single AirPlay port with the same identity.
       change = .outputsChanged

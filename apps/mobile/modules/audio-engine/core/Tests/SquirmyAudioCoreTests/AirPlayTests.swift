@@ -441,6 +441,7 @@ final class AirPlayTests: XCTestCase {
     init(airPlay: Bool, sampleRate: Double) { route = OutputRoute(airPlay: airPlay, sampleRate: sampleRate) }
     func activate() -> Bool { true }
     func deactivate() {}
+    func invalidateConfiguration() {}
   }
 
   private func makeFile(_ name: String, seconds: Double) throws -> URL {

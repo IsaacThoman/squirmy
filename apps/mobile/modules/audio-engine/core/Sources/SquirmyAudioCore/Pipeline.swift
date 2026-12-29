@@ -170,6 +170,9 @@ final class Pipeline {
   var error: EngineError? {
     lock.lock()
     defer { lock.unlock() }
+    // A completely trimmed stream has no first frame for a gapless transition.
+    // Use the same recovery as a decode failure, including for a direct load.
+    if ended && end == 0 { return EngineError(message: "This track has no audio frames") }
     return failure
   }
 

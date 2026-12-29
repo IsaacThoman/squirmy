@@ -561,6 +561,7 @@ final class EngineTests: XCTestCase {
         return allow
       }
       func deactivate() {}
+      func invalidateConfiguration() {}
     }
 
     var clock: TimeInterval = 100

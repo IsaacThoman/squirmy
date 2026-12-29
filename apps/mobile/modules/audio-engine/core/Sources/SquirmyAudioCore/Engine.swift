@@ -77,7 +77,7 @@ enum EngineEvent {
 /// Where the sound goes, as the audio session describes it.
 struct OutputRoute: Equatable {
   enum Change {
-    case refresh, outputsChanged, oldDeviceUnavailable
+    case refresh, outputsChanged, oldDeviceUnavailable, carHandoff
   }
 
   var airPlay: Bool
@@ -95,6 +95,8 @@ protocol EngineSession: AnyObject {
   func activate() -> Bool
   /// With nothing to play.
   func deactivate()
+  /// Media services discarded the configured category. Reapply it on the next activation.
+  func invalidateConfiguration()
 }
 
 struct EngineConfig {
@@ -278,8 +280,13 @@ final class Engine {
   private var state: EngineState = .idle
   private var wantsPlay = false
   private var holding = false
+  private enum Interruption {
+    case waitingForEnd
+    /// The route was lost or resumption was declined before the held entry arrived.
+    case pauseOnLoad
+  }
+  private var interruption: Interruption?
   private var interruptedEntryId: String?
-  private var systemInterrupted = false
   private var airPlay = false
   private var playbackRate = 1.0
   private var effectiveRate: Double { airPlay ? 1 : playbackRate }
@@ -468,11 +475,11 @@ final class Engine {
       let regrouping = self.airPlay && airPlay && change != .refresh
       if change == .oldDeviceUnavailable && !regrouping { self.doOutputLost() }
       let reset = self.updateRoute(OutputRoute(airPlay: airPlay, sampleRate: sampleRate, latency: latency))
-      // The group can change without a renderer flush or a format change. Give the new
-      // receivers the buffered audio starting at the frame being heard, not the end of the lead.
+      // A new receiver can have the same format but none of the queued audio. The
+      // system can also deactivate the session when Bluetooth hands off to the car.
       let playhead = Int64(self.output.currentFrame())
-      if regrouping, !reset, self.current != nil, self.enqueued > playhead {
-        self.log("AirPlay group changed, requeuing from frame \(playhead)")
+      if regrouping || change == .carHandoff, !reset, self.enqueued > playhead {
+        self.log("output changed, requeuing from frame \(playhead)")
         self.recoverOutput(from: playhead)
       } else {
         self.tick()
@@ -483,6 +490,8 @@ final class Engine {
   func mediaServicesReset() {
     perform(ordered: true) {
       self.log("media services reset")
+      self.session?.invalidateConfiguration()
+      self.resetActivationRetry()
       self.rebuildOutput()
     }
   }
@@ -545,7 +554,6 @@ final class Engine {
     if previous !== slot { previous?.pipeline.release() }
     current = slot
     interruptedEntryId = nil
-    if autoplay { systemInterrupted = false }
     let start = frames(ms: max(0, item.startMs))
     startAt(start)
     wantsPlay = autoplay
@@ -555,6 +563,12 @@ final class Engine {
     state = .loading
     requestDecoding()
     emitStatus(finishingReplacement: true)
+    // A descriptor can arrive well after its Play request. If a call began in the
+    // meantime, give the client an entry to pause without trying to take audio back.
+    if autoplay, let interruption {
+      if interruption == .waitingForEnd { interruptedEntryId = slot.entryId }
+      return systemPause(slot)
+    }
     tick()
   }
 
@@ -599,9 +613,10 @@ final class Engine {
       rebuildOutput()
       guard state != .error else { return }
     }
+    // A fresh Play can end an interruption that the system never paired with an end.
+    interruptedEntryId = nil
+    interruption = nil
     if state == .loading {
-      interruptedEntryId = nil
-      systemInterrupted = false
       let changed = !wantsPlay
       wantsPlay = true
       if changed { emitStatus() }
@@ -609,10 +624,6 @@ final class Engine {
       return
     }
     guard state != .playing, state != .buffering else { return }
-    interruptedEntryId = nil
-    // The system may never say an interruption ended (another app kept the audio); the
-    // user's play is the end of it.
-    systemInterrupted = false
     if state == .ended {
       // Playing an entry that ended starts it over, as a player's play button does.
       restart()
@@ -686,7 +697,11 @@ final class Engine {
     guard hold != holding else { return }
     holding = hold
     log(hold ? "holding the audio session" : "audio session released")
+    // A new playback request while preparing is the equivalent of Play. An existing
+    // hold must stay quiet throughout the interruption.
+    if !hold && interruption == .pauseOnLoad { interruption = nil }
     if current == nil {
+      if hold { interruption = nil }
       restart()
       if !hold { session?.deactivate() }
     }
@@ -696,7 +711,7 @@ final class Engine {
   private func doInterruptionBegan() {
     advance()
     resetActivationRetry()
-    systemInterrupted = true
+    interruption = .waitingForEnd
     log("interrupted")
     guard let current, wantsPlay else { return tick() }
     interruptedEntryId = current.entryId
@@ -704,8 +719,9 @@ final class Engine {
   }
 
   private func doInterruptionEnded(_ shouldResume: Bool) {
+    guard interruption == .waitingForEnd else { return }
     resetActivationRetry()
-    systemInterrupted = false
+    interruption = !shouldResume && holding && current == nil ? .pauseOnLoad : nil
     let entryId = interruptedEntryId
     interruptedEntryId = nil
     log("interruption ended\(shouldResume ? ", should resume" : "")")
@@ -717,6 +733,7 @@ final class Engine {
     advance()
     interruptedEntryId = nil
     log("output lost")
+    if current == nil && holding { interruption = .pauseOnLoad }
     guard let current, wantsPlay else { return }
     systemPause(current)
   }
@@ -724,9 +741,15 @@ final class Engine {
   private func systemPause(_ slot: Slot) {
     wantsPlay = false
     buffering = false
-    if state == .playing || state == .buffering { setState(.paused) }
-    tick()
+    // Keep waiting for the first frames at the load position, as for a paused seek.
+    if state == .loading { seeking = true }
+    state = .paused
+    runClock()
+    // Leaving loading makes SessionClient reconcile the engine. Deliver the pause
+    // command first so it sees a paused session and a paused engine together.
     emit(.interrupted(entryId: slot.entryId))
+    emitStatus()
+    tick()
   }
 
   // MARK: - The feed loop
@@ -826,6 +849,7 @@ final class Engine {
   }
 
   private func fail(_ slot: Slot, _ error: EngineError) {
+    interruptedEntryId = nil
     wantsPlay = false
     buffering = false
     seeking = false
@@ -922,7 +946,7 @@ final class Engine {
           (state == .loading || seeking) && (slot.pipeline.isOpen || renderFormat == nil || renderFormat == .pcm)
       } ?? false
       let holdingOnly = current == nil && holding
-      guard (waitingToSound || holdingOnly) && !systemInterrupted && enqueued < playhead + silenceLead else { break }
+      guard (waitingToSound || holdingOnly) && interruption == nil && enqueued < playhead + silenceLead else { break }
       let count = config.chunkFrames / 4
       limiter.reset()
       equalizer.reset()
@@ -1295,7 +1319,7 @@ final class Engine {
     let playhead = Int64(output.currentFrame())
     let sounding = current != nil && wantsPlay && !buffering &&
       (state == .playing || state == .buffering || state == .loading)
-    let shouldRun = !systemInterrupted && (sounding || (current == nil && holding))
+    let shouldRun = interruption == nil && (sounding || (current == nil && holding))
     let rate = sounding ? Float(effectiveRate) : 1
     if shouldRun, output.rate == 0, (replayFrame ?? enqueued) > playhead {
       if let current, sounding, state != .loading, !seeking, starving(current, playhead: playhead) {
@@ -1785,7 +1809,7 @@ final class Engine {
   private func log(_ message: String) { listener?(.log(message)) }
 
   private var shouldTick: Bool {
-    if !wantsPlay && !holding && output.rate == 0 && editFlush == nil && replayFrame == nil && !seeking &&
+    if !wantsPlay && (!holding || interruption != nil) && output.rate == 0 && editFlush == nil && replayFrame == nil && !seeking &&
        (state == .idle || state == .paused || state == .ended || state == .error) {
       return false
     }
