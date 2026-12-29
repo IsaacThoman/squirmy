@@ -81,9 +81,12 @@ async function readLists(buster: string): Promise<string[]> {
  * Fills `queryClient` with the saved lists when they belong to `buster`: what the first
  * screen shows. Never rejects, since the splash screen waits for it.
  */
-export async function restoreCache(queryClient: QueryClient, buster: string): Promise<void> {
+export async function restoreCache(queryClient: QueryClient, buster: string, cancelled?: () => boolean): Promise<void> {
   try {
-    for (const line of await readLists(buster)) hydrateSaved(queryClient, line);
+    const lists = await readLists(buster);
+    // Back can abandon a login and open another account while SQLite is reading.
+    if (cancelled?.()) return;
+    for (const line of lists) hydrateSaved(queryClient, line);
   } catch {
     // Nothing saved can be read: the screens load as they do on a first launch.
   }

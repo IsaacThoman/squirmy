@@ -148,6 +148,8 @@ type AccountContextValue = {
   /** The accounts signed in to on this device, the one in use first. */
   accounts: AccountChoice[];
   connect: (server: Server) => void;
+  /** Aborted as soon as this sign-in is abandoned, even if the next one uses the same server. */
+  loginSignal: AbortSignal;
   cancelLogin: () => void;
   activate: (server: Server, token: string, user: User) => Promise<void>;
   /**
@@ -335,17 +337,18 @@ export function AccountProvider({ children }: PropsWithChildren) {
   const login = useLoginLifetime();
   const value = useMemo<AccountContextValue>(() => {
     // Whatever is cached may belong to whoever signed in before; the account's own saved library comes back.
-    const open = async (user: { id: string }, url = server?.url) => {
+    const open = async (user: { id: string }, url = server?.url, cancelled?: () => boolean) => {
       if (Platform.OS === 'android') Keyboard.dismiss();
       stopRestoring();
       clearHandoffs();
       clearPrefetchQueue();
       queryClient.clear();
       pagesRead.current = null;
-      if (url) await restoreCache(queryClient, accountKey(url, user.id));
+      if (url) await restoreCache(queryClient, accountKey(url, user.id), cancelled);
     };
     const activate = async (target: Server, next: string | null, user: User) => {
       if (switching.current || current !== currentRef.current) return;
+      login.cancel();
       switching.current = true;
       try {
         if (current) release();
@@ -376,14 +379,16 @@ export function AccountProvider({ children }: PropsWithChildren) {
         await open(response.user);
         dispatch({ type: 'signedIn', token: response.token, user: response.user });
       },
-      ...loginActions(server, api, async (target, next, user, cancelled) => {
-        if (login.signal.aborted || cancelled?.() || switching.current) return;
-        await open(user, target.url);
-        if (login.signal.aborted || cancelled?.()) return;
+      ...loginActions(server, api, login.signal, async (target, next, user, cancelled) => {
+        const abandoned = () => login.signal.aborted || Boolean(cancelled?.());
+        if (abandoned() || switching.current) return;
+        await open(user, target.url, abandoned);
+        if (abandoned()) return;
         if (state.status === 'connect') dispatch({ type: 'connected', server: target });
         dispatch({ type: 'signedIn', token: next, user, server: target });
       }),
       activate,
+      loginSignal: login.signal,
       cancelLogin: login.cancel,
       signOut: () => {
         // Best effort: the server may be unreachable, and the token is dropped here either way.
@@ -405,6 +410,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
         dispatch({ type: 'deleted' });
       },
       addAccount: () => {
+        login.cancel();
         if (current) {
           setAddingFrom(current);
           release();
@@ -449,7 +455,7 @@ function useLoginLifetime() {
 type Complete = (server: Server, token: string, user: User, cancelled?: () => boolean) => Promise<void>;
 
 /** Sign-in can target a new server without replacing the account playing beneath the sheet. */
-function loginActions(server: Server | null, api: Api | null, complete: Complete): Pick<AccountContextValue,
+function loginActions(server: Server | null, api: Api | null, loginSignal: AbortSignal, complete: Complete): Pick<AccountContextValue,
   'linkPlex' | 'quickConnect' | 'signIn' | 'signInWithPasskey' | 'signInWithSso' | 'signInWithCode' | 'signUp'> {
   // A second Jellyfin or Emby login on the same DeviceId revokes the first library's token.
   const mediaDeviceId = () => server?.external?.deviceId ?? randomUUID();
@@ -464,7 +470,7 @@ function loginActions(server: Server | null, api: Api | null, complete: Complete
         void apiFor(target.url, auth.token, requestTimeoutMs, undefined, undefined, auth.account).auth.logout().catch(() => undefined);
       }
     };
-    if (signal?.aborted) return cancel();
+    if (loginSignal.aborted || signal?.aborted) return cancel();
     const libraries = auth.account.libraries ?? [];
     const select = async (libraryId?: string, check?: AbortSignal) => {
       if (opening || cancelled) return;
@@ -568,10 +574,11 @@ export function AddAccountProvider({ children, close }: PropsWithChildren<{ clos
     return {
       ...account, state, api, accounts: [],
       connect: target => dispatch({ type: 'connected', server: target }),
-      addAccount: () => dispatch({ type: 'switchServer' }),
+      addAccount: () => { login.cancel(); dispatch({ type: 'switchServer' }); },
+      loginSignal: login.signal,
       cancelLogin: login.cancel,
       cancelAdd: () => { login.cancel(); close(); },
-      ...loginActions(server, api, async (target, token, user, cancelled) => {
+      ...loginActions(server, api, login.signal, async (target, token, user, cancelled) => {
         if (!login.signal.aborted && !cancelled?.()) await account.activate(target, token, user);
       }),
     };

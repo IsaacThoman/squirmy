@@ -189,7 +189,7 @@ describe('AccountProvider', () => {
     }
   });
 
-  it.each(['cancel', 'back', 'success'])('isolates an Add Account sheet through %s', async outcome => {
+  it.each(['cancel', 'back', 'change server', 'success'])('isolates an Add Account sheet through %s', async outcome => {
     const close = vi.fn();
     const result = Promise.withResolvers<{ user: User; token: string }>();
     mocks.login.mockReturnValueOnce(result.promise);
@@ -206,10 +206,8 @@ describe('AccountProvider', () => {
       const attempt = view.result.current.signIn('bob', 'secret');
       await waitFor(() => expect(mocks.login).toHaveBeenCalled());
       if (outcome === 'cancel') act(() => view.result.current.cancelAdd?.());
-      if (outcome === 'back') act(() => {
-        view.result.current.cancelLogin();
-        view.result.current.addAccount();
-      });
+      if (outcome === 'back') act(() => view.result.current.cancelLogin());
+      if (outcome === 'change server') act(() => view.result.current.addAccount());
       await act(async () => {
         result.resolve({ user: userB, token: 'token-b' });
         await attempt;
@@ -334,6 +332,12 @@ describe('AccountProvider', () => {
       expect(fetch).toHaveBeenCalledWith(serverA.url + '/Sessions/Logout', expect.objectContaining({ method: 'POST' }));
       await view.result.current.signIn('alice', 'password');
       expect(mocks.loginExternal.mock.calls[0]![1].deviceId).not.toBe(mocks.loginExternal.mock.calls[1]![1].deviceId);
+
+      fetch.mockClear();
+      const late = view.result.current.signIn('alice', 'password');
+      act(() => view.result.current.addAccount());
+      expect(await late).toBeUndefined();
+      expect(fetch).toHaveBeenCalledWith(serverA.url + '/Sessions/Logout', expect.objectContaining({ method: 'POST' }));
     } finally {
       view.unmount();
     }
