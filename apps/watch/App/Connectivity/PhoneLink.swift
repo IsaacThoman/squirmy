@@ -33,6 +33,8 @@ final class PhoneLink: NSObject {
   @ObservationIgnored var onCommand: ((PhoneCommand) -> Void)?
   @ObservationIgnored private var session: WCSession? { WCSession.isSupported() ? WCSession.default : nil }
   @ObservationIgnored private var inbox = PhoneLink.savedInbox()
+  /// Account restoration can finish before WatchConnectivity activates.
+  @ObservationIgnored private var pendingReceipts: [String: Delivery] = [:]
   /// The latest `watch.status`: sent again when the session activates, in case it was not yet.
   @ObservationIgnored private var status: [String: Any]?
   /// Serialized semantic snapshot of the last `watch.status` sent (before `sentAt`).
@@ -133,10 +135,19 @@ final class PhoneLink: NSObject {
 
   /// The watch has applied, durably held, or declined the command. Transport delivery alone cannot say which.
   func acknowledge(_ command: PhoneCommand, _ result: Delivery) {
-    guard let id = command.deliveryId, let session, session.activationState == .activated else { return }
-    let receipt = ["t": "watch.delivery", "deliveryId": id, "result": result.rawValue]
-    session.transferUserInfo(receipt)
-    if session.isReachable { session.sendMessage(receipt, replyHandler: nil, errorHandler: nil) }
+    guard let id = command.deliveryId else { return }
+    pendingReceipts[id] = result
+    sendReceipts()
+  }
+
+  private func sendReceipts() {
+    guard let session, session.activationState == .activated else { return }
+    for (id, result) in pendingReceipts {
+      let receipt = ["t": "watch.delivery", "deliveryId": id, "result": result.rawValue]
+      session.transferUserInfo(receipt)
+      if session.isReachable { session.sendMessage(receipt, replyHandler: nil, errorHandler: nil) }
+    }
+    pendingReceipts.removeAll()
   }
 
   /**
@@ -291,10 +302,13 @@ final class PhoneLink: NSObject {
   }
 
   /// The downloads asked for while signed out, now that `accountKey` signed in.
-  func takeWaiting(accountKey: String) -> [PhoneCommand] {
-    let commands = inbox.release(accountKey: accountKey)
-    saveInbox()
-    return commands
+  func downloadsForSignIn(accountKey: String) -> [PhoneCommand] {
+    let downloads = inbox.downloadsForSignIn(accountKey: accountKey)
+    if !downloads.ignored.isEmpty {
+      saveInbox()
+      for command in downloads.ignored { acknowledge(command, .ignored) }
+    }
+    return downloads.pending
   }
 
   private static func savedInbox() -> PhoneInbox {
@@ -308,6 +322,7 @@ final class PhoneLink: NSObject {
   /// Forgets what waited and what was taken (the DEBUG `SQUIRMY_RESET`).
   func reset() {
     inbox = PhoneInbox()
+    pendingReceipts.removeAll()
     lastPublishedStatus = nil
     UserDefaults.standard.removeObject(forKey: Self.inboxKey)
   }
@@ -348,6 +363,7 @@ extension PhoneLink: WCSessionDelegate {
       guard let self else { return }
       self.refresh()
       self.publishStatus()
+      self.sendReceipts()
       if !sendable.value.isEmpty { self.received(sendable.value) }
       self.wakeWaiters()
     }

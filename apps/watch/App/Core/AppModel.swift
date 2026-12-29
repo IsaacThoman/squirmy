@@ -228,7 +228,7 @@ final class AppModel {
       await previous?.value
       guard generation == accountGeneration else { return }
       var retry = false
-      for command in recordedPhoneInbox.waiting where command.accountKey == accountKey {
+      for command in phone.downloadsForSignIn(accountKey: accountKey) {
         guard generation == accountGeneration else { return }
         guard case .download(let kind, let id, let title) = command.action else { continue }
         do {

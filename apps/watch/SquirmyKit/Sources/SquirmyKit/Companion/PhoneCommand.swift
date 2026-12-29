@@ -92,12 +92,12 @@ public struct PhoneInbox: Codable, Sendable, Equatable {
     }
   }
 
-  /// The downloads that waited for `accountKey`, oldest first. Those for other accounts are
-  /// forgotten: the watch takes downloads only for the account it uses.
-  public mutating func release(accountKey: String) -> [PhoneCommand] {
-    let mine = waiting.filter { $0.accountKey == accountKey }
-    waiting = []
-    return mine
+  /// Keep this account’s requests until each download is committed. Tell the phone which
+  /// requests were cancelled by signing in to a different account.
+  mutating func downloadsForSignIn(accountKey: String) -> (pending: [PhoneCommand], ignored: [PhoneCommand]) {
+    let ignored = waiting.filter { $0.accountKey != accountKey }
+    waiting.removeAll { $0.accountKey != accountKey }
+    return (waiting, ignored)
   }
 }
 
