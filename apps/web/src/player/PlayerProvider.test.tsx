@@ -65,6 +65,26 @@ describe('PlayerProvider', () => {
     expect(within(next).queryByRole('button', { name: 'Play Soft Signal' })).toBeNull()
   })
 
+  it('stops the queue countdown when a remote addition has no summary', async () => {
+    const { services, socket, api } = fakeServices()
+    const current = track('night-swimming')
+    socket.session.current = { id: 'first', trackId: current.id, albumId: current.album!.id, durationMs: 200_000, state: 'ready' }
+    socket.session.positionMs = 195_000
+    socket.session.repeat = 'one'
+    socket.session.sleepTimer = { kind: 'queue' }
+    renderWithApp(<AppRoutes />, '/', services)
+    const bar = within(await screen.findByRole('region', { name: 'Player' }))
+    expect(await bar.findByRole('button', { name: 'Sleep timer, 5 seconds left' })).toHaveTextContent('0:05')
+
+    api.catalog.trackSummaries.mockRejectedValue(new TypeError('Connection lost'))
+    const next = track('soft-signal')
+    act(() => socket.serverApply({
+      type: 'enqueue', placement: 'last', tracks: [{ trackId: next.id, albumId: next.album!.id, durationMs: next.durationMs }],
+    }))
+    await waitFor(() => expect(api.catalog.trackSummaries).toHaveBeenCalled())
+    expect(bar.getByRole('button', { name: /Sleep timer/ })).toHaveAccessibleName('Sleep timer, end of queue')
+  })
+
   it('retries unresolved summaries when the queue is reopened', async () => {
     const { services, socket, api } = fakeServices()
     const song = track('soft-signal')
