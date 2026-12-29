@@ -218,9 +218,24 @@ await step('transport', async () => {
   check('seeking moves the audio', landed(seek), `${seek[0]} ms, audio at ${seek[1]} ms`)
   await transport(page, 'Play').click()
   check('play resumes', await advancing(page))
+  await page.getByRole('link', { name: 'Home', exact: true }).click()
+  await page.waitForURL(url => url.pathname === '/')
   await transport(page, 'Next').click()
-  await page.getByRole('link', { name: 'Soft Signal', exact: true }).waitFor()
+  await page.getByRole('region', { name: 'Player' }).getByRole('link', { name: 'Soft Signal', exact: true }).waitFor()
   check('next moves on', await advancing(page))
+  await transport(page, 'Pause').click()
+  await page.goBack()
+  await page.waitForURL(`**/album/${blueHour.id}`)
+  // page.title() reads the DOM, which can be correct while the tab still names the previous song.
+  const session = await page.context().newCDPSession(page)
+  try {
+    const expected = 'Soft Signal · Mira Vale'
+    const tab = await until(async () => (await session.send('Target.getTargetInfo')).targetInfo.title, title => title === expected)
+    check('Back keeps the paused song in the browser tab', tab === expected && await page.title() === expected, tab)
+  } finally {
+    await session.detach()
+  }
+  await transport(page, 'Play').click()
   await transport(page, 'Previous').click()
   await page.getByRole('link', { name: 'Night Swimming', exact: true }).waitFor()
   check('previous goes back', await advancing(page))
