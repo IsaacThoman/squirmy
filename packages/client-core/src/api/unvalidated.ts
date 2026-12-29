@@ -694,8 +694,8 @@ export function buildApiClient(options: Omit<ApiClientOptions, 'validate'>, hook
       unlike: (type: LikeEntityType, entityId: string) => send<UnlikeResponse>('userdata.unlike', 'DELETE', `/me/likes/${type}/${id(entityId)}`),
       /** The user's 1 to 5 stars for a track, album or artist; 0 removes them. */
       rate: (type: RatingEntityType, entityId: string, rating: number) => send<Ok>('userdata.rate', 'PUT', `/me/ratings/${type}/${id(entityId)}`, { rating } satisfies RatingRequest),
-      likes: <T extends LikeEntityType>(type: T, query: Partial<PageQuery> = {}) =>
-        get<Page<LikedItems[T]>>('userdata.likes', `/me/likes/${type}`, query, undefined, type),
+      likes: <T extends LikeEntityType>(type: T, query: Partial<PageQuery> = {}, callOptions?: CallOptions) =>
+        get<Page<LikedItems[T]>>('userdata.likes', `/me/likes/${type}`, query, callOptions, type),
       /** Pins an item to the top of the Library's All, on every device; Liked Songs by `LIKED_SONGS_ID`. */
       pin: (kind: LibraryPinKind, entityId: string) => send<Ok>('userdata.pin', 'PUT', `/me/pins/${kind}/${id(entityId)}`),
       unpin: (kind: LibraryPinKind, entityId: string) => send<Ok>('userdata.unpin', 'DELETE', `/me/pins/${kind}/${id(entityId)}`),
