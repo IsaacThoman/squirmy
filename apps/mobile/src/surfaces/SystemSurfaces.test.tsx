@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { getCarPlayState, publishCarPlayState } from '../carplay/state';
 import { useHome } from '../data/queries';
 import { ChangeRefetch } from '../data/refetchThrottle';
 import { isShownQuery, ownQuery } from '../screenVisibility';
@@ -718,9 +719,11 @@ it('writes fresh live runtime state after a widget button intent before answerin
   }
 });
 
-it('flushes pending widget snapshots when the app enters the background', async () => {
+it.each(['app background', 'CarPlay deactivation', 'covered CarPlay disconnect'])('flushes pending widget snapshots on %s', async event => {
   fake.native.hasWidgets = true;
   fake.accountStatus = 'signedIn';
+  const initial = getCarPlayState();
+  publishCarPlayState({ ...initial, connected: true, active: event !== 'covered CarPlay disconnect' });
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
   client.setQueryData(queryKeys.home(), { sections: [] });
   const root = createRoot(document.createElement('div'));
@@ -728,13 +731,17 @@ it('flushes pending widget snapshots when the app enters the background', async 
     await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
     expect(fake.native.setSnapshot).not.toHaveBeenCalled();
 
-    // App goes to background before the 400ms debounce timer fires: must flush immediately.
+    // CarPlay can go away without another AppState event on a locked phone.
     await act(async () => {
-      fake.appStateListener?.('background');
+      if (event === 'app background') fake.appStateListener?.('background');
+      else publishCarPlayState({ ...initial, connected: event === 'CarPlay deactivation' });
     });
+    expect(fake.native.setSnapshot).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
     expect(fake.native.setSnapshot).toHaveBeenCalledTimes(1);
   } finally {
     act(() => root.unmount());
+    publishCarPlayState(initial);
   }
 });
 
