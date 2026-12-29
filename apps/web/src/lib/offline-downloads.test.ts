@@ -221,6 +221,50 @@ describe('offline downloads', () => {
     expect([...responses.keys()]).toEqual(['/.squirmy-offline-audio/bob/kept'])
   })
 
+  it('keeps audio downloaded by another tab between loading and idle cleanup', async () => {
+    const { storage, download } = setup()
+    let revision = 0
+    storage.readRevision = async () => revision
+    const idle = new OfflineDownloadStore('alice', storage)
+    await idle.load()
+    await download(single)
+    revision++
+    await idle.reconcile()
+
+    const saved = downloadedTrack(await storage.read(), song.id)!
+    expect(await (await idle.audio(saved))?.text()).toBe('music')
+    expect(downloadedTrack(idle.getIndex(), song.id)).toEqual(saved)
+  })
+
+  it('does not evict a replacement download after a cache miss on an older copy', async () => {
+    const { store, storage, download } = setup()
+    await download(single)
+    const stale = new OfflineDownloadStore('alice', storage)
+    await stale.load()
+    const original = downloadedTrack(stale.getIndex(), song.id)!
+    await store.removeTrack(song)
+    await download(single)
+    const replacement = downloadedTrack(store.getIndex(), song.id)!
+    expect(replacement.cacheKey).not.toBe(original.cacheKey)
+
+    await stale.evictMissing(original)
+    expect(downloadedTrack(await storage.read(), song.id)).toEqual(replacement)
+  })
+
+  it('keeps a valid download when Cache Storage temporarily fails to read it', async () => {
+    const { store, cache, download } = setup()
+    await download(single)
+    const remote = vi.fn(async () => descriptor)
+    const resolver = new OfflinePlayback(store)
+    cache.match.mockRejectedValueOnce(new Error('Temporary read failure'))
+    await expect(resolver.resolve(request, remote, false)).resolves.toEqual(descriptor)
+    await store.load()
+    const saved = downloadedTrack(store.getIndex(), song.id)
+    expect(saved).toBeDefined()
+    expect(await (await store.audio(saved!))?.text()).toBe('music')
+    resolver.dispose()
+  })
+
   it('resolves a Blob URL without a network request and falls back online after removal', async () => {
     const { store, download } = setup()
     await download(single)
@@ -374,6 +418,10 @@ describe('offline downloads', () => {
     expect(readLyricsSpy).toHaveBeenCalledOnce()
     // Subsequent peek is synchronous from memory cache.
     expect(restored.peekLyrics(restoredSong)).toEqual(lyricsFor(song.id))
+
+    readSpy.mockClear()
+    await restored.reconcile()
+    expect(readSpy).not.toHaveBeenCalled()
 
     // Focus sync without BroadcastChannel checks only the revision integer (no full read!).
     vi.stubGlobal('BroadcastChannel', undefined)
