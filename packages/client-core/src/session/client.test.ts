@@ -4796,19 +4796,35 @@ describe('SessionClient per-request command tracking', () => {
     expect(server.session).toMatchObject({ playing: false, positionMs: resumed ? 3000 : 1000 })
   })
 
-  it('keeps a newer position from another device even if the stopped snapshot was saved later', async () => {
+  it.each(['idle', 'pause', 'play then pause'])('keeps a newer remote seek when saving a stopped player later (%s)', async action => {
     const { client, transport, server } = await playingHere()
     await vi.advanceTimersByTimeAsync(1000)
     client.dispose()
     transport.disconnect()
     client.start()
-    await vi.advanceTimersByTimeAsync(5000)
+    await vi.advanceTimersByTimeAsync(1000)
+    if (action === 'play then pause') {
+      client.dispatch({ type: 'play' })
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    if (action !== 'idle') client.dispatch({ type: 'pause' })
+    await vi.advanceTimersByTimeAsync(2000)
     server.apply({ type: 'pause' }, WEB)
     server.apply({ type: 'seek', positionMs: 75_000 }, WEB)
     await vi.advanceTimersByTimeAsync(10_000)
     const restored = setup({ restore: client.save(), server })
     await restored.settle()
     expect(server.session).toMatchObject({ playing: false, positionMs: 75_000 })
+    expect(restored.client.getPositionMs()).toBe(75_000)
+  })
+
+  it('ignores a stopped timestamp on a snapshot that is already paused', async () => {
+    const { client, server, settle } = await playingHere()
+    client.dispatch({ type: 'pause' })
+    await settle()
+    const saved = { ...client.save(), stoppedAt: server.now() - 1000 }
+    const restored = setup({ restore: saved, server, connect: false })
+    expect(restored.client.save().pending).toEqual([])
   })
 
   it('does not freeze playback on another device when this client stops', async () => {

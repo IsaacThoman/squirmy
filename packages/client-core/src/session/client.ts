@@ -1015,7 +1015,8 @@ export class SessionClient {
       return parsed ? [{ ...pending, command: parsed, sentEpoch: null, restored: true }] : []
     })
     // Reconstruct the local clock without changing the last confirmed server snapshot.
-    const stoppedAt = Number.isFinite(saved.stoppedAt) && this.player && state.activeDeviceId === this.device.id ? saved.stoppedAt : undefined
+    const stoppedAt = this.player && state.playing && state.activeDeviceId === this.device.id && Number.isFinite(saved.stoppedAt)
+      ? saved.stoppedAt : undefined
     const savedSession = this.rebase(stoppedAt)
     // Automatic reclaims and seeks describe the previous process's live player.
     const hasEngineCommands = this.pending.some(item => item.engineEntry)
@@ -1024,12 +1025,11 @@ export class SessionClient {
     const playingHere = (session.playing || stoppedAt !== undefined) && session.activeDeviceId === this.device.id
     if (playingHere || (savedSession.playing && savedSession.activeDeviceId === this.device.id)) {
       const pause: Pending = { commandId: this.newCommandId(), command: { type: 'pause' }, at: saved.savedAt, ackVersion: null, sentEpoch: null, restored: true }
+      // A stopped position dates from the last pause, even if we saved it after a remote seek.
+      const savedAt = stoppedAt !== undefined && !session.playing ? session.anchorAt : saved.savedAt
+      this.restored = { initial: new Set(this.pending), pause, version: saved.version, savedAt }
       // A dropped reclaim may have reached the server. In that case only pause if the
       // first hello confirms playback here, without seeking or claiming an idle output.
-      // Saving a stopped player later doesn't make its position newer than a remote seek.
-      const savedAt = stoppedAt !== undefined && !this.pending.some(item => PLAYBACK_COMMANDS.has(item.command.type))
-        ? stoppedAt : saved.savedAt
-      this.restored = { initial: new Set(this.pending), pause, version: saved.version, savedAt }
       if (playingHere) {
         const positionMs = positionAt(savedSession, saved.savedAt)
         const seek: Pending = { ...pause, commandId: this.newCommandId(), command: { type: 'seek', positionMs } }
