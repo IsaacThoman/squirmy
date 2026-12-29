@@ -76,7 +76,9 @@ export function startSpeaker(options: SpeakerOptions): Speaker {
       // held to each song's peak and never turns a song up.
       canBoost: false,
       limiter: false,
-      systemVolume: Boolean(options.mixer),
+      // Keep volume out of each entry's gain. The speaker writes the next song to
+      // the sink before SessionClient can update its gain at the gapless boundary.
+      systemVolume: true,
       resolvePlayback: entry => api.streaming.playback(entry.trackId, {
         albumId: entry.albumId ?? undefined, quality, codecs: SPEAKER_CODECS, containers: 'fmp4', engine: 'native',
       }).then(descriptor => ({ ...descriptor, cacheKey: null })),
@@ -170,6 +172,8 @@ export function startSpeaker(options: SpeakerOptions): Speaker {
       volume = next
       mixer.set(next)
     }))
+  } else {
+    cleanup.push(client.subscribe(() => engine.setVolume(client.getSnapshot().session.volumes[device.id] ?? 1)))
   }
 
   const discord = options.discord

@@ -91,6 +91,7 @@ export class PcmEngine implements PlayerEngine {
   private state: EngineState = 'idle'
   private loaded: Item | null = null
   private preloaded: Item | null = null
+  private volume = 1
   private autoplay = false
   private timer: ReturnType<typeof setInterval> | null = null
 
@@ -216,6 +217,11 @@ export class PcmEngine implements PlayerEngine {
 
   setGain(gain: number): void {
     if (this.loaded) this.loaded.gain = gain
+  }
+
+  /** Software volume applies to the whole output, including frames written ahead for the next song. */
+  setVolume(volume: number): void {
+    this.volume = volume
   }
 
   stop(): void {
@@ -481,7 +487,7 @@ export class PcmEngine implements PlayerEngine {
       else item.chunks.shift()
       const frames = framesIn(head, format)
       item.frames -= frames
-      const output = applyGain(head, format, item.gain, item.fade)
+      const output = applyGain(head, format, item.gain * this.volume, item.fade)
       this.segments.push({ item, trackFrame: item.writeFrame, frames, outStart: this.written, pcm: head, output })
       item.writeFrame += frames
       this.written += frames
