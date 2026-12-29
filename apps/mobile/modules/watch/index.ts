@@ -43,7 +43,7 @@ export type WatchState = {
   deliveries?: WatchDelivery[];
 };
 
-/** A request from the watch for JavaScript: `signIn.approve` or `phone.wake`. */
+/** The watch asks JavaScript for `signIn.approve` (userCode and, on newer watches, accountKey) or `phone.wake`. */
 export type WatchRequest = { id: string; message: { t: string } & Record<string, unknown> };
 
 /** `phone.context`: the account the phone uses, sent whenever it changes. */

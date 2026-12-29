@@ -66,6 +66,7 @@ final class PhoneLink: NSObject {
       case .refused(let reason):
         switch reason {
         case "signed_out": "Sign in to Squirmy on your iPhone first."
+        case "account_changed": "The account on your iPhone changed. Try again."
         default: "Your iPhone couldn’t do that. Try again."
         }
       }
@@ -106,9 +107,9 @@ final class PhoneLink: NSObject {
     return PhoneServer(serverURL: server, userId: userId, username: reply["username"] as? String ?? "", displayName: reply["displayName"] as? String)
   }
 
-  /// `signIn.approve`: the phone approves the watch's pairing code with its own session.
-  func approve(userCode: String) async throws {
-    _ = try await send(["t": "signIn.approve", "userCode": userCode])
+  /// `signIn.approve`: use the same account the phone named in `signIn.server`.
+  func approve(userCode: String, accountKey: String) async throws {
+    _ = try await send(["t": "signIn.approve", "userCode": userCode, "accountKey": accountKey])
   }
 
   /// `phone.wake`: the phone connects its playback session, so it shows up as a device to play on.

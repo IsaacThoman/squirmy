@@ -89,6 +89,23 @@ struct PhoneCommandTests {
   }
 }
 
+@Suite("phone pairing")
+struct PhonePairingTests {
+  @Test func rejectsOnlyAnUnexpectedPhoneAccountAndDiscardsItsNewToken() throws {
+    let server = try #require(URL(string: "http://music.local:4747"))
+    let expected = AuthResponse(user: User(id: "u1", username: "one"), token: "new-one")
+    let other = AuthResponse(user: User(id: "u2", username: "two"), token: "new-two")
+    var discarded: [String] = []
+    let accepted = expected.checkedPairingSession(on: server, phoneAccountKey: me) { discarded.append($0) }
+    let rejected = other.checkedPairingSession(on: server, phoneAccountKey: me) { discarded.append($0) }
+    let manual = other.checkedPairingSession(on: server, phoneAccountKey: nil) { discarded.append($0) }
+    #expect(accepted == expected)
+    #expect(rejected == nil)
+    #expect(manual == other)
+    #expect(discarded == ["new-two"])
+  }
+}
+
 @Suite("account key")
 struct AccountKeyTests {
   /// The iPhone app writes `serverUrl|userId` with its server's address as it keeps it.

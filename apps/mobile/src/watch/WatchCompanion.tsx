@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Watch from '../../modules/watch';
 import { useAccount } from '../account/AccountProvider';
+import { accountKey } from '../account/accounts';
 import { clientDevice } from '../account/storage';
 import { useRealtime } from '../data/realtime';
 import { useSessionRuntime, useSessionSelection } from '../playback';
@@ -57,8 +58,9 @@ function Companion({ native }: { native: Native }) {
   }, [native, signedInKeys, state.status]);
 
   // Requests read the app as it is when they run, not as it was when they arrived.
-  const live = useRef({ state, api, runtime, device, connection });
-  live.current = { state, api, runtime, device, connection };
+  const key = account && api ? accountKey(account.serverUrl, account.userId) : null;
+  const live = useRef({ state, key, api, runtime, device, connection });
+  live.current = { state, key, api, runtime, device, connection };
   const [waiters] = useState(() => new Waiters());
   useEffect(() => waiters.notify());
 
@@ -73,10 +75,8 @@ function Companion({ native }: { native: Native }) {
     };
     const subscription = native.addListener('onRequest', ({ id, message }) => {
       void answerWatch(message, {
-        signedIn: async () => {
-          await waiters.until(() => live.current.state.status !== 'restoring', startWaitMs);
-          return live.current.state.status === 'signedIn' && !live.current.state.server.external && live.current.api !== null;
-        },
+        waitForRestore: () => waiters.until(() => live.current.state.status !== 'restoring', startWaitMs),
+        accountKey: () => live.current.key,
         lookup: code => live.current.api!.auth.lookupTvPairing({ code }),
         approve: (pairing, code) => live.current.api!.auth.approveTvPairing({ id: pairing, code }),
         wake,
