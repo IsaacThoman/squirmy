@@ -51,6 +51,7 @@ const ActionsContext = createContext<SidebarActions | null>(null);
 function returnFocus() {
   const target = focusMemory.last;
   requestAnimationFrame(() => {
+    if (focusMemory.last !== target) return;
     try {
       target?.requestTVFocus?.();
     } catch {
@@ -262,7 +263,7 @@ export function SidebarPanel() {
   // Keep Right inside the panel until we can restore the page's actual focus. Otherwise
   // UIKit can first land on a different cover behind the panel, overwriting focusMemory.
   useTVEventHandler(event => {
-    if (visible && event.eventType === 'right') {
+    if (visible && (event.eventType === 'right' || event.eventType === 'swipeRight')) {
       chrome?.setOpen(false);
       returnFocus();
     }
