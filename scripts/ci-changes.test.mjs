@@ -506,9 +506,15 @@ describe('repository and workflow contracts', () => {
       /if: matrix\.shard == 1\n\s+run: node --test scripts\/ci-test-lanes\.test\.mjs/,
     )
 
-    // Release gate remains untouched.
+    // Release gate stays main-push only with explicit fail-closed status checks (avoiding
+    // GitHub Actions' implicit transitive success() seeing the intentionally skipped changes job).
     const releaseJob = extractJobBlock(workflow, 'release')
-    assert.match(releaseJob, /if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/)
+    assert.match(releaseJob, /!failure\(\) && !cancelled\(\)/)
+    assert.match(releaseJob, /github\.event_name == 'push' &&/)
+    assert.match(releaseJob, /github\.ref == 'refs\/heads\/main' &&/)
+    for (const dep of ['lint', 'typecheck', 'build', 'docs', 'test', 'image']) {
+      assert.match(releaseJob, new RegExp(`needs\\.${dep}\\.result == 'success'`))
+    }
     assert.match(releaseJob, /needs:\n\s+- lint\n\s+- typecheck\n\s+- build\n\s+- docs\n\s+- test\n\s+- image/)
   })
 
