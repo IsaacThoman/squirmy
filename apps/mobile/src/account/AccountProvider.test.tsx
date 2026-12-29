@@ -26,6 +26,7 @@ const keyB = accountKey(serverB.url, userB.id);
 
 const mocks = vi.hoisted(() => ({
   clearMusicMemory: vi.fn(async () => undefined),
+  clearMediaSuggestions: vi.fn(async () => undefined),
   clearCache: vi.fn(),
   logout: vi.fn(async () => undefined),
   deleteAccount: vi.fn(async () => undefined),
@@ -46,7 +47,9 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('expo-constants', () => ({ default: {} }));
 vi.mock('../../modules/passkeys', () => ({ getPasskey: vi.fn() }));
-vi.mock('../../modules/app-intents', () => ({ default: { clearMusicMemory: mocks.clearMusicMemory } }));
+vi.mock('../../modules/app-intents', () => ({
+  default: { clearMusicMemory: mocks.clearMusicMemory, clearMediaSuggestions: mocks.clearMediaSuggestions },
+}));
 vi.mock('../../modules/audio-engine', () => ({ default: { clearCache: mocks.clearCache } }));
 vi.mock('../inlineFeedback', () => ({ announce: vi.fn() }));
 vi.mock('../data/handoff', () => ({ clearHandoffs: vi.fn() }));
@@ -121,6 +124,7 @@ beforeEach(() => {
     removeItem: (key: string) => { storage.delete(key); },
   });
   mocks.clearMusicMemory.mockClear();
+  mocks.clearMediaSuggestions.mockClear();
   mocks.clearCache.mockClear();
   mocks.logout.mockClear();
   mocks.unauthorized = [];
@@ -366,6 +370,24 @@ describe('AccountProvider', () => {
       if (view.result.current.state.status === 'signedIn') {
         expect(view.result.current.state.user.id).toBe(userA.id);
       }
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('clears donated Siri media when switching directly between signed-in accounts', async () => {
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('signedIn'));
+      await act(async () => { await view.result.current.switchTo(keyA); });
+      expect(mocks.clearMediaSuggestions).not.toHaveBeenCalled();
+
+      await act(async () => { await view.result.current.switchTo(keyB); });
+      expect(view.result.current.state).toMatchObject({ status: 'signedIn', user: { id: userB.id } });
+      expect(mocks.clearMediaSuggestions).toHaveBeenCalledTimes(1);
+
+      act(() => view.result.current.forget(keyA));
+      expect(mocks.clearMediaSuggestions).toHaveBeenCalledTimes(1);
     } finally {
       view.unmount();
     }
