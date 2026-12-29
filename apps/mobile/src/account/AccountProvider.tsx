@@ -34,6 +34,8 @@ export type Api = ApiClient & { external?: ExternalBackend };
 export type LibraryChoice = { libraries: ExternalLibrary[]; select: (id?: string) => Promise<void>; cancel: () => void };
 
 const requestTimeoutMs = 15_000;
+/** Leave time for CarPlay to fall back to local audio before the selection expires. */
+const carPlayReadTimeoutMs = 4000;
 /** Said on the account sheet (and sign-in) while the keychain refuses to keep the session. */
 export const unsavedSignIn = `This ${deviceNoun()} couldn’t save your sign-in. You’ll need to sign in again next time.`;
 
@@ -64,13 +66,29 @@ export function createQueryClient() {
   return queryClient;
 }
 
+/** Keep the ordinary deadline for edits and play reports, even on servers that use GET for them. */
+function externalRead(kind: ExternalAccount['kind'], method: string, url: string): boolean {
+  const path = url.split('?', 1)[0]!;
+  // OpenSubsonic can send every call as a form POST, including ping and library pages.
+  if (kind === 'subsonic') return /\/(?:get\w+|search\d*|ping|tokenInfo)\.view$/.test(path);
+  if (kind === 'plex') return method === 'GET' && !/\/:\/(?:scrobble|timeline)$/.test(path);
+  // Emby and Jellyfin post a device profile to negotiate playback.
+  return method === 'GET' || path.endsWith('/PlaybackInfo');
+}
+
 function apiFor(serverUrl: string, token: string | null, timeoutMs: number, onUnauthorized?: () => void, reach?: HttpReach, external?: ExternalAccount): Api {
   const fetch = fetchWithTimeout(timeoutMs);
   if (external && token) {
     const key = accountKey(serverUrl, externalUser(serverUrl, external).id);
+    // External accounts have no heartbeat. A stalled read can be the only sign of a
+    // dead zone. Pick the deadline per request as the same client outlives the drive.
+    const carFetch = fetchWithTimeout(Math.min(timeoutMs, carPlayReadTimeoutMs));
     return createExternalClient({
       baseUrl: serverUrl, account: external, token, randomUUID, storage: externalStorage(key), onUnauthorized,
-      fetch: reach ? reach.watch(fetch) : fetch,
+      fetch: reach ? reach.watch((url, init) => {
+        const request = getCarPlayState().connected && externalRead(external.kind, init.method, url) ? carFetch : fetch;
+        return request(url, init);
+      }) : fetch,
     });
   }
   const options = {

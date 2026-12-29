@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { recentSearchesStorageKey } from '@squirmy/client-core';
 import type { User } from '@squirmy/contracts';
+import { getCarPlayState, publishCarPlayState } from '../carplay/state';
 import { recentSearchesJson, saveRecentSearches } from '../data/recentSearches';
 import { track } from '../library-store/testRows';
 import { accountKey, type AccountChoice } from './accounts';
@@ -107,7 +108,7 @@ vi.mock('./storage', () => ({
   keychain: { refused: false, onRefused: () => () => undefined },
   clientDevice: async () => ({ id: 'd1', name: 'iPhone', kind: 'ios' }),
   randomUUID: () => crypto.randomUUID(),
-  externalStorage: () => ({ get: () => null, set: vi.fn() }),
+  externalStorage: () => ({ get: (key: string) => key === 'id.song' ? '42' : null, set: vi.fn() }),
   rememberUsername: vi.fn(),
 }));
 
@@ -141,6 +142,53 @@ afterEach(() => {
 });
 
 describe('AccountProvider', () => {
+  it.each(['plex', 'jellyfin', 'emby', 'subsonic'] as const)('shortens stalled %s reads only in CarPlay and preserves edits', async kind => {
+    const server: Server = { ...serverA, protocol: kind, external: {
+      kind, serverId: 'srv', userId: 'listener', username: 'alice', deviceId: 'd1', extensions: ['formPost'],
+      serverName: 'Living Room', version: '1', canDownload: true, libraryId: '1', libraries: [{ id: '1', name: 'Music' }],
+    } };
+    mocks.initial = { server, token: 'key:secret', user: userA };
+    const signals: AbortSignal[] = [];
+    vi.stubGlobal('fetch', (_url: string, { signal }: { signal: AbortSignal }) => {
+      signals.push(signal);
+      return new Promise(() => undefined);
+    });
+    const initial = getCarPlayState();
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('signedIn'));
+      const { api, reach } = view.result.current;
+      vi.useFakeTimers();
+      publishCarPlayState({ ...initial, connected: true, active: true });
+      const edit = api!.userdata.like('track', 'song').catch(error => error);
+      await vi.advanceTimersByTimeAsync(0);
+      const editSignal = signals.shift();
+      // Both PlaybackInfo (POST) and the parallel item request (GET) must give up.
+      const playback = kind === 'jellyfin' || kind === 'emby';
+      const car = (playback ? api!.streaming.playback('song') : api!.auth.me()).catch(error => error);
+      await vi.advanceTimersByTimeAsync(3999);
+      expect(reach.failedAt).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signals).toHaveLength(playback ? 2 : 1);
+      expect(signals.every(signal => signal.aborted)).toBe(true);
+      expect(editSignal?.aborted).toBe(false);
+      expect(reach.failedAt).toBeDefined();
+      expect(await car).toMatchObject({ status: 0 });
+      publishCarPlayState(initial);
+      const phone = api!.auth.me().catch(error => error);
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(await edit).toMatchObject({ status: 0 });
+      expect(signals.at(-1)?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signals.at(-1)?.aborted).toBe(true);
+      expect(await phone).toMatchObject({ status: 0 });
+    } finally {
+      publishCarPlayState(initial);
+      vi.useRealTimers();
+      view.unmount();
+    }
+  });
+
   it.each(['cancel', 'back', 'success'])('isolates an Add Account sheet through %s', async outcome => {
     const close = vi.fn();
     const result = Promise.withResolvers<{ user: User; token: string }>();
