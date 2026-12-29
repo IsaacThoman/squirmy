@@ -23,7 +23,7 @@ public final class PlayingBarsLayerView: UIView {
   private var settling = false
   private var scale: CGFloat = 1
   private var visible = true
-  private var appActive = UIApplication.shared.applicationState == .active
+  private var appActive = false
   #if !SQUIRMY_GUEST_UI
   private var observing = false
   #endif
@@ -36,9 +36,10 @@ public final class PlayingBarsLayerView: UIView {
     shape.actions = ["path": NSNull(), "fillColor": NSNull(), "bounds": NSNull(), "position": NSNull()]
     layer.addSublayer(shape)
     let center = NotificationCenter.default
-    center.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
-    center.addObserver(self, selector: #selector(appDidResignActive), name: UIApplication.willResignActiveNotification, object: nil)
-    center.addObserver(self, selector: #selector(appDidResignActive), name: UIApplication.didEnterBackgroundNotification, object: nil)
+    for name in [UIScene.didActivateNotification, UIScene.willDeactivateNotification, UIScene.didEnterBackgroundNotification,
+                 UIApplication.didBecomeActiveNotification, UIApplication.willResignActiveNotification] {
+      center.addObserver(self, selector: #selector(activityChanged(_:)), name: name, object: nil)
+    }
   }
 
   public required init?(coder: NSCoder) {
@@ -89,23 +90,24 @@ public final class PlayingBarsLayerView: UIView {
 
   public override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil && !moving && settling {
+    appActive = window?.windowScene.map { $0.activationState == .foregroundActive } ?? (UIApplication.shared.applicationState == .active)
+    if (window == nil || !appActive) && !moving && settling {
       resetToRest()
       draw()
     }
     run()
   }
 
-  @objc private func appDidBecomeActive() {
-    guard !appActive else { return }
-    appActive = true
-    run()
-  }
-
-  @objc private func appDidResignActive() {
-    guard appActive else { return }
-    appActive = false
-    if !moving && settling {
+  @objc private func activityChanged(_ notification: Notification) {
+    // Only the window hosting this view can restart it. CarPlay may keep the app active.
+    if let scene = window?.windowScene {
+      guard notification.object as? UIScene === scene else { return }
+      appActive = notification.name == UIScene.didActivateNotification
+    } else {
+      guard notification.object is UIApplication else { return }
+      appActive = notification.name == UIApplication.didBecomeActiveNotification
+    }
+    if !appActive && !moving && settling {
       resetToRest()
       draw()
     }
