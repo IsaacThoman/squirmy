@@ -256,8 +256,8 @@ export async function downloadUsageAsync(): Promise<Map<string, { bytes: number;
 }
 
 /**
- * Removes the downloads of an account that is not the one in use (that one's manager
- * removes its own). Rows go first, then only the files they named that no other account
+ * Removes the downloads of an account without a running manager.
+ * Rows go first, then only the files they named that no other account
  * uses, so the running manager's transfers are left alone. Serialized on `writeQueue` so
  * it never races queued async mutations on the shared SQLite handle.
  */

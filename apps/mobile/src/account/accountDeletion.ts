@@ -9,7 +9,6 @@ import { useDownloadManager } from '../downloads/DownloadsProvider';
 import { useStreamingCache } from '../streamingCache/context';
 import { deviceNoun } from '../thisDevice';
 import { useAccount } from './AccountProvider';
-import { accountKey } from './accounts';
 import { hasSession, signInErrorMessage } from './auth';
 
 const device = deviceNoun();
@@ -56,9 +55,9 @@ export function useAccountDeletion() {
   const [code, setCode] = useState('');
   const remove = useMutation({
     mutationFn: (request: DeleteAccountRequest) => deleteAccount(request, () => {
-      // What this device kept of the account goes with it.
-      downloads?.removeAll();
-      if (session) cache?.forgetAccount(accountKey(session.server.url, session.user.id));
+      // Stop fetches and flush played times before AccountProvider queues removal of the index and files.
+      downloads?.dispose();
+      cache?.dispose();
     }),
     onError: () => void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error),
   });

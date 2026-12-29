@@ -262,8 +262,12 @@ export class StreamingCache {
 
   /** Stops the fetches. Nothing half fetched is kept. */
   dispose(): void {
+    if (this.disposed) return;
     this.flush();
     this.disposed = true;
+    // A late playback confirmation must not write a cached row back after account deletion.
+    this.rows.clear();
+    this.summaryCache = null;
     this.markReady();
     this.stopNetwork?.();
     this.stopStreams?.();
@@ -667,6 +671,7 @@ export class StreamingCache {
   private async record(target: Target, descriptor: PlaybackDescriptor, name: string, written: number, job: Job): Promise<boolean> {
     const { trackId } = target;
     const track = await this.ports.source.track(trackId, target.albumId).catch(() => null);
+    if (job.cancelled || this.disposed) return false;
     job.art = track?.album?.artwork ? await this.fetchArt(track.album.artwork, job) : null;
     if (job.cancelled || this.disposed) return false;
 

@@ -13,6 +13,9 @@ vi.mock('../inlineFeedback', () => ({}));
 vi.mock('../data/handoff', () => ({ clearHandoffs() {} }));
 vi.mock('../data/accountStorage', () => ({}));
 vi.mock('../library-store/database', () => ({}));
+vi.mock('../downloads/database', () => ({}));
+vi.mock('../downloads/files', () => ({}));
+vi.mock('../streamingCache/database', () => ({}));
 vi.mock('../data/cache', () => ({
   cacheMaxAgeMs: 60000, stopRestoring() {}, restoreCache() {}, restorePages() {}, saveCache: () => ({ stop() {} }),
 }));
