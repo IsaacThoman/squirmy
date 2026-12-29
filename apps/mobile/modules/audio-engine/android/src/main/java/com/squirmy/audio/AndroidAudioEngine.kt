@@ -712,6 +712,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   }
 
   private fun updateStatus(force: Boolean = false) {
+    service?.updateResumeTimeout()
     val snap = buildSnapshot()
     publishSnapshot(snap)
     val state = snap.toMap(snap.anchorElapsedMs)

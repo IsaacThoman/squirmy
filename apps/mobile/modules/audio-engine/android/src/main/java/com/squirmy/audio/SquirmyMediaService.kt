@@ -41,7 +41,15 @@ class SquirmyMediaService : MediaLibraryService() {
     private set
 
   private val main = Handler(Looper.getMainLooper())
-  private val cancelResume = Runnable { if (engine.resuming) stopResumeRoot() }
+  private val resumeTimeout = ResumeTimeout(
+    { main.postDelayed(it, 30_000) }, { main.removeCallbacks(it) }, ::stopResumeRoot,
+  )
+
+  internal fun updateResumeTimeout() {
+    if (!hasResumeRoot) return
+    val deck = engine.existingPlayer
+    resumeTimeout.update(engine.resuming, deck?.playWhenReady == true, deck?.playbackState ?: Player.STATE_IDLE)
+  }
 
   // The Activity mounts its own session client. Preserve the user's active Play request
   // across that handoff only; opening the app after a pause must stay paused.
@@ -56,7 +64,7 @@ class SquirmyMediaService : MediaLibraryService() {
   }
 
   internal fun stopResumeRoot() {
-    main.removeCallbacks(cancelResume)
+    resumeTimeout.clear()
     engine.resuming = false
     hasResumeRoot = false
     resumeRoot?.stop()
@@ -79,8 +87,11 @@ class SquirmyMediaService : MediaLibraryService() {
     refreshFavorite()
   }
 
-  override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
-    if (controllerInfo.isTrusted || controllerInfo.packageName == packageName) session else null
+  override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
+    val allowed = MediaSessionPolicy.canLookup(controllerInfo.isTrusted, controllerInfo.packageName,
+      controllerInfo.uid, packageName)
+    return if (allowed) session else null
+  }
 
   override fun onDestroy() {
     stopResumeRoot()
@@ -105,7 +116,7 @@ class SquirmyMediaService : MediaLibraryService() {
 
   private inner class Library : MediaLibrarySession.Callback {
     override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
-      if (!controller.isTrusted && controller.packageName != packageName) {
+      if (!MediaSessionPolicy.canConnect(controller.isTrusted, controller.packageName, packageName)) {
         return MediaSession.ConnectionResult.reject()
       }
       return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
@@ -159,7 +170,7 @@ class SquirmyMediaService : MediaLibraryService() {
         engine.resuming = true
         hasResumeRoot = true
         player.refresh()
-        main.postDelayed(cancelResume, 30_000)
+        updateResumeTimeout()
         resumeRoot = host.createSurface(this@SquirmyMediaService, "SquirmyMediaResume", request).also { it.start() }
       }
       return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(listOf(item), 0, engine.recent.positionMs))
@@ -179,6 +190,29 @@ class SquirmyMediaService : MediaLibraryService() {
   private val root = MediaItem.Builder().setMediaId(QUEUE).setMediaMetadata(
     MediaMetadata.Builder().setTitle("Squirmy Queue").setIsBrowsable(true).setIsPlayable(false).build()
   ).build()
+}
+
+@UnstableApi
+internal object MediaSessionPolicy {
+  fun canConnect(trusted: Boolean, caller: String, app: String): Boolean = trusted || caller == app
+
+  // Media3 uses a placeholder for platform browser binds and cold media buttons.
+  // Only the lookup gets this exception. onConnect still checks the actual controller.
+  fun canLookup(trusted: Boolean, caller: String, uid: Int, app: String): Boolean =
+    canConnect(trusted, caller, app) ||
+      (uid < 0 && caller == MediaSession.ControllerInfo.LEGACY_CONTROLLER_PACKAGE_NAME)
+
+  inline fun addItemCommands(shownId: String?, recentId: String?, add: (Int) -> Unit) {
+    // Media3 needs a set command to call onPlaybackResumption on an empty timeline.
+    // A saved entry alone cannot handle skip commands until the session attaches.
+    if (shownId != null || recentId != null) add(Player.COMMAND_SET_MEDIA_ITEM)
+    if (shownId != null) {
+      add(Player.COMMAND_SEEK_TO_NEXT)
+      add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+      add(Player.COMMAND_SEEK_TO_PREVIOUS)
+      add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+    }
+  }
 }
 
 /** Lightweight placeholder until the engine creates its first ExoPlayer deck. */
@@ -222,26 +256,24 @@ private class SessionPlayer(private val engine: AndroidAudioEngine) :
 
   override fun getState(): State {
     val state = super.getState()
+    val shownId = engine.shownEntryId()
     val commands = state.availableCommands.buildUpon()
       .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
+      .remove(Player.COMMAND_SET_MEDIA_ITEM)
       .remove(Player.COMMAND_SET_REPEAT_MODE)
       .remove(Player.COMMAND_SET_SHUFFLE_MODE)
       .remove(Player.COMMAND_SET_SPEED_AND_PITCH)
       .remove(Player.COMMAND_SET_VOLUME)
       .remove(Player.COMMAND_SET_PLAYLIST_METADATA)
-    if (engine.shownEntryId() != null) {
-      commands.add(Player.COMMAND_SEEK_TO_NEXT).add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-        .add(Player.COMMAND_SEEK_TO_PREVIOUS).add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-        .add(Player.COMMAND_SET_MEDIA_ITEM)
-    }
+    MediaSessionPolicy.addItemCommands(shownId, engine.recent.entryId) { commands.add(it) }
     // Media3's Commands.Builder is single-use, including on the saved-track path at startup.
     val availableCommands = commands.build()
     val player = getPlayer()
     // Before a decoder is ready, publish the saved track and its clock together. A held
     // silence source has its own zero-based timeline, unrelated to the song being restored.
     val recent = if ((engine.sessionAttached || engine.resuming) && (player.currentMediaItem == null ||
-      player.currentMediaItem?.mediaId != engine.shownEntryId())) engine.recent.item() else null
-    if (recent != null && recent.mediaId == engine.shownEntryId()) {
+      player.currentMediaItem?.mediaId != shownId)) engine.recent.item() else null
+    if (recent != null && recent.mediaId == shownId) {
       val data = MediaItemData.Builder(recent.mediaId).setMediaItem(recent)
         .setDurationUs(recent.mediaMetadata.durationMs?.times(1000) ?: C.TIME_UNSET)
         .setIsSeekable(true).build()
@@ -271,10 +303,7 @@ private class SessionPlayer(private val engine: AndroidAudioEngine) :
 
   override fun handlePrepare(): ListenableFuture<*> = Futures.immediateVoidFuture()
 
-  override fun handleStop(): ListenableFuture<*> {
-    engine.remote("pause")
-    return Futures.immediateVoidFuture()
-  }
+  override fun handleStop(): ListenableFuture<*> = handleSetPlayWhenReady(false)
 
   override fun handleSetMediaItems(mediaItems: List<MediaItem>, startIndex: Int,
     startPositionMs: Long): ListenableFuture<*> {

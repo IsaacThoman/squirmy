@@ -211,21 +211,32 @@ class SquirmySceneDelegate: ExpoAppSceneDelegate {
     )
   }
 
+  #endif
+
   override func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+    #if SQUIRMY_APP_CLIP
     if remote.open(userActivity, in: scene, delegate: self) { return }
     if remote.isOpen, let windowScene = scene as? UIWindowScene {
       let wasCold = window == nil && SquirmyReactHost.controller == nil
       dismissRemoteToMainApp(in: windowScene, launchUserActivity: userActivity)
-      if !wasCold,
-         userActivity.activityType == NSUserActivityTypeBrowsingWeb,
-         let url = userActivity.webpageURL,
-         !SquirmyIntentBridge.shared.isURLHandlerReady {
-        SquirmyIntentBridge.shared.bufferURL(url)
-      }
+      if wasCold && userActivity.activityType == NSUserActivityTypeBrowsingWeb { return }
     }
-    super.scene(scene, continue: userActivity)
+    #endif
+    if userActivity.activityType == NSUserActivityTypeBrowsingWeb, userActivity.webpageURL != nil {
+      SquirmyIntentBridge.shared.whenURLHandlerReady { [weak self, weak scene] in
+        guard let self, let scene else { return }
+        self.forwardActivity(userActivity, in: scene)
+      }
+    } else {
+      super.scene(scene, continue: userActivity)
+    }
   }
 
+  private func forwardActivity(_ activity: NSUserActivity, in scene: UIScene) {
+    super.scene(scene, continue: activity)
+  }
+
+  #if SQUIRMY_APP_CLIP
   #if os(iOS)
   override func windowScene(
     _ windowScene: UIWindowScene,
@@ -282,19 +293,9 @@ class SquirmySceneDelegate: ExpoAppSceneDelegate {
     provider.window = phoneWindow
     phoneWindow.rootViewController = root
     phoneWindow.makeKeyAndVisible()
-    // JavaScript is running, so links and activities arrive as events rather than launch options.
-    // If React Native was just woken headlessly and SystemSurfaces has not yet drained pending
-    // URLs, buffer them here instead of emitting via openURLContexts (which would either drop
-    // them before JS subscribes or double-deliver them).
-    if !connectionOptions.urlContexts.isEmpty {
-      if SquirmyIntentBridge.shared.isURLHandlerReady {
-        self.scene(scene, openURLContexts: connectionOptions.urlContexts)
-      } else {
-        for context in connectionOptions.urlContexts {
-          SquirmyIntentBridge.shared.bufferURL(context.url)
-        }
-      }
-    }
+    // Launch options belong to the original headless start. Forward the new scene's
+    // events through Expo once Router and the widget listener have both mounted.
+    self.scene(scene, openURLContexts: connectionOptions.urlContexts)
     connectionOptions.userActivities.forEach { self.scene(scene, continue: $0) }
     #if os(iOS)
     if let shortcut = connectionOptions.shortcutItem {
@@ -311,17 +312,16 @@ class SquirmySceneDelegate: ExpoAppSceneDelegate {
       startedColdWithLaunchOptions = window == nil && SquirmyReactHost.controller == nil
       dismissRemoteToMainApp(in: windowScene, launchURL: URLContexts.first?.url)
     }
-    #endif
-    if !SquirmyIntentBridge.shared.isURLHandlerReady {
-      for context in URLContexts {
-        SquirmyIntentBridge.shared.bufferURL(context.url)
-      }
-      return
-    }
-    #if SQUIRMY_APP_CLIP
     if startedColdWithLaunchOptions { return }
     #endif
-    super.scene(scene, openURLContexts: URLContexts)
+    SquirmyIntentBridge.shared.whenURLHandlerReady { [weak self, weak scene] in
+      guard let self, let scene else { return }
+      self.forwardContexts(URLContexts, in: scene)
+    }
+  }
+
+  private func forwardContexts(_ contexts: Set<UIOpenURLContext>, in scene: UIScene) {
+    super.scene(scene, openURLContexts: contexts)
   }
 
   override func sceneDidDisconnect(_ scene: UIScene) {

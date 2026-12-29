@@ -1,10 +1,12 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type PropsWithChildren } from 'react';
 import NativeAudio from '../../modules/audio-engine';
 import { AccountProvider, createQueryClient, useAccountKey } from '../account/AccountProvider';
 import { LibraryProvider } from '../data/library';
 import { RealtimeProvider, useRealtime } from '../data/realtime';
 import { DownloadsProvider } from '../downloads/DownloadsProvider';
+import { LibraryStoreProvider } from '../library-store/LibraryStoreProvider';
+import { useLibraryStore } from '../library-store/hooks';
 import { PlaybackProvider, usePlaybackActions, useSessionRuntime, useSessionSelection } from '../playback';
 import { StreamingCacheProvider } from '../streamingCache/StreamingCacheProvider';
 
@@ -12,33 +14,53 @@ type ResumeRequest = { account: string; entryId: string };
 
 // React Native suspends JS timers without a foreground Activity or a running headless task.
 // This task lasts as long as the playback surface, including reconnects between songs.
-let surfaceLifetime: Promise<void> = Promise.resolve();
-export const keepResumeRuntime = () => surfaceLifetime;
+let surfaceLifetime: Promise<void> | undefined;
+export const keepResumeRuntime = () => surfaceLifetime ?? Promise.resolve();
 
 /** Mounted without an Activity only when the user presses Play on Android's cold resumption card. */
 export default function MediaResumeRoot(request: ResumeRequest) {
   const [client] = useState(createQueryClient);
   useEffect(() => {
     let release!: () => void;
-    surfaceLifetime = new Promise(resolve => { release = resolve; });
+    const lifetime = new Promise<void>(resolve => { release = resolve; });
+    surfaceLifetime = lifetime;
     NativeAudio?.startMediaResumeTask?.();
-    return () => { release(); surfaceLifetime = Promise.resolve(); };
+    return () => {
+      release();
+      if (surfaceLifetime === lifetime) surfaceLifetime = undefined;
+    };
   }, []);
-  return <QueryClientProvider client={client}><AccountProvider><RealtimeProvider><LibraryProvider>
-    <DownloadsProvider><StreamingCacheProvider><PlaybackProvider>
-      <Resume {...request} />
-    </PlaybackProvider></StreamingCacheProvider></DownloadsProvider>
-  </LibraryProvider></RealtimeProvider></AccountProvider></QueryClientProvider>;
+  return <QueryClientProvider client={client}><AccountProvider><RealtimeProvider><LibraryStoreProvider>
+    <LibraryProvider><DownloadsProvider><StreamingCacheProvider>
+      <BackgroundPlayback {...request} />
+    </StreamingCacheProvider></DownloadsProvider></LibraryProvider>
+  </LibraryStoreProvider></RealtimeProvider></AccountProvider></QueryClientProvider>;
 }
 
-/** The foreground client takes over a system-initiated Play if the user opens the app during it. */
-export function ActivityResume() {
+const noStore = () => () => {};
+
+function BackgroundPlayback(request: ResumeRequest) {
+  // Restoring a paused session can open a file before Play. Its saved metadata can predate
+  // a block in the library, so wait for the device read, never for a network sync.
+  const store = useLibraryStore();
+  const ready = useSyncExternalStore(store?.subscribe ?? noStore, () => !store || store.index.loaded);
+  return ready ? <PlaybackProvider><Resume {...request} /></PlaybackProvider> : null;
+}
+
+/** Mount the foreground playback client after the background one releases the shared engine. */
+export function ActivityResume({ children }: PropsWithChildren) {
   const [request, setRequest] = useState<ResumeRequest | null>(null);
+  const [waiting, setWaiting] = useState(() => !!surfaceLifetime);
   useEffect(() => {
     const pending = NativeAudio?.takeActivityResume?.();
     if (pending) setRequest(pending);
+    // ReactSurface.stop() schedules a JS unmount. Its PlaybackProvider still has to
+    // detach the session and stop the engine, even if the user already paused.
+    if (surfaceLifetime) void surfaceLifetime.then(() => setWaiting(false));
+    else setWaiting(false);
   }, []);
-  return request && <Resume {...request} />;
+  if (waiting) return null;
+  return <PlaybackProvider>{request && <Resume {...request} />}{children}</PlaybackProvider>;
 }
 
 function Resume(request: ResumeRequest) {

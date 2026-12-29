@@ -598,6 +598,31 @@ it('switches back to the matching Home page route without pushing a duplicate wh
   }
 });
 
+it('only releases scene events once the phone navigator exists and prefers the live event', async () => {
+  fake.accountStatus = 'signedIn';
+  fake.navState = null;
+  fake.initialUrl = 'squirmy://album/stale';
+  fake.native.takePendingURLs.mockImplementation(async () => {
+    fake.urlListener?.({ url: 'squirmy://pair?code=abcd' });
+    return [];
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), { sections: [] });
+  const root = createRoot(document.createElement('div'));
+  const render = () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>);
+  try {
+    await act(async () => render());
+    expect(fake.native.takePendingURLs).not.toHaveBeenCalled();
+    fake.navState = { key: 'phone' };
+    await act(async () => render());
+    await act(async () => render());
+    expect(fake.native.takePendingURLs).toHaveBeenCalledOnce();
+    expect(fake.routerPush).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 it('coordinates takePendingURLs and getInitialURL so a cold-start widget link only runs once', async () => {
   fake.accountStatus = 'signedIn';
   fake.navState = { key: 'root', index: 0, routes: [{ name: '(tabs)' }] };

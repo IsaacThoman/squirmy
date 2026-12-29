@@ -1,9 +1,11 @@
 import { QueryClientProvider } from '@tanstack/react-query';
+import { requireOptionalNativeModule } from 'expo';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useEffect, useMemo, useState, type ComponentType } from 'react';
 import { DynamicColorIOS, Platform, PlatformColor } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { AccountProvider, createQueryClient, useAccount } from '../src/account/AccountProvider';
 import { CarPlayController } from '../src/carplay/CarPlayController';
@@ -19,6 +21,8 @@ import { MaterialThemeProvider } from '../src/material/MaterialTheme';
 import { ShareLinkDialogHost } from '../src/library/ShareLinkDialog';
 import { PlayerErrorBoundary } from '../src/player/PlayerError';
 import { PlayerTransitionProvider } from '../src/player/transition';
+import { usePhoneScene, PhoneSceneActive, type PhoneScene } from '../src/phoneScene';
+import { TabWindowInsets } from '../src/tabChrome';
 import { PlaybackProvider } from '../src/playback';
 import { noScrollEdgeEffects } from '../src/scrollEdgeEffects';
 import { StreamingCacheProvider } from '../src/streamingCache/StreamingCacheProvider';
@@ -37,9 +41,11 @@ export { AppError as ErrorBoundary } from '../src/ScreenError';
 // Held until the stored session and the saved lists are read, so launch never flashes the wrong screen.
 void SplashScreen.preventAutoHideAsync();
 
-const ActivityResume: ComponentType | null = Platform.OS === 'android'
+const phoneScene = requireOptionalNativeModule<PhoneScene>('SquirmyPhoneScene');
+
+const AppPlaybackProvider = Platform.OS === 'android'
   ? (require('../src/player/MediaResumeRoot.android') as typeof import('../src/player/MediaResumeRoot.android')).ActivityResume
-  : null;
+  : PlaybackProvider;
 
 // Bench builds (EXPO_PUBLIC_SQUIRMY_BENCH=1, src/dev/bench) run scenarios named in the launch
 // environment. The condition is inlined when bundling, so other builds leave the runner out.
@@ -80,16 +86,14 @@ function Root() {
                     <DownloadsProvider>
                       <StreamingCacheProvider>
                         <KeptArtworkProvider>
-                          <PlaybackProvider>
-                            {ActivityResume && <ActivityResume />}
+                          <AppPlaybackProvider>
                             <CarPlayController />
                             <StatusBar style={darkBackground ? 'light' : 'dark'} />
                             <SystemSurfaces />
                             <WatchCompanion />
                             {BenchRunner && <BenchRunner />}
-                            <Routes />
-                            <DialogHost />
-                          </PlaybackProvider>
+                            <PhoneWindow />
+                          </AppPlaybackProvider>
                         </KeptArtworkProvider>
                       </StreamingCacheProvider>
                     </DownloadsProvider>
@@ -101,6 +105,20 @@ function Root() {
         </QueryClientProvider>
       </ThemeProvider>
     </GestureHandlerRootView>
+  );
+}
+
+function PhoneWindow() {
+  const { mounted, active } = usePhoneScene(phoneScene, initialWindowMetrics != null);
+  const insets = useSafeAreaInsets();
+  if (!mounted) return null;
+  return (
+    <PhoneSceneActive.Provider value={active}>
+      <TabWindowInsets.Provider value={insets}>
+        <Routes />
+        <DialogHost />
+      </TabWindowInsets.Provider>
+    </PhoneSceneActive.Provider>
   );
 }
 
