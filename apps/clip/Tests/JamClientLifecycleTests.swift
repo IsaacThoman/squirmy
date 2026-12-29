@@ -1086,7 +1086,7 @@ struct JamClientLifecycleTests {
   func hydrationExponentialBackoff() async throws {
     let env = isolatedMemory()
     defer { env.cleanup(); LifecycleProtocol.reset() }
-    let summaryMode = Mutex("fail")
+    let failSummaries = Mutex(true)
     let summaryRequests = Mutex(0)
     let gate = HydrationRetryGate()
     defer { gate.releaseAll() }
@@ -1096,12 +1096,10 @@ struct JamClientLifecycleTests {
       case "/api/v1/jam/session": return .hold
       case "/api/v1/jam/tracks/summaries":
         summaryRequests.withLock { $0 += 1 }
-        switch summaryMode.withLock({ $0 }) {
-        case "fail":
+        if failSummaries.withLock({ $0 }) {
           return .json(503, #"{"error":{"code":"unavailable","message":"Busy"}}"#)
-        default:
-          return .hold
         }
+        return .hold
       default: return .json(#"{"ok":true}"#)
       }
     }
@@ -1157,7 +1155,7 @@ struct JamClientLifecycleTests {
 
     // Requesting a new track ID while the retry gate is held cancels it without manual release
     // and schedules a fetch that hydrates both tracks.
-    summaryMode.withLock { $0 = "hold" }
+    failSummaries.withLock { $0 = false }
     client.request(entryB)
     try await eventually { gate.cancelledCount == 1 && gate.heldCount == 0 }
     try await eventually { LifecycleProtocol.held.withLock { $0.contains { $0.request.path == "/api/v1/jam/tracks/summaries" } } }
@@ -1198,12 +1196,10 @@ struct JamClientLifecycleTests {
         hydrationRetrySleep: { try await gate.sleep(from: $0, delay: $1) }
       )
       weakClient = client
-      let loop = Task { await client.follow() }
+      async let _: Void = client.follow()
       try await eventually { client.connected }
       client.request(QueueEntry(id: "e-a", trackId: "a", durationMs: 5_000))
       try await eventually { gate.waits.count == 1 && gate.heldCount == 1 }
-      loop.cancel()
-      await loop.value
     }
 
     try await eventually { weakClient == nil }
