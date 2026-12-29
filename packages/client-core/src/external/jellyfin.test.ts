@@ -172,7 +172,9 @@ describe('Jellyfin library', () => {
     expect(await catalog.genres!()).toMatchObject({ items: [{ name: 'Pop', albumCount: 3 }] })
     const trackId = api.id('track', song.Id)
     expect((await api.userdata.history!()).items[0]!.playedAt).toBe(song.UserData.LastPlayedDate)
-    expect((await api.userdata.likes!('track')).items[0]!.id).toBe(trackId)
+    const signal = { aborted: false }
+    expect((await api.userdata.likes!('track', {}, { signal })).items[0]!.id).toBe(trackId)
+    expect(calls.at(-1)!.init.signal).toBe(signal)
     await api.userdata.like!('track', trackId)
     await api.userdata.unlike!('track', trackId)
     expect(calls.slice(-2).map(c => [c.path, c.init.method])).toEqual([['/UserFavoriteItems/song', 'POST'], ['/UserFavoriteItems/song', 'DELETE']])

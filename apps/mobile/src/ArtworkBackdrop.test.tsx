@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { backdropColor } from '@squirmy/client-core';
 import { backdropImage, gradientThumbhash, pageBackdrop } from './backdrop';
 import { ArtworkBackdrop } from './ArtworkBackdrop';
+import { ArtworkBackdrop as TvArtworkBackdrop } from './tv/ArtworkBackdrop';
 
 const state = {
   appearance: 'light' as 'dark' | 'light',
@@ -21,7 +22,8 @@ vi.mock('react-native', () => ({
     <div data-color={style.find(part => part.backgroundColor)?.backgroundColor}>{children}</div>,
 }));
 vi.mock('expo-image', () => ({
-  Image: ({ source, transition }: { source: { uri: string }; transition: number }) => <img src={source.uri} data-transition={transition} />,
+  Image: ({ source, transition, cachePolicy }: { source: { uri: string }; transition: number; cachePolicy?: string }) =>
+    <img src={source.uri} data-transition={transition} data-cache-policy={cachePolicy} />,
 }));
 vi.mock('react-native-reanimated', () => ({ useReducedMotion: () => state.reduceMotion }));
 vi.mock('./theme', () => ({
@@ -32,12 +34,18 @@ vi.mock('./backdropStyle', () => ({ backdropStyleAvailable: () => true, useBackd
 
 // Liked Songs' gradient, as its page takes it (`collectionBackdrop`).
 const artwork = { id: 'cover', color: '#7862B4', thumbhash: gradientThumbhash(['#C6B4FA', '#7862B4', '#30274A']) };
+const secondArtwork = { id: 'cover-2', color: '#2F6F8F', thumbhash: gradientThumbhash(['#9CD9F0', '#2F6F8F', '#102733']) };
 
 function draw(dark?: boolean) {
   const root = document.createElement('div');
   root.innerHTML = renderToStaticMarkup(<ArtworkBackdrop artwork={artwork} {...dark === undefined ? {} : { dark }} />);
   const image = root.querySelector('img');
-  return { color: root.querySelector('div')!.dataset.color, uri: image?.getAttribute('src') ?? null, transition: image?.dataset.transition };
+  return {
+    color: root.querySelector('div')!.dataset.color,
+    uri: image?.getAttribute('src') ?? null,
+    transition: image?.dataset.transition,
+    cachePolicy: image?.dataset.cachePolicy,
+  };
 }
 
 describe('ArtworkBackdrop', () => {
@@ -63,17 +71,42 @@ describe('ArtworkBackdrop', () => {
 
   it('keeps the flat colour alone under Reduce Transparency', () => {
     state.reduceTransparency = true;
-    expect(draw(true)).toEqual({ color: backdropColor(artwork.color, 'dark'), uri: null, transition: undefined });
+    expect(draw(true)).toEqual({ color: backdropColor(artwork.color, 'dark'), uri: null, transition: undefined, cachePolicy: undefined });
     state.style = { blur: false, vibrant: false };
-    expect(draw(true)).toEqual({ color: pageBackdrop(artwork, 'dark').color, uri: null, transition: undefined });
+    expect(draw(true)).toEqual({ color: pageBackdrop(artwork, 'dark').color, uri: null, transition: undefined, cachePolicy: undefined });
   });
 
   afterEach(cleanup);
 
-  it('fades between covers, at once under Reduce Motion', () => {
-    expect(draw(true).transition).toBe('600');
+  it('draws the initial backdrop immediately from memory and only crossfades when the cover changes', () => {
+    const view = render(<ArtworkBackdrop artwork={artwork} dark />);
+    const initial = view.container.querySelector('img');
+    expect(initial?.dataset.transition).toBe('0');
+    expect(initial?.dataset.cachePolicy).toBe('memory');
+
+    // Rerendering with the same cover keeps transition at 0.
+    view.rerender(<ArtworkBackdrop artwork={{ ...artwork }} dark />);
+    expect(view.container.querySelector('img')?.dataset.transition).toBe('0');
+
+    // Moving to a different cover crossfades over 600 ms.
+    view.rerender(<ArtworkBackdrop artwork={secondArtwork} dark />);
+    expect(view.container.querySelector('img')?.dataset.transition).toBe('600');
+
+    // Returning to the first cover still crossfades.
+    view.rerender(<ArtworkBackdrop artwork={artwork} dark />);
+    expect(view.container.querySelector('img')?.dataset.transition).toBe('600');
+
+    // Under Reduce Motion, transitions stay at 0 even when covers change.
     state.reduceMotion = true;
-    expect(draw(true).transition).toBe('0');
+    view.rerender(<ArtworkBackdrop artwork={secondArtwork} dark />);
+    expect(view.container.querySelector('img')?.dataset.transition).toBe('0');
+  });
+
+  it('fades in when a cover without a ThumbHash resolves later', () => {
+    const view = render(<ArtworkBackdrop artwork={{ id: 'cover', color: artwork.color, thumbhash: null }} dark />);
+    expect(view.container.querySelector('img')).toBeNull();
+    view.rerender(<ArtworkBackdrop artwork={artwork} dark />);
+    expect(view.container.querySelector('img')?.dataset.transition).toBe('600');
   });
 
   it('drops a previously held backdrop image when Reduce Transparency turns on', () => {
@@ -82,5 +115,27 @@ describe('ArtworkBackdrop', () => {
     state.reduceTransparency = true;
     view.rerender(<ArtworkBackdrop artwork={{ ...artwork }} dark />);
     expect(view.container.querySelector('img')).toBeNull();
+  });
+});
+
+describe('tv ArtworkBackdrop', () => {
+  beforeEach(() => {
+    state.reduceMotion = false;
+  });
+
+  afterEach(cleanup);
+
+  it('draws the initial backdrop immediately from memory and only fades when the cover changes', () => {
+    const view = render(<TvArtworkBackdrop artwork={artwork} />);
+    const initial = view.container.querySelector('img');
+    expect(initial?.dataset.transition).toBe('0');
+    expect(initial?.dataset.cachePolicy).toBe('memory');
+
+    view.rerender(<TvArtworkBackdrop artwork={secondArtwork} />);
+    expect(view.container.querySelector('img')?.dataset.transition).toBe('300');
+
+    state.reduceMotion = true;
+    view.rerender(<TvArtworkBackdrop artwork={artwork} />);
+    expect(view.container.querySelector('img')?.dataset.transition).toBe('0');
   });
 });

@@ -416,6 +416,15 @@ describe('Subsonic writes', () => {
     expect(updates[0]!.params.getAll('songIndexToRemove')).toEqual(['1', '0'])
   })
 
+  it('passes a private favorite read its signal and pages the successful result locally', async () => {
+    const { calls, userdata } = server({ getStarred2: { starred2: { song: [song, { ...song, id: 'another' }] } } })
+    const signal = { aborted: false }
+    const first = await userdata.likes!('track', { limit: 1 }, { signal })
+    await userdata.likes!('track', { cursor: first.nextCursor! }, { signal })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.init.signal).toBe(signal)
+  })
+
   it('shares in-flight favorite reads and only stores IDs for the requested pages', async () => {
     const { userdata, db, calls } = server({
       getStarred2: { starred2: { artist: [artist], song: [song, { ...song, id: 'unseen-song' }] } },
