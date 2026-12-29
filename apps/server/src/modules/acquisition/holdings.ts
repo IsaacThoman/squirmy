@@ -40,8 +40,8 @@ export type CoveredHolding = {
 }
 
 /** Ids of the active providers whose holdings count as part of the collection, in priority order. */
-export async function collectionProviderIds(): Promise<string[]> {
-  return (await activeProviders()).filter((provider) => provider.collection).map((provider) => provider.id)
+export async function collectionProviderIds(executor: Executor = db): Promise<string[]> {
+  return (await activeProviders(executor)).filter((provider) => provider.collection).map((provider) => provider.id)
 }
 
 /** SQL condition: the holding's failure backoff (if any) has expired. */
@@ -70,7 +70,7 @@ export async function coveredHoldings(
 ): Promise<Map<string, CoveredHolding>> {
   const ids = [...new Set(recordingIds)]
   if (ids.length === 0) return new Map()
-  const providerIds = await collectionProviderIds()
+  const providerIds = await collectionProviderIds(executor)
   if (providerIds.length === 0) return new Map()
   const rows = await executor.execute<CoveredHolding>(sql`
     select distinct on (f.recording_id)
@@ -118,14 +118,14 @@ export async function isHoldingCovered(
 }
 
 /** Of the given recordings (ids already redirect-resolved), those with a covered holding. */
-export async function remoteRecordings(recordingIds: readonly string[]): Promise<Set<string>> {
-  return new Set((await coveredHoldings(recordingIds)).keys())
+export async function remoteRecordings(recordingIds: readonly string[], executor: Executor = db): Promise<Set<string>> {
+  return new Set((await coveredHoldings(recordingIds, { executor })).keys())
 }
 
 /** A listing answers a speculative resolve even while a failed fetch is waiting for retry. */
-export async function listedHoldings(recordingIds: readonly string[], providerIds: readonly string[]) {
+export async function listedHoldings(recordingIds: readonly string[], providerIds: readonly string[], executor: Executor = db) {
   if (!recordingIds.length || !providerIds.length) return []
-  return db.execute<{ id: string; providerId: string; waiting: boolean }>(sql`
+  return executor.execute<{ id: string; providerId: string; waiting: boolean }>(sql`
     select f.recording_id as id, h.provider_id as "providerId",
       h.retry_after is not null and h.retry_after > now() as waiting
     from media_files f join acquisition_holdings h on h.file_id = f.id

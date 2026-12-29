@@ -6,7 +6,7 @@ import {
 } from '@squirmy/contracts'
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
-import { db } from '../../database/client.js'
+import { db, type Executor } from '../../database/client.js'
 import { acquisitionHoldings, acquisitionProviders } from '../../database/schema.js'
 import { AppError, conflict, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
@@ -175,9 +175,12 @@ export function isCollectionProvider(row: Pick<ProviderRow, 'enabled' | 'include
  * admin configures it. Cached in memory, so availability checks cost nothing when no
  * provider is set up.
  */
-export async function activeProviders(): Promise<ActiveProvider[]> {
-  if (cache && Date.now() - cache.at < cacheMs) return cache.value
-  const rows = await db.select().from(acquisitionProviders)
+export async function activeProviders(executor: Executor = db): Promise<ActiveProvider[]> {
+  // Transactions read their own snapshot; bypass the global cache on both read and write so
+  // a long-lived repeatable-read snapshot neither reads newer writes nor repopulates stale rows.
+  const useCache = executor === db
+  if (useCache && cache && Date.now() - cache.at < cacheMs) return cache.value
+  const rows = await executor.select().from(acquisitionProviders)
     .where(and(eq(acquisitionProviders.enabled, true), isNotNull(acquisitionProviders.capabilities)))
     .orderBy(desc(acquisitionProviders.priority), acquisitionProviders.id)
   const value = rows.flatMap((row): ActiveProvider[] => {
@@ -190,7 +193,7 @@ export async function activeProviders(): Promise<ActiveProvider[]> {
       collection: row.includeInCollection && capabilities.holdings !== undefined,
     }]
   })
-  cache = { value, at: Date.now() }
+  if (useCache) cache = { value, at: Date.now() }
   return value
 }
 

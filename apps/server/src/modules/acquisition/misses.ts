@@ -22,9 +22,9 @@ type Executor = Pick<typeof db, 'execute' | 'insert' | 'delete'>
 const cutoff = (now = Date.now()) => new Date(now - MISS_TTL_MS).toISOString()
 
 /** Misses of these recordings that count: younger than a day, at their provider's current epoch. */
-export async function currentMisses(recordingIds: readonly string[]): Promise<{ providerId: string; id: string }[]> {
+export async function currentMisses(recordingIds: readonly string[], executor: Executor = db): Promise<{ providerId: string; id: string }[]> {
   if (recordingIds.length === 0) return []
-  return db.execute<{ providerId: string; id: string }>(sql`
+  return executor.execute<{ providerId: string; id: string }>(sql`
     select m.provider_id as "providerId", m.entity_id as id
     from acquisition_misses m join acquisition_providers p on p.id = m.provider_id and p.miss_epoch = m.provider_epoch
     where m.entity_type = 'recording' and m.entity_id = any(${uuidArray(recordingIds)}) and m.created_at > ${cutoff()}`)
