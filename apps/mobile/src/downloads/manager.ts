@@ -647,6 +647,7 @@ export class DownloadManager {
     this.ports.index.removeCollection(id);
     this.dropUnreferenced();
     this.changed(false, { collections: [id] });
+    this.pump();
   }
 
   /** Removes a track downloaded on its own. Tracks of a downloaded album or playlist stay with it. */
@@ -662,6 +663,7 @@ export class DownloadManager {
     }
     this.dropUnreferenced();
     this.changed(false, { collections: [songsId] });
+    this.pump();
   }
 
   /** Every download of this account, files and rows. */
@@ -1208,11 +1210,14 @@ export class DownloadManager {
   private schedule(wait = this.wait()): void {
     clearTimeout(this.retryTimer);
     if (this.disposed) return;
+    // A full queue wakes when a slot opens. A due retry would otherwise keep waking it at 0 ms.
+    const retries = !wait && [...this.jobs.values()].filter(job => !job.paused).length < concurrency;
     // While requests run, the loop itself goes on to the next due song, and schedules when it stops.
     const fetches = wait !== 'offline' && !this.fetching;
+    if (!retries && !fetches) return;
     let next = Infinity;
     for (const row of this.rows.values()) {
-      if (row.state === 'queued' && row.retryAt !== null && !wait) next = Math.min(next, row.retryAt);
+      if (row.state === 'queued' && row.retryAt !== null && retries) next = Math.min(next, row.retryAt);
       if (row.state === 'fetching' && fetches) next = Math.min(next, Math.max(row.retryAt ?? this.now, this.fetchPausedUntil));
     }
     if (Number.isFinite(next)) this.retryTimer = setTimeout(() => this.pump(), Math.max(0, next - this.now));
