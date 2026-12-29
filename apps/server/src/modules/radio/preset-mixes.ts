@@ -1343,6 +1343,24 @@ export type MixSearchResult = {
 }
 
 /**
+ * `playedGenres` only influences `evaluatePreset().relevance` for genre/mood/activity presets,
+ * which is only consulted as a secondary sort tie-breaker when two preset candidates share a score.
+ */
+function needsPlayedGenresForPresetHits(hits: readonly { preset: MixPresetDefinition; score: number }[]): boolean {
+  const seenScore = new Map<number, boolean>()
+  for (const { preset, score } of hits) {
+    const playWeighted = preset.category === 'genre' || preset.category === 'mood' || preset.category === 'activity'
+    const previous = seenScore.get(score)
+    if (previous !== undefined) {
+      if (previous || playWeighted) return true
+    } else {
+      seenScore.set(score, playWeighted)
+    }
+  }
+  return false
+}
+
+/**
  * Finds mixes matching a search query: the user's custom and daily mixes, eligible curated and
  * dynamic genre presets, and synthesized Artist Mixes for matching artists.
  *
@@ -1420,8 +1438,7 @@ export async function searchMixesForQuery(
   if (cachedCatalog) {
     candidatePresetHits.push(...dynamicPresetHits(cachedCatalog.genres.slice(0, MAX_DYNAMIC_GENRES + CURATED_GENRE_SLUGS.size).map((g) => g.genre)))
     if (candidatePresetHits.length > 0) {
-      const needsPlayedGenres = candidatePresetHits.some(({ preset }) =>
-        preset.category === 'genre' || preset.category === 'mood' || preset.category === 'activity')
+      const needsPlayedGenres = needsPlayedGenresForPresetHits(candidatePresetHits)
       const needsUserCounts = candidatePresetHits.some(({ preset }) => preset.category === 'discovery')
       const [blockedList, playedGenreRows, userCounts] = await Promise.all([
         blockedArtistIds(userId),
