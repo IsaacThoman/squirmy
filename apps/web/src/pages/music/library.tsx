@@ -132,33 +132,41 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
     const ids = new Set(own.map(mix => mix.id))
     return [...own, ...likedMixList.data.items.filter(mix => !ids.has(mix.id))]
   }, [likedMixList.data, customMixList.data])
+  const validDiscoverSections = useMemo(
+    () => (discover.data?.sections ?? []).filter(section =>
+      typeof section?.category === 'string' && typeof section.title === 'string' && Array.isArray(section.items)),
+    [discover.data],
+  )
   // A saved suggestion stays in Made for you with its up-to-date save state. Prefer discover's
   // full daily list (up to 12) when available, falling back to Home's surfaced daily mixes.
   const madeForYou = useMemo(() => {
     if (filter !== 'mixes') return undefined
-    const discoverDaily = discover.data?.sections.find(section => section.category === 'daily')?.items
+    const discoverDaily = validDiscoverSections.find(section => section.category === 'daily')?.items
+      .filter(mix => typeof mix?.id === 'string' && typeof mix?.name === 'string')
     const source = discoverDaily?.length ? discoverDaily : daily.data
     if (!source?.length) return undefined
     const saved = new Map(savedMixes?.map(mix => [mix.id, mix]))
     const q = query.trim()
     const resolved = source.map(mix => saved.get(mix.id) ?? mix)
     return (q ? resolved.filter(mix => matches(q, mix.name, mix.description)) : resolved).map(mix => ({ kind: 'mix', mix }) as const)
-  }, [filter, discover.data, daily.data, savedMixes, query])
+  }, [filter, validDiscoverSections, daily.data, savedMixes, query])
   const discoverSections = useMemo(() => {
-    if (filter !== 'mixes' || !discover.data?.sections.length) return undefined
+    if (filter !== 'mixes' || !validDiscoverSections.length) return undefined
     const saved = new Map(savedMixes?.map(mix => [mix.id, mix]))
     const q = query.trim()
-    return discover.data.sections
+    return validDiscoverSections
       .filter(section => section.category !== 'daily')
       .map(section => {
-        const resolved = section.items.map(mix => saved.get(mix.id) ?? mix)
+        const resolved = section.items
+          .filter(mix => typeof mix?.id === 'string' && typeof mix?.name === 'string')
+          .map(mix => saved.get(mix.id) ?? mix)
         return {
           ...section,
           items: q ? resolved.filter(mix => matches(q, mix.name, mix.description, section.title)) : resolved,
         }
       })
       .filter(section => section.items.length > 0)
-  }, [filter, discover.data, savedMixes, query])
+  }, [filter, validDiscoverSections, savedMixes, query])
   const mixList = likedMixList.error ? likedMixList : customMixList
   const retryMixes = () => {
     if (likedMixList.error) void likedMixList.refetch()

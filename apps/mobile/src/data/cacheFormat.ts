@@ -114,13 +114,38 @@ export function decodeSaved(saved: string, buster: string, now: number, maxAgeMs
   return lines.slice(1).filter(line => line.length > 0);
 }
 
+function isMixDiscoverKey(queryKey: readonly unknown[]): boolean {
+  return queryKey.length === 3 && queryKey[0] === 'home' && queryKey[1] === 'mixes' && queryKey[2] === 'discover';
+}
+
+function isValidMixDiscoverData(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const sections = (data as { sections?: unknown }).sections;
+  if (!Array.isArray(sections)) return false;
+  return sections.every(section =>
+    Boolean(section && typeof section === 'object'
+      && typeof (section as { category?: unknown }).category === 'string'
+      && typeof (section as { title?: unknown }).title === 'string'
+      && Array.isArray((section as { items?: unknown }).items)
+      && (section as { items: unknown[] }).items.every(item =>
+        Boolean(item && typeof item === 'object'
+          && typeof (item as { id?: unknown }).id === 'string'
+          && typeof (item as { name?: unknown }).name === 'string'))));
+}
+
 /**
  * Adds one saved query to `queryClient`. Data loaded meanwhile is newer and is kept, which
  * `hydrate` sees to; a line that cannot be read is skipped.
  */
 export function hydrateSaved(queryClient: QueryClient, line: string): void {
   try {
-    hydrate(queryClient, { queries: [JSON.parse(line) as DehydratedQuery], mutations: [] });
+    const parsed = JSON.parse(line) as DehydratedQuery;
+    // Drop persisted `mixDiscover` entries previously corrupted with a Home `jump-back-in` section
+    // so Library → Mixes refetches clean data instead of crashing on malformed items.
+    if (Array.isArray(parsed.queryKey) && isMixDiscoverKey(parsed.queryKey) && !isValidMixDiscoverData(parsed.state?.data)) {
+      return;
+    }
+    hydrate(queryClient, { queries: [parsed], mutations: [] });
   } catch {
     // A damaged line: that page loads as if it was never saved.
   }

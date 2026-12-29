@@ -8,8 +8,13 @@ import { replaceEqualDeep, type InfiniteData, type QueryClient } from '@tanstack
 
 const isPagedLibraryItems = (data: unknown): data is InfiniteData<Page<LibraryItem>> =>
   Boolean(data && typeof data === 'object' && Array.isArray((data as InfiniteData<Page<LibraryItem>>).pages))
-const isHome = (data: unknown): data is HomeResponse =>
-  Boolean(data && typeof data === 'object' && Array.isArray((data as HomeResponse).sections))
+const isHome = (data: unknown): data is HomeResponse => {
+  if (!data || typeof data !== 'object' || 'totalCount' in data) return false
+  const sections = (data as { sections?: unknown }).sections
+  return Array.isArray(sections) && sections.every(section =>
+    Boolean(section && typeof section === 'object' && typeof (section as { id?: unknown }).id === 'string'
+      && typeof (section as { kind?: unknown }).kind === 'string' && !('category' in section)))
+}
 
 const libraryKey = [...queryKeys.libraryItems(), { sort: 'played' }]
 const pending = new WeakMap<QueryClient, Set<OptimisticCollectionPlay>>()
@@ -23,6 +28,11 @@ export function installPlayedOrdering(queryClient: QueryClient): void {
   queryClient.setQueryDefaults(queryKeys.home(), {
     structuralSharing: (previous, next) => replaceEqualDeep(previous,
       isHome(next) ? withHomePlays(queryClient, next, pending.get(queryClient) ?? []) : next),
+  })
+  // `mixDiscover()` lives under the `['home']` prefix (`['home', 'mixes', 'discover']`) and also has
+  // a `sections` array; override the prefix default so Home's Jump back in ordering never touches it.
+  queryClient.setQueryDefaults(queryKeys.mixDiscover(), {
+    structuralSharing: replaceEqualDeep,
   })
 }
 
