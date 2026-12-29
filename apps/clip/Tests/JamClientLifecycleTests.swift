@@ -749,8 +749,7 @@ struct JamClientLifecycleTests {
     }
     defer { session.invalidateAndCancel() }
     let client = JamClient(invite(), memory: env.memory, session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.connected }
 
     let rows = (0..<50).map { QueueEntry(id: "entry-\($0)", trackId: "song-\($0)", durationMs: 10_000) }
