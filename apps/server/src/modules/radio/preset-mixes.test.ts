@@ -249,58 +249,7 @@ describe('lazy preset mixes, discovery, and mix search', () => {
     expect(await db.select().from(similarMixes).where(eq(similarMixes.userId, user.id))).toHaveLength(0)
   })
 
-  it('keeps per-user likes and blocked artists isolated when catalog preset signals are cached', async () => {
-    const userA = await signIn({ username: 'cache-user-a', role: 'member' })
-    const userB = await signIn({ username: 'cache-user-b', role: 'member' })
-    const { shoegazeAlbum } = await seedLibrary('Cached ')
-    const zeuhlArtist = await createArtist({ name: 'Cached Magma Echo' })
-    const zeuhlAlbum = await createAlbum({
-      artist: zeuhlArtist,
-      title: 'Kobaia Echoes',
-      year: 1974,
-      owned: true,
-      tracks: Array.from({ length: 6 }, (_, i) => ({ title: `Zeuhl ${i + 1}`, durationMs: 220_000 })),
-    })
-    await db.update(albums).set({ genres: ['zeuhl'] }).where(eq(albums.id, zeuhlAlbum.albumId))
-
-    // User A likes a recording -> eligible for discovery:liked-essentials.
-    await db.insert(likes).values({
-      userId: userA.id,
-      entityType: 'recording',
-      entityId: shoegazeAlbum.tracks[0]!.recordingId,
-    })
-    // User B has no likes and blocks zeuhlArtist -> no liked-essentials, no Zeuhl Mix.
-    await db.insert(blockedArtists).values({ userId: userB.id, artistId: zeuhlArtist.id })
-
-    setPresetSignalsCacheTtlMs(60_000)
-    clearPresetSignalsCache()
-    try {
-      const discA = body(
-        await app.inject({ method: 'GET', url: '/api/v1/mixes/discover', headers: userA.headers }),
-        MixDiscoverResponse,
-      )
-      const discoverySlugsA = discA.sections.find((s) => s.category === 'discovery')?.items.map((m) => m.presetSlug) ?? []
-      const genreSlugsA = discA.sections.find((s) => s.category === 'genre')?.items.map((m) => m.presetSlug) ?? []
-      expect(discoverySlugsA).toContain('discovery:liked-essentials')
-      expect(genreSlugsA).toContain('genre:zeuhl')
-
-      // User B hits the warm catalog cache populated by User A, yet sees their own likes & blocks.
-      const discB = body(
-        await app.inject({ method: 'GET', url: '/api/v1/mixes/discover', headers: userB.headers }),
-        MixDiscoverResponse,
-      )
-      const discoverySlugsB = discB.sections.find((s) => s.category === 'discovery')?.items.map((m) => m.presetSlug) ?? []
-      const genreSlugsB = discB.sections.find((s) => s.category === 'genre')?.items.map((m) => m.presetSlug) ?? []
-      expect(discoverySlugsB).not.toContain('discovery:liked-essentials')
-      expect(genreSlugsB).not.toContain('genre:zeuhl')
-      expect(genreSlugsB).toContain('genre:shoegaze')
-    } finally {
-      setPresetSignalsCacheTtlMs(null)
-      clearPresetSignalsCache()
-    }
-  })
-
-  it('burst-caches distinct search genres for 3s, keeps dynamic/blocked isolation, and picks up newly imported genres after expiry', async () => {
+  it('shares a genre scan for three seconds while keeping results specific to each listener', async () => {
     const dialect = new PgDialect()
     const sqlTextOf = (query: unknown): string => {
       try {
@@ -395,15 +344,67 @@ describe('lazy preset mixes, discovery, and mix search', () => {
       await db.update(albums).set({ genres: ['hyperborean'] }).where(eq(albums.id, importedAlbum.albumId))
 
       now += 2_999
-      expect((await searchServer('stillinburst', userA)).statusCode).toBe(200)
+      const beforeExpiry = body(await searchServer('hyperborean', userA), SearchResponse)
+      expect(beforeExpiry.library.mixes?.some((m) => m.presetSlug === 'genre:hyperborean') ?? false).toBe(false)
       expect(distinctCalls).toBe(1)
 
-      now += 2
+      now += 1
       const importedHit = body(await searchServer('hyperborean', userA), SearchResponse)
       expect(importedHit.library.mixes?.some((m) => m.presetSlug === 'genre:hyperborean')).toBe(true)
       expect(distinctCalls).toBe(2)
     } finally {
       await db.update(albums).set({ genres: [] }).where(eq(albums.id, importedAlbum.albumId))
+    }
+  })
+
+  it('keeps per-user likes and blocked artists isolated when catalog preset signals are cached', async () => {
+    const userA = await signIn({ username: 'cache-user-a', role: 'member' })
+    const userB = await signIn({ username: 'cache-user-b', role: 'member' })
+    const { shoegazeAlbum } = await seedLibrary('Cached ')
+    const zeuhlArtist = await createArtist({ name: 'Cached Magma Echo' })
+    const zeuhlAlbum = await createAlbum({
+      artist: zeuhlArtist,
+      title: 'Kobaia Echoes',
+      year: 1974,
+      owned: true,
+      tracks: Array.from({ length: 6 }, (_, i) => ({ title: `Zeuhl ${i + 1}`, durationMs: 220_000 })),
+    })
+    await db.update(albums).set({ genres: ['zeuhl'] }).where(eq(albums.id, zeuhlAlbum.albumId))
+
+    // User A likes a recording -> eligible for discovery:liked-essentials.
+    await db.insert(likes).values({
+      userId: userA.id,
+      entityType: 'recording',
+      entityId: shoegazeAlbum.tracks[0]!.recordingId,
+    })
+    // User B has no likes and blocks zeuhlArtist -> no liked-essentials, no Zeuhl Mix.
+    await db.insert(blockedArtists).values({ userId: userB.id, artistId: zeuhlArtist.id })
+
+    setPresetSignalsCacheTtlMs(60_000)
+    clearPresetSignalsCache()
+    try {
+      const discA = body(
+        await app.inject({ method: 'GET', url: '/api/v1/mixes/discover', headers: userA.headers }),
+        MixDiscoverResponse,
+      )
+      const discoverySlugsA = discA.sections.find((s) => s.category === 'discovery')?.items.map((m) => m.presetSlug) ?? []
+      const genreSlugsA = discA.sections.find((s) => s.category === 'genre')?.items.map((m) => m.presetSlug) ?? []
+      expect(discoverySlugsA).toContain('discovery:liked-essentials')
+      expect(genreSlugsA).toContain('genre:zeuhl')
+
+      // User B hits the warm catalog cache populated by User A, yet sees their own likes & blocks.
+      const discB = body(
+        await app.inject({ method: 'GET', url: '/api/v1/mixes/discover', headers: userB.headers }),
+        MixDiscoverResponse,
+      )
+      const discoverySlugsB = discB.sections.find((s) => s.category === 'discovery')?.items.map((m) => m.presetSlug) ?? []
+      const genreSlugsB = discB.sections.find((s) => s.category === 'genre')?.items.map((m) => m.presetSlug) ?? []
+      expect(discoverySlugsB).not.toContain('discovery:liked-essentials')
+      expect(genreSlugsB).not.toContain('genre:zeuhl')
+      expect(genreSlugsB).toContain('genre:shoegaze')
+    } finally {
+      setPresetSignalsCacheTtlMs(null)
+      clearPresetSignalsCache()
     }
   })
 
