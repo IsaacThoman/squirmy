@@ -62,19 +62,28 @@ final class ByteCacheTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("b.flac")), data)
   }
 
-  private func downloadWithoutRanges(failingAt offsets: [Int64]) throws -> (ByteCache, FakeLoader) {
-    let loader = FakeLoader(data: Data(count: 2048))
+  private func downloadWithoutRanges(
+    size: Int = 2048,
+    failingAt offsets: [Int64] = [],
+    truncatingAt truncations: [Int64?] = [],
+    onFinish: ((Result<Int64, EngineError>) -> Void)? = nil
+  ) throws -> (ByteCache, FakeLoader) {
+    let loader = FakeLoader(data: syntheticPayload(count: size))
     loader.ranges = false
     loader.sendsLength = false
     loader.chunk = 512
     loader.failureOffsets = offsets
+    loader.truncationOffsets = truncations
     let finished = expectation(description: "download finishes")
     let bytes = try ByteCache(
       url: URL(string: "https://music.example/stream/live")!,
       loader: loader,
       file: directory.appendingPathComponent("live"),
       retryDelays: [0, 0],
-      onFinish: { _ in finished.fulfill() }
+      onFinish: { result in
+        onFinish?(result)
+        finished.fulfill()
+      }
     )
     wait(for: [finished], timeout: 5)
     return (bytes, loader)
@@ -99,11 +108,54 @@ final class ByteCacheTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: bytes.file), loader.data)
   }
 
+  func testCleanEarlyRetryWithoutRangesRecovers() throws {
+    var outcome: Result<Int64, EngineError>?
+    let (bytes, loader) = try downloadWithoutRanges(failingAt: [1024], truncatingAt: [nil, 512]) { outcome = $0 }
+    XCTAssertEqual(loader.requests.map(\.from), [0, 0, 0])
+    XCTAssertTrue(bytes.isComplete)
+    XCTAssertFalse(bytes.hasFailed)
+    guard case .success(let total) = outcome else { return XCTFail("expected recovery, got \(String(describing: outcome))") }
+    XCTAssertEqual(total, 2048)
+    XCTAssertEqual(try Data(contentsOf: bytes.file), loader.data)
+  }
+
+  func testCleanEarlyRetriesWithoutRangesExhaustAndPreserveCachedBytes() throws {
+    var outcome: Result<Int64, EngineError>?
+    let (bytes, loader) = try downloadWithoutRanges(failingAt: [1024], truncatingAt: [nil, 512, 0]) { outcome = $0 }
+    XCTAssertEqual(loader.requests.map(\.from), [0, 0, 0])
+    XCTAssertFalse(bytes.isComplete)
+    XCTAssertTrue(bytes.hasFailed)
+    XCTAssertEqual(bytes.received, [0..<1024])
+    guard case .failure(let error) = outcome else { return XCTFail("expected failure, got \(String(describing: outcome))") }
+    XCTAssertEqual(error.message, "The stream ended early")
+    var cached = [UInt8](repeating: 0, count: 512)
+    let read = try cached.withUnsafeMutableBytes { try bytes.read(at: 512, count: 512, into: $0.baseAddress!) }
+    XCTAssertEqual(read, 512)
+    XCTAssertEqual(Data(cached), loader.data.subdata(in: 512..<1024))
+    var missing: UInt8 = 0
+    XCTAssertThrowsError(try bytes.read(at: 1024, count: 1, into: &missing)) { readError in
+      XCTAssertEqual((readError as? EngineError)?.message, "The stream ended early")
+    }
+  }
+
+  func testRetryEndingAtExactFrontierWithoutRangesCompletes() throws {
+    var outcome: Result<Int64, EngineError>?
+    let (bytes, loader) = try downloadWithoutRanges(size: 1024, failingAt: [1024]) { outcome = $0 }
+    XCTAssertEqual(loader.requests.map(\.from), [0, 0])
+    XCTAssertTrue(bytes.isComplete)
+    XCTAssertFalse(bytes.hasFailed)
+    guard case .success(let total) = outcome else { return XCTFail("expected completion, got \(String(describing: outcome))") }
+    XCTAssertEqual(total, 1024)
+    XCTAssertEqual(try bytes.length(), 1024)
+    var eof: UInt8 = 0
+    XCTAssertEqual(try bytes.read(at: 1024, count: 1, into: &eof), 0)
+  }
+
   func testATruncatedDownloadResumesInsteadOfDeadlocking() throws {
     let url = Fixtures.pair("flac", "flac").b
     let data = try Data(contentsOf: url)
     let loader = FakeLoader(data: data)
-    loader.truncateAt = Int64(data.count / 2)
+    loader.truncationOffsets = [Int64(data.count / 2)]
     let bytes = try cache(loader, "truncated.flac")
     let decoded = try decodeAll(try FileDecoder(source: bytes))
     XCTAssertEqual(decoded, decodeFile(url))

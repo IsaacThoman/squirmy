@@ -360,8 +360,9 @@ final class ByteCache: ByteSource {
           } else if let error {
             self.sequentialFailed(EngineError.wrapping(error))
             if let failure = self.failure { outcome = .failure(EngineError.wrapping(failure)) }
-          } else if let total = self.total, total > 0, !self.have.contains(0..<total) {
-            // The connection closed cleanly without delivering every byte promised by Content-Length.
+          } else if self.total.map({ $0 > 0 && !self.have.contains(0..<$0) })
+              ?? (position < self.frontier || !self.have.contains(0..<position)) {
+            // Even without Content-Length, a retry must reach the end of the prefix we already read.
             self.sequentialFailed(EngineError(message: "The stream ended early"))
             if let failure = self.failure { outcome = .failure(EngineError.wrapping(failure)) }
           } else {

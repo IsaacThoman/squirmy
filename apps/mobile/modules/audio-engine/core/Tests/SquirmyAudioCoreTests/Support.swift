@@ -226,8 +226,8 @@ final class FakeLoader: ByteLoader {
   var startFrame: Int64?
   /// Where successive downloads from zero stop with a network error.
   var failureOffsets: [Int64] = []
-  /// The first sequential download ends cleanly (without error) at this byte, simulating a truncated response.
-  var truncateAt: Int64?
+  /// Where successive downloads from zero end cleanly without error (`nil` skips truncation on that attempt).
+  var truncationOffsets: [Int64?] = []
   /// HTTP status codes returned for the first sequential attempts before falling back to `status`.
   var transientStatuses: [Int] = []
   private let lock = NSLock()
@@ -251,11 +251,11 @@ final class FakeLoader: ByteLoader {
     let start = ranged ? offset : 0
     let stop = ranged ? min(total, end ?? total) : total
     var failure: Int64?
-    let truncation = truncateAt
+    var truncation: Int64?
     var responseStatus = status
     if offset == 0 && end == nil {
       if !failureOffsets.isEmpty { failure = failureOffsets.removeFirst() }
-      truncateAt = nil
+      if !truncationOffsets.isEmpty { truncation = truncationOffsets.removeFirst() }
       if !transientStatuses.isEmpty { responseStatus = transientStatuses.removeFirst() }
     }
     // Each request on its own queue, as concurrent connections are.
@@ -277,6 +277,9 @@ final class FakeLoader: ByteLoader {
         let next = min(stop, position + Int64(chunk))
         handler.data(data.subdata(in: Int(position)..<Int(next)))
         position = next
+      }
+      if let failure, offset == 0, end == nil, position >= failure {
+        return handler.complete(URLError(.networkConnectionLost))
       }
       handler.complete(nil)
     }
