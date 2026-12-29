@@ -1190,6 +1190,48 @@ struct JamClientLifecycleTests {
     try await eventually { gate.cancelledCount == 1 && gate.heldCount == 0 }
   }
 
+  @Test("hydration retries and recovers under the default retry sleep without new requests")
+  func hydrationRecoversUnderDefaultRetrySleep() async throws {
+    let env = isolatedMemory()
+    defer { env.cleanup(); LifecycleProtocol.reset() }
+    let attempts = Mutex<[ContinuousClock.Instant]>([])
+    let session = LifecycleProtocol.session { req in
+      switch req.path {
+      case "/api/v1/jam/join": return .json(joinJSON())
+      case "/api/v1/jam/session": return .hold
+      case "/api/v1/jam/tracks/summaries":
+        let count = attempts.withLock { list -> Int in
+          list.append(ContinuousClock.now)
+          return list.count
+        }
+        if count == 1 {
+          return .json(503, #"{"error":{"code":"unavailable","message":"Busy"}}"#)
+        }
+        return .json(#"{"requestedIds":["a"],"tracks":[{"id":"a","title":"Recovered","artists":[]}]}"#)
+      default: return .json(#"{"ok":true}"#)
+      }
+    }
+    defer { session.invalidateAndCancel() }
+
+    let client = JamClient(
+      invite(),
+      memory: env.memory,
+      session: session,
+      hydrationBaseBackoff: .milliseconds(60),
+      hydrationMaxBackoff: .milliseconds(240)
+    )
+    async let _: Void = client.follow()
+    try await eventually { client.connected }
+
+    let entryA = QueueEntry(id: "e-a", trackId: "a", durationMs: 5_000)
+    client.request(entryA)
+    try await eventually(timeoutMs: 3_000) { client.summary(entryA)?.title == "Recovered" }
+
+    let recorded = attempts.withLock { $0 }
+    #expect(recorded.count == 2)
+    #expect(recorded[0].duration(to: recorded[1]) >= .milliseconds(60))
+  }
+
   @Test("reconnecting resets active hydration backoff so pending tracks hydrate right away")
   func hydrationBackoffResetsOnReconnect() async throws {
     let env = isolatedMemory()
