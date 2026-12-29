@@ -20,6 +20,7 @@ import type {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type EngineEvent, FakeEngine, type ResolvedPlayback } from '../engine.js'
 import { ApiError } from '../api/client.js'
+import { LocalSessionTransport } from './local.js'
 import { type SavedSession, SessionClient, type SessionClientOptions, type SessionPlayer } from './client.js'
 import { diffQueue, queueLengths } from './queue-ops.js'
 import { createInitialSession, positionAt, queueChanged, reduceSession, splitSession } from './reducer.js'
@@ -3206,10 +3207,15 @@ describe('SessionClient engine', () => {
   it('accepts new replies after restarting on a connected transport', async () => {
     const { client, server, engine, settle } = await playingHere()
     client.dispose()
+    expect(client.dispatch({ type: 'next' })).toBeNull()
     client.start()
     await settle()
-    client.dispatch({ type: 'next' })
+    expect(client.isDisposed()).toBe(false)
+    const tracker = client.trackCommands()
+    tracker.capture(() => client.dispatch({ type: 'next' }))
     await settle()
+    expect(tracker.status()).toBe('acked')
+    tracker.dispose()
     expect(server.session.current?.trackId).toBe(track(2))
     expect(engine.getStatus()).toMatchObject({ entryId: server.session.current!.id, state: 'playing' })
     expect(client.save().pending).toEqual([])
@@ -4324,5 +4330,515 @@ describe('SessionClient command settlement notifications', () => {
     expect(client.getSnapshot().session).toEqual(rebuilt.getSnapshot().session)
     expect(client.getSnapshot().queue).toEqual(rebuilt.getSnapshot().queue)
     rebuilt.dispose()
+  })
+})
+
+describe('SessionClient per-request command tracking', () => {
+  it('composes with onCollectionPlay and notifies both on ack and on rejection', async () => {
+    const confirmations: boolean[] = []
+    const { client, server, settle } = setup({ onCollectionPlay: () => ok => confirmations.push(ok) })
+    await settle()
+
+    const accepted = client.trackCommands()
+    const commandNotified = vi.fn()
+    const stopNotified = client.onCommandSettled(commandNotified)
+    accepted.capture(() => {
+      client.dispatch({
+        type: 'playTracks',
+        tracks: seeds(1),
+        seed: 1,
+        context: { type: 'album', id: track(10), title: 'Album' },
+      })
+    })
+    expect(accepted.count).toBe(1)
+    expect(accepted.status()).toBe('pending')
+    await settle()
+    expect(accepted.status()).toBe('acked')
+    expect(commandNotified).toHaveBeenCalledOnce()
+    expect(confirmations).toEqual([true])
+    stopNotified()
+    accepted.dispose()
+
+    server.rejecting = true
+    const rejected = client.trackCommands()
+    const rejectedSnapshots: (string | null)[] = []
+    const stopRejected = client.onCommandSettled(() => rejectedSnapshots.push(client.getSnapshot().session.current?.trackId ?? null))
+    rejected.capture(() => {
+      client.dispatch({
+        type: 'playTracks',
+        tracks: seeds(2),
+        seed: 2,
+        context: { type: 'album', id: track(11), title: 'Album 2' },
+      })
+    })
+    expect(rejected.status()).toBe('pending')
+    await settle()
+    expect(rejected.status()).toBe('failed')
+    expect(confirmations).toEqual([true, false])
+    // onCommandSettled runs after rollback recompute.
+    expect(rejectedSnapshots).toEqual([track(1)])
+    stopRejected()
+    rejected.dispose()
+  })
+
+  it('records synchronous ack and synchronous rejection before subscribe()', () => {
+    const local = new LocalSessionTransport()
+    const client = new SessionClient({ transport: local, device: { id: PHONE, name: 'Phone', kind: 'ios' } })
+    client.start()
+
+    const accepted = client.trackCommands()
+    accepted.capture(() => {
+      client.dispatch({ type: 'setRepeat', value: 'all' })
+    })
+    expect(accepted.count).toBe(1)
+    expect(accepted.status()).toBe('acked')
+
+    const noop = client.trackCommands()
+    noop.capture(() => {
+      client.dispatch({ type: 'setRepeat', value: 'all' })
+    })
+    expect(noop.count).toBe(1)
+    expect(noop.status()).toBe('acked')
+
+    const rejected = client.trackCommands()
+    rejected.capture(() => {
+      client.dispatch({ type: 'undo', commandId: 'missing' })
+    })
+    expect(rejected.count).toBe(1)
+    expect(rejected.status()).toBe('failed')
+
+    client.dispose()
+  })
+
+  it('tracks multiple dispatches in one intent and fails if any command is rejected or times out', async () => {
+    const { client, server, settle } = setup()
+    await settle()
+
+    const both = client.trackCommands()
+    both.capture(() => {
+      client.dispatch({ type: 'playTracks', tracks: seeds(1), seed: 1, playHere: true })
+    })
+    both.capture(() => {
+      client.dispatch({ type: 'setRepeat', value: 'one' })
+    })
+    expect(both.count).toBe(2)
+    expect(both.status()).toBe('pending')
+    await settle()
+    expect(both.status()).toBe('acked')
+    both.dispose()
+
+    // First command succeeds, second command times out while online.
+    const timedOut = client.trackCommands()
+    timedOut.capture(() => {
+      client.dispatch({ type: 'playTracks', tracks: seeds(2), seed: 2, playHere: true })
+    })
+    await settle()
+    expect(timedOut.status()).toBe('acked')
+    timedOut.capture(() => {
+      client.dispatch({ type: 'setRepeat', value: 'all' })
+    })
+    expect(timedOut.status()).toBe('pending')
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(timedOut.status()).toBe('failed')
+    timedOut.dispose()
+
+    // Rejection of first command keeps tracker failed even if second command succeeds.
+    const partialReject = client.trackCommands()
+    server.rejecting = true
+    partialReject.capture(() => {
+      client.dispatch({ type: 'enqueue', tracks: seeds(3), placement: 'next' })
+    })
+    await settle()
+    expect(partialReject.status()).toBe('failed')
+    server.rejecting = false
+    partialReject.capture(() => {
+      client.dispatch({ type: 'setRepeat', value: 'off' })
+    })
+    await settle()
+    expect(partialReject.status()).toBe('failed')
+    partialReject.dispose()
+  })
+
+  it('isolates unrelated concurrent commands, re-entrant dispatches, and survives reconnect resends', async () => {
+    const { client, server, transport, settle } = setup()
+    await settle()
+
+    // An unrelated command rejected after our tracked command succeeds does not poison it,
+    // and a synchronous re-entrant dispatch from a subscriber is not captured by the outer tracker.
+    const isolated = client.trackCommands()
+    let triggeredReentrant = false
+    const stopSub = client.subscribe(() => {
+      if (triggeredReentrant) return
+      triggeredReentrant = true
+      client.dispatch({ type: 'enqueue', tracks: seeds(9), placement: 'next' })
+    })
+    isolated.capture(() => {
+      client.dispatch({ type: 'setRepeat', value: 'one' })
+    })
+    stopSub()
+    expect(isolated.count).toBe(1)
+    await settle()
+    expect(isolated.status()).toBe('acked')
+    server.rejecting = true
+    client.dispatch({ type: 'enqueue', tracks: seeds(8), placement: 'next' })
+    await settle()
+    expect(isolated.status()).toBe('acked')
+    isolated.dispose()
+
+    // Reconnect resend: disconnect before ack, reconnect, resend succeeds.
+    server.rejecting = false
+    transport.disconnect()
+    const resent = client.trackCommands()
+    resent.capture(() => {
+      client.dispatch({ type: 'enqueue', tracks: seeds(4), placement: 'next' })
+    })
+    expect(resent.status()).toBe('pending')
+    transport.connect()
+    await settle()
+    expect(resent.status()).toBe('acked')
+    resent.dispose()
+
+    // Reconnect resend where server rejects the resent command -> failed.
+    transport.disconnect()
+    const resentRejected = client.trackCommands()
+    resentRejected.capture(() => {
+      client.dispatch({ type: 'enqueue', tracks: seeds(7), placement: 'next' })
+    })
+    expect(resentRejected.status()).toBe('pending')
+    server.rejecting = true
+    transport.connect()
+    await settle()
+    expect(resentRejected.status()).toBe('failed')
+    resentRejected.dispose()
+
+    // Reconnect where another device took over later discards pending playback commands.
+    server.rejecting = false
+    transport.disconnect()
+    const takeover = client.trackCommands()
+    takeover.capture(() => {
+      client.dispatch({ type: 'playTracks', tracks: seeds(5), seed: 5, playHere: true })
+    })
+    expect(takeover.status()).toBe('pending')
+    vi.advanceTimersByTime(1000)
+    server.apply({ type: 'playTracks', tracks: seeds(6), seed: 6, playHere: true }, WEB)
+    transport.connect()
+    await settle()
+    expect(takeover.status()).toBe('failed')
+    takeover.dispose()
+  })
+
+  it('fails pending tracked commands on dispose and marks local dispatch refusals as failed (including multi-command)', async () => {
+    const { client, transport, settle } = setup()
+    await settle()
+
+    // Detach so transferring to another device is refused locally by outOfSession().
+    const detach = client.detach()
+    await settle()
+    expect(await detach).toEqual({ ok: true })
+
+    // Single-command local dispatch refusal.
+    const singleRefused = client.trackCommands()
+    singleRefused.capture(() => {
+      expect(client.dispatch({ type: 'transfer', deviceId: WEB })).toBeNull()
+    })
+    expect(singleRefused.count).toBe(0)
+    expect(singleRefused.status()).toBe('failed')
+    singleRefused.dispose()
+
+    // Multi-command intent where first succeeds and second is locally refused must stay failed.
+    const multiRefused = client.trackCommands()
+    multiRefused.capture(() => {
+      expect(client.dispatch({ type: 'setRepeat', value: 'all' })).not.toBeNull()
+      expect(client.dispatch({ type: 'transfer', deviceId: WEB })).toBeNull()
+    })
+    await settle()
+    expect(multiRefused.status()).toBe('failed')
+    multiRefused.dispose()
+
+    transport.disconnect()
+    const tracker = client.trackCommands()
+    const notified = vi.fn()
+    const stop = client.onCommandSettled(notified)
+    tracker.capture(() => {
+      client.dispatch({ type: 'enqueue', tracks: seeds(1), placement: 'next' })
+    })
+    expect(tracker.status()).toBe('pending')
+    expect(client.isDisposed()).toBe(false)
+
+    client.dispose()
+    expect(client.isDisposed()).toBe(true)
+    expect(tracker.status()).toBe('failed')
+    expect(notified).toHaveBeenCalledOnce()
+    stop()
+    expect(client.dispatch({ type: 'pause' })).toBeNull()
+    tracker.dispose()
+  })
+
+  async function playingHere() {
+    const context = setup()
+    await context.settle()
+    context.client.dispatch({ type: 'playTracks', tracks: seeds(1, 2, 3), seed: 1 })
+    await context.settle()
+    return context
+  }
+
+  it('does not repeat a failed Next across restarts even if the server applied it before disposal', async () => {
+    const { client, transport, server, engine, settle } = await playingHere()
+    const tracker = client.trackCommands()
+    tracker.capture(() => client.dispatch({ type: 'next' }))
+    transport.flushToServer()
+    expect(server.session.current?.trackId).toBe(track(2))
+    const sent = server.commands.length
+
+    client.dispose()
+    expect(tracker.status()).toBe('failed')
+    expect(client.hasUnackedCommands()).toBe(false)
+    client.start()
+    await settle()
+    expect(tracker.status()).toBe('failed')
+    expect(server.commands).toHaveLength(sent)
+    expect(client.getSnapshot().session.current?.trackId).toBe(track(2))
+    expect(engine.getStatus()).toMatchObject({ entryId: server.session.current!.id, state: 'playing' })
+    tracker.dispose()
+  })
+
+  it('keeps saved offline commands across remounts but drops commands failed by the disposing instance', async () => {
+    const first = await playingHere()
+    const { server } = first
+    first.transport.disconnect()
+    first.client.dispatch({ type: 'enqueue', tracks: seeds(4), placement: 'next' })
+    first.client.dispatch({ type: 'setRepeat', value: 'all' })
+    const saved = JSON.parse(JSON.stringify(first.client.save())) as SavedSession
+    first.client.dispose()
+
+    const { client, engine, settle, transport } = setup({ server, connect: false, restore: saved })
+    await settle()
+    const pending = client.save().pending
+    client.dispose()
+    client.start()
+    await settle()
+    expect(client.save().pending).toEqual(pending)
+    expect(engine.getStatus().state).toBe('paused')
+    expect(client.getSnapshot().session.current?.trackId).toBe(track(1))
+    const tracker = client.trackCommands()
+    tracker.capture(() => client.dispatch({ type: 'setShuffle', value: true, seed: 9 }))
+    client.dispose()
+    expect(tracker.status()).toBe('failed')
+    client.start()
+    await settle()
+    expect(client.getSnapshot().session).toMatchObject({ playing: false, shuffle: false, repeat: 'all' })
+    expect(client.getSnapshot().queue.manual.map(entry => entry.trackId)).toEqual([track(4)])
+    transport.connect()
+    await settle()
+    expect(server.session).toMatchObject({ playing: false, shuffle: false, repeat: 'all' })
+    expect(server.session.manual.map(entry => entry.trackId)).toEqual([track(4)])
+    expect(client.save().pending).toEqual([])
+    tracker.dispose()
+  })
+
+  it.each(['play', 'reconnect'])('keeps disconnected restarts paused until %s', async action => {
+    const { client, transport, server, engine, settle, calls } = await playingHere()
+    await vi.advanceTimersByTimeAsync(1000)
+    client.dispose()
+    transport.disconnect()
+    const loads = calls('load').length
+    client.start()
+    await settle()
+    expect(client.getSnapshot()).toMatchObject({ connection: 'offline', session: { playing: false } })
+    const position = client.getPositionMs()
+    const tracker = client.trackCommands()
+    tracker.capture(() => client.dispatch({ type: 'setRepeat', value: 'all' }))
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(tracker.status()).toBe('pending')
+    expect(client.getPositionMs()).toBe(position)
+    expect(calls('load')).toHaveLength(loads)
+    expect(engine.getStatus().state).toBe('idle')
+    expect(server.commands.some(entry => entry.command.type === 'setRepeat')).toBe(false)
+    client.dispatch({ type: 'seek', positionMs: 2400 })
+    await settle()
+    expect(engine.getStatus().state).not.toBe('playing')
+    expect(client.getSnapshot().session.playing).toBe(false)
+
+    if (action === 'play') {
+      client.dispatch({ type: 'play' })
+      await settle()
+      expect(engine.getStatus().state).toBe('playing')
+    } else {
+      server.apply({ type: 'pause' }, WEB)
+      transport.connect()
+      await settle()
+      expect(tracker.status()).toBe('acked')
+      expect(server.session).toMatchObject({ repeat: 'all', playing: false })
+      expect(engine.getStatus().state).not.toBe('playing')
+    }
+    tracker.dispose()
+  })
+
+  it.each(['same song', 'takeover', 'expired session', 'changed song'])('settles an offline Pause against the right session (%s)', async scenario => {
+    const { client, transport, server, settle } = await playingHere()
+    if (scenario === 'expired session') {
+      const detach = client.detach()
+      await settle()
+      expect(await detach).toEqual({ ok: true })
+    }
+    transport.disconnect()
+    if (scenario === 'expired session') server.own.delete(PHONE)
+    if (scenario === 'takeover' || scenario === 'changed song') {
+      server.apply({ type: 'playTracks', tracks: seeds(4), seed: 3, playHere: true }, WEB)
+    }
+    if (scenario === 'same song' || scenario === 'changed song') {
+      server.apply({ type: 'deviceLost', deviceId: scenario === 'same song' ? PHONE : WEB })
+    }
+    const tracker = client.trackCommands()
+    const notified = vi.fn()
+    const stop = client.onCommandSettled(notified)
+    tracker.capture(() => client.dispatch({ type: 'pause' }))
+    expect(tracker.status()).toBe('pending')
+    transport.connect()
+    await settle()
+    expect(tracker.status()).toBe(scenario === 'same song' ? 'acked' : 'failed')
+    expect(notified).toHaveBeenCalled()
+    if (scenario === 'same song') expect(server.session).toMatchObject({ playing: false, activeDeviceId: null })
+    if (scenario === 'takeover') expect(server.session).toMatchObject({ playing: true, activeDeviceId: WEB })
+    stop()
+    tracker.dispose()
+  })
+
+  it('keeps the playback position across repeated stops and a seek before reconnect', async () => {
+    const { client, transport, engine, settle } = await playingHere()
+    await vi.advanceTimersByTimeAsync(1000)
+    client.dispose()
+    transport.disconnect()
+    for (const play of [false, true]) {
+      client.start()
+      await settle()
+      if (play) client.dispatch({ type: 'play' })
+      await vi.advanceTimersByTimeAsync(5000)
+      client.dispose()
+    }
+    client.start()
+    await settle()
+    expect(client.getPositionMs()).toBe(1000)
+    expect(engine.getStatus().state).toBe('idle')
+
+    client.dispatch({ type: 'setRepeat', value: 'all' })
+    await vi.advanceTimersByTimeAsync(25_000)
+    transport.connect()
+    client.dispatch({ type: 'setRate', rate: 2 })
+    expect(client.getPositionMs()).toBe(1000)
+    client.dispatch({ type: 'seek', positionMs: 2400 })
+    expect(client.getSnapshot().session.playing).toBe(false)
+    expect(engine.getStatus().state).toBe('idle')
+    transport.disconnect()
+    transport.connect()
+    client.dispatch({ type: 'play' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(engine.getStatus()).toMatchObject({ state: 'playing', positionMs: 2400 })
+  })
+
+  it('keeps a pending Pause and Play at the stopped position across two connection attempts', async () => {
+    const { client, engine, server, transport, settle } = await playingHere()
+    server.apply({ type: 'seek', positionMs: 6000 }, WEB)
+    await settle()
+    client.dispose()
+    transport.disconnect()
+    client.start()
+    client.dispatch({ type: 'setRepeat', value: 'all' })
+    await vi.advanceTimersByTimeAsync(25_000)
+    transport.connect()
+    client.dispatch({ type: 'pause' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(engine.getStatus()).toMatchObject({ state: 'paused', positionMs: 6000 })
+    client.dispatch({ type: 'play' })
+    await vi.advanceTimersByTimeAsync(0)
+    transport.disconnect()
+    transport.connect()
+    client.dispatch({ type: 'setShuffle', value: true, seed: 3 })
+    expect(engine.getStatus()).toMatchObject({ state: 'playing', positionMs: 6000 })
+  })
+
+  it('uses the stopped position for Previous locally and when the server catches up', async () => {
+    const { client, transport, server, settle } = setup()
+    await settle()
+    client.dispatch({ type: 'playTracks', tracks: seeds(1, 2), seed: 1, startIndex: 1 })
+    await settle()
+    await vi.advanceTimersByTimeAsync(1000)
+    client.dispose()
+    transport.disconnect()
+    client.start()
+    client.dispatch({ type: 'setRepeat', value: 'all' })
+    await vi.advanceTimersByTimeAsync(25_000)
+    transport.connect()
+    client.dispatch({ type: 'previous' })
+    expect(client.getSnapshot().session.current?.trackId).toBe(track(1))
+    await settle()
+    expect(server.session.current?.trackId).toBe(track(1))
+  })
+
+  it.each([true, false])('restores the position saved after a disconnected restart (resumed: %s)', async resumed => {
+    const { client, transport, server, settle } = await playingHere()
+    await vi.advanceTimersByTimeAsync(1000)
+    client.dispose()
+    transport.disconnect()
+    client.start()
+    await vi.advanceTimersByTimeAsync(25_000)
+    if (resumed) client.dispatch({ type: 'play' })
+    await settle()
+    await vi.advanceTimersByTimeAsync(2000)
+    const saved = JSON.parse(JSON.stringify(client.save())) as SavedSession
+    client.dispose()
+    const restored = setup({ restore: saved, connect: false, server })
+    await restored.settle()
+    expect(restored.client.getSnapshot().session.playing).toBe(false)
+    expect(restored.client.getPositionMs()).toBe(resumed ? 3000 : 1000)
+    restored.transport.connect()
+    await restored.settle()
+    expect(server.session).toMatchObject({ playing: false, positionMs: resumed ? 3000 : 1000 })
+  })
+
+  it.each(['idle', 'pause', 'play then pause'])('keeps a newer remote seek when saving a stopped player later (%s)', async action => {
+    const { client, transport, server } = await playingHere()
+    await vi.advanceTimersByTimeAsync(1000)
+    client.dispose()
+    transport.disconnect()
+    client.start()
+    await vi.advanceTimersByTimeAsync(1000)
+    if (action === 'play then pause') {
+      client.dispatch({ type: 'play' })
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    if (action !== 'idle') client.dispatch({ type: 'pause' })
+    await vi.advanceTimersByTimeAsync(2000)
+    server.apply({ type: 'pause' }, WEB)
+    server.apply({ type: 'seek', positionMs: 75_000 }, WEB)
+    await vi.advanceTimersByTimeAsync(10_000)
+    const restored = setup({ restore: client.save(), server })
+    await restored.settle()
+    expect(server.session).toMatchObject({ playing: false, positionMs: 75_000 })
+    expect(restored.client.getPositionMs()).toBe(75_000)
+  })
+
+  it('ignores a stopped timestamp on a snapshot that is already paused', async () => {
+    const { client, server, settle } = await playingHere()
+    client.dispatch({ type: 'pause' })
+    await settle()
+    const saved = { ...client.save(), stoppedAt: server.now() - 1000 }
+    const restored = setup({ restore: saved, server, connect: false })
+    expect(restored.client.save().pending).toEqual([])
+  })
+
+  it('does not freeze playback on another device when this client stops', async () => {
+    const { client, transport, server, engine, settle } = setup()
+    await settle()
+    server.apply({ type: 'playTracks', tracks: seeds(1, 2), seed: 1, playHere: true }, WEB)
+    await settle()
+    await vi.advanceTimersByTimeAsync(1000)
+    client.dispose()
+    transport.disconnect()
+    client.start()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(client.getSnapshot().session).toMatchObject({ playing: true, activeDeviceId: WEB })
+    expect(engine.getStatus().state).toBe('idle')
+    expect(client.getPositionMs()).toBe(6000)
   })
 })

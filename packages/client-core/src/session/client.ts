@@ -47,6 +47,22 @@ const FAILURES_KEPT = 200
  */
 export type ConnectionStatus = 'offline' | 'connecting' | 'online'
 
+/** Aggregate settlement status of commands captured by a `CommandTracker`. */
+export type CommandSettlement = 'idle' | 'pending' | 'acked' | 'failed'
+
+/**
+ * Bounded per-request outcome tracker for commands dispatched synchronously inside `capture(fn)`.
+ * Outcomes are attached before `flush()`, so synchronous acks and rejections are recorded
+ * without retaining command history. Callers observe transitions via `SessionClient.onCommandSettled`.
+ */
+export type CommandTracker = {
+  /** Runs `fn` synchronously, capturing every command `SessionClient.dispatch` handles during `fn`. */
+  capture: <T>(fn: () => T) => T
+  status: () => CommandSettlement
+  readonly count: number
+  dispose: () => void
+}
+
 /** What `getSnapshot()` returns. Each field keeps its identity until its content changes. */
 export type SessionClientSnapshot = {
   /** The session's small half, with this client's unacknowledged commands applied. */
@@ -189,6 +205,8 @@ export type SavedSession = {
   pending: Pick<Pending, 'commandId' | 'command' | 'at' | 'ackVersion' | 'pausedEntry' | 'fromEntryId' | 'engineEntry'>[]
   /** Estimated server time of the save. */
   savedAt: number
+  /** When this output stopped, before commands made during a disconnected restart. */
+  stoppedAt?: number
   /** The saved session is this device's own: it was detached. Absent in saves made before detaching existed. */
   detached?: boolean
 }
@@ -282,6 +300,8 @@ type Pending = {
   pausedEntry?: Pick<QueueEntry, 'id' | 'trackId'> & { clock?: Pick<SessionState, 'anchorAt' | 'positionMs'>; unclaimed?: true }
   /** An automatic reclaim or seek belongs to this recording, even across retries. */
   engineEntry?: Pick<QueueEntry, 'id' | 'trackId'>
+  /** Loaded from `restore`, not dispatched by this client instance. */
+  restored?: true
   settled?: (ok: boolean) => void
 }
 
@@ -411,6 +431,10 @@ export class SessionClient {
   private readonly listeners = new Set<() => void>()
   private readonly commandListeners = new Set<() => void>()
   private readonly cleanup: (() => void)[] = []
+  private disposed = false
+  /** Freeze this output's last playing snapshot until a new hello, holding the engine until a playback choice. */
+  private stopped: { at: number; holdEngine: boolean } | null = null
+  private activeTracker: ((pending: Pending | null) => void) | null = null
   /** Bumped on every connect and disconnect; stale async work checks it. */
   private attempt = 0
   /** Bumped on every completed hello. */
@@ -502,8 +526,9 @@ export class SessionClient {
     return this.failures.get(trackId)
   }
 
-  /** Subscribes to the transport and the engine, and says hello if already connected. Call once. */
+  /** Subscribes to the transport and the engine. Dispose before starting the client again. */
   start(): void {
+    this.disposed = false
     const { transport, player } = this
     this.cleanup.push(
       transport.onConnectionChange(connected => (connected ? this.connect() : this.disconnected())),
@@ -549,10 +574,12 @@ export class SessionClient {
       this.syncEngine(this.local, false)
     }
     if (transport.isConnected()) this.connect()
+    else this.publish()
   }
 
   /** Unsubscribes everything and stops the engine. */
   dispose(): void {
+    this.disposed = true
     for (const undo of this.cleanup.splice(0)) undo()
     this.attempt += 1
     // Disconnecting can synchronously settle outstanding requests. Invalidate
@@ -562,8 +589,72 @@ export class SessionClient {
     this.settleMove({ ok: false, error: 'disposed' })
     this.stopEngine(true)
     this.followFade(false)
-    for (const pending of this.pending) this.settle(pending, false)
+    this.connection = 'offline'
+    this.syncing = false
+    this.localFile = null
+    // Don't resend a command we just reported as failed. Saved commands still
+    // belong to the previous run, even across a StrictMode cleanup and remount.
+    this.discardCommands(pending => !pending.restored)
+    if (this.stopped) this.stopped.holdEngine = true
+    this.local = this.rebase()
+    if (!this.stopped && this.isActive() && this.local.playing) {
+      this.stopped = { at: this.serverNow(), holdEngine: true }
+      this.local = this.rebase()
+    }
     this.notifyCommandSettled()
+  }
+
+  /** True between disposal and the next start. */
+  isDisposed(): boolean {
+    return this.disposed
+  }
+
+  /** Whether playback resolution for `entryId` is currently in flight. */
+  isLoadingEntry(entryId: string): boolean {
+    return this.loadingTarget?.entryId === entryId
+  }
+
+  /**
+   * Creates a bounded per-request tracker for commands dispatched synchronously inside `capture(fn)`.
+   */
+  trackCommands(): CommandTracker {
+    let total = 0
+    let pendingCount = 0
+    let failed = false
+    let disposed = false
+    const status = (): CommandSettlement => {
+      if (failed) return 'failed'
+      if (pendingCount > 0) return 'pending'
+      return total > 0 ? 'acked' : 'idle'
+    }
+    const attach = (pending: Pending | null) => {
+      if (disposed) return
+      if (!pending) {
+        failed = true
+        return
+      }
+      total += 1
+      pendingCount += 1
+      this.onPendingSettled(pending, ok => {
+        pendingCount = Math.max(0, pendingCount - 1)
+        if (!ok) failed = true
+      })
+    }
+    return {
+      capture: <T>(fn: () => T): T => {
+        if (disposed) return fn()
+        const previous = this.activeTracker
+        this.activeTracker = attach
+        try {
+          return fn()
+        } finally {
+          this.activeTracker = previous
+        }
+      },
+      status,
+      get count() { return total },
+      dispose: () => { disposed = true },
+    }
   }
 
   /**
@@ -574,11 +665,21 @@ export class SessionClient {
   dispatch(command: SessionCommand): string | null {
     const valid = parseSessionCommand(command)
     if (!valid) throw new RangeError('Invalid session command')
+    if (this.disposed) {
+      this.activeTracker?.(null)
+      return null
+    }
     const parsed = this.previousAsHeard(valid)
-    if (parsed.type === 'setRate' && parsed.rate !== 1 && this.airPlay) return null
+    if (parsed.type === 'setRate' && parsed.rate !== 1 && this.airPlay) {
+      this.activeTracker?.(null)
+      return null
+    }
     // The server refuses these. Applying one until it does would stop this device's audio
     // for the round trip, so it is not tried at all.
-    if (parsed.type === 'transfer' && this.outOfSession(parsed.deviceId)) return null
+    if (parsed.type === 'transfer' && this.outOfSession(parsed.deviceId)) {
+      this.activeTracker?.(null)
+      return null
+    }
     const commandId = this.newCommandId()
     if (this.failedEntryId && this.connection === 'online' && (parsed.type === 'pause' || parsed.type === 'next' || parsed.type === 'playQueueEntry')) {
       // An automatic skip or pause belongs to this output and entry. The error report
@@ -586,6 +687,7 @@ export class SessionClient {
       this.transport.request('session:command', { commandId, command: parsed, ifActiveEntryId: this.failedEntryId }, REQUEST_TIMEOUT_MS, () => {})
       return commandId
     }
+    if (this.stopped && PLAYBACK_COMMANDS.has(parsed.type) && parsed.type !== 'seek') this.stopped.holdEngine = false
     const beforeCount = this.pending.length
     const pending = this.enqueue(parsed, commandId)
     if (this.connection !== 'online' && (parsed.type === 'playTracks' || parsed.type === 'playQueueEntry') && parsed.playHere) {
@@ -593,11 +695,21 @@ export class SessionClient {
     }
     const appended = this.pending.length === beforeCount + 1 ? pending : undefined
     if ((parsed.type === 'playTracks' || parsed.type === 'continueFrom') && parsed.context) {
-      pending.settled = this.onCollectionPlay?.(parsed.context)
+      const collectionSettled = this.onCollectionPlay?.(parsed.context)
+      if (collectionSettled) this.onPendingSettled(pending, collectionSettled)
     }
-    const seek = parsed.type === 'seek' || (parsed.type === 'previous' && parsed.restart !== false)
-    this.recompute({ seek, appended })
-    this.flush()
+    this.activeTracker?.(pending)
+    // Suspend capture while recompute/flush run so synchronous side-effect dispatches
+    // (such as an engine load-error pause) are not attached to the caller's tracker.
+    const savedTracker = this.activeTracker
+    this.activeTracker = null
+    try {
+      const seek = parsed.type === 'seek' || (parsed.type === 'previous' && parsed.restart !== false)
+      this.recompute({ seek, appended })
+      this.flush()
+    } finally {
+      this.activeTracker = savedTracker
+    }
     return commandId
   }
 
@@ -612,8 +724,11 @@ export class SessionClient {
     if (command.type !== 'previous' || command.restart === false || !this.isActive()) return command
     const status = this.player?.engine.getStatus()
     const current = this.local.current
-    if (!status || !current || status.entryId !== current.id || status.state === 'error') return command
-    if (status.positionMs >= PREVIOUS_RESTART_MS) return command
+    if (!current) return command
+    const positionMs = status && status.entryId === current.id && status.state !== 'error'
+      ? status.positionMs
+      : (this.stopped && !this.local.playing ? this.local.positionMs : null)
+    if (positionMs === null || positionMs >= PREVIOUS_RESTART_MS) return command
     // With nothing before it, the song still starts again, as the reducer has it.
     const before = this.local.playedInCycle.some(entry => entry.state !== 'failed' && !entry.blocked)
     return before ? { ...command, restart: false } : command
@@ -750,6 +865,7 @@ export class SessionClient {
         ...(engineEntry ? { engineEntry } : {}),
       })),
       savedAt: this.serverNow(),
+      ...(this.stopped && { stoppedAt: this.stopped.at }),
       detached: this.detached,
     }
   }
@@ -896,19 +1012,24 @@ export class SessionClient {
       if (entry && (typeof entry.id !== 'string' || typeof entry.trackId !== 'string')) return []
       if (entry?.clock && (!Number.isFinite(entry.clock.anchorAt) || !Number.isFinite(entry.clock.positionMs))) return []
       if (entry?.unclaimed !== undefined && (entry.unclaimed !== true || !entry.clock || parsed?.type !== 'seek')) return []
-      return parsed ? [{ ...pending, command: parsed, sentEpoch: null }] : []
+      return parsed ? [{ ...pending, command: parsed, sentEpoch: null, restored: true }] : []
     })
+    // Reconstruct the local clock without changing the last confirmed server snapshot.
+    const stoppedAt = this.player && state.playing && state.activeDeviceId === this.device.id && Number.isFinite(saved.stoppedAt)
+      ? saved.stoppedAt : undefined
+    const savedSession = this.rebase(stoppedAt)
     // Automatic reclaims and seeks describe the previous process's live player.
-    const savedSession = this.rebase()
     const hasEngineCommands = this.pending.some(item => item.engineEntry)
     if (hasEngineCommands) this.pending = this.pending.filter(item => !item.engineEntry)
-    const session = hasEngineCommands ? this.rebase() : savedSession
-    const playingHere = session.playing && session.activeDeviceId === this.device.id
+    const session = hasEngineCommands ? this.rebase(stoppedAt) : savedSession
+    const playingHere = (session.playing || stoppedAt !== undefined) && session.activeDeviceId === this.device.id
     if (playingHere || (savedSession.playing && savedSession.activeDeviceId === this.device.id)) {
-      const pause: Pending = { commandId: this.newCommandId(), command: { type: 'pause' }, at: saved.savedAt, ackVersion: null, sentEpoch: null }
+      const pause: Pending = { commandId: this.newCommandId(), command: { type: 'pause' }, at: saved.savedAt, ackVersion: null, sentEpoch: null, restored: true }
+      // A stopped position dates from the last pause, even if we saved it after a remote seek.
+      const savedAt = stoppedAt !== undefined && !session.playing ? session.anchorAt : saved.savedAt
+      this.restored = { initial: new Set(this.pending), pause, version: saved.version, savedAt }
       // A dropped reclaim may have reached the server. In that case only pause if the
       // first hello confirms playback here, without seeking or claiming an idle output.
-      this.restored = { initial: new Set(this.pending), pause, version: saved.version, savedAt: saved.savedAt }
       if (playingHere) {
         const positionMs = positionAt(savedSession, saved.savedAt)
         const seek: Pending = { ...pause, commandId: this.newCommandId(), command: { type: 'seek', positionMs } }
@@ -1068,7 +1189,9 @@ export class SessionClient {
     if (onlyPause && held.activeDeviceId === null) {
       // Grace expired while this song kept playing here. The server already paused it.
       // Advance its unclaimed clock only if it froze exactly where we left it.
-      this.discardCommands(item => item === pause)
+      const fulfilled = !held.playing && held.current?.id === entry.id && held.current.trackId === entry.trackId
+      this.pending = this.pending.filter(item => item !== pause)
+      this.settle(pause, fulfilled)
       if (this.supportsIfPlayback && previous?.activeDeviceId === this.device.id && previous.playing && previous.current?.id === entry.id
         && held.current?.id === entry.id && held.current.trackId === entry.trackId && held.current.state === 'ready'
         && !held.playing && held.anchorAt >= previous.anchorAt && held.anchorAt < pause.at
@@ -1097,6 +1220,7 @@ export class SessionClient {
     // alone can't protect a paused seek against a newer clock on the same entry.
     if (!this.supportsIfPlayback) this.discardCommands(item => !!item.pausedEntry && item.command.type === 'seek')
     this.server = { version: snapshot.version, session: this.serverSession(snapshot.state, snapshot.queue) }
+    this.stopped = null
     this.heldQueue = null
     this.queueVersion = snapshot.queueVersion
     this.outOfSync = false
@@ -1119,7 +1243,8 @@ export class SessionClient {
   private onMoved(reply: SessionHelloAck): void {
     this.localFile = null
     this.adopt(reply)
-    this.pending = this.pending.filter(pending => pending.ackVersion === null && !pending.pausedEntry)
+    this.discardCommands(pending => pending.ackVersion === null && !!pending.pausedEntry)
+    this.pending = this.pending.filter(pending => pending.ackVersion === null)
     this.recompute()
     this.flush()
     this.notifyCommandSettled()
@@ -1340,11 +1465,13 @@ export class SessionClient {
     if (!this.server || !this.holdsScope(snapshot.scope) || snapshot.version < this.server.version) return false
     const previous = this.server.session
     this.server = { version: snapshot.version, session: this.serverSession(snapshot.state, snapshot.queue) }
+    this.stopped = null
     if (this.heldQueue && this.heldQueue.version <= snapshot.version) this.heldQueue = null
     this.queueVersion = snapshot.queueVersion
     this.outOfSync = false
-    this.prune(previous)
+    const discarded = this.prune(previous)
     this.recompute()
+    if (discarded) this.notifyCommandSettled()
     return true
   }
 
@@ -1362,8 +1489,9 @@ export class SessionClient {
     const ready = previous.current?.state === 'preparing' && update.state.current?.state === 'ready'
       && previous.current.id === update.state.current.id && previous.current.trackId === update.state.current.trackId
     const allowRetime = ready || this.pending.some(item => item.ackVersion === update.version && PLAYBACK_COMMANDS.has(item.command.type))
-    this.prune(previous)
+    const discarded = this.prune(previous)
     this.recompute({ allowRetime })
+    if (discarded) this.notifyCommandSettled()
   }
 
   private enqueue(command: SessionCommand, commandId: string): Pending {
@@ -1436,11 +1564,11 @@ export class SessionClient {
   private onAck(pending: Pending, ack: CommandAck): void {
     if (!this.pending.includes(pending)) return
     if (!ack.ok) return this.drop(pending)
-    this.settle(pending, true)
     pending.ackVersion = ack.version
     const count = this.pending.length
     this.prune()
     if (this.pending.length !== count) this.recompute()
+    this.settle(pending, true)
     this.notifyCommandSettled()
   }
 
@@ -1451,34 +1579,51 @@ export class SessionClient {
     this.notifyCommandSettled()
   }
 
+  private onPendingSettled(pending: Pending, listener: (ok: boolean) => void): void {
+    const previous = pending.settled
+    pending.settled = previous
+      ? ok => {
+          try {
+            previous(ok)
+          } finally {
+            listener(ok)
+          }
+        }
+      : listener
+  }
+
   private settle(pending: Pending, ok: boolean): void {
     const settled = pending.settled
     pending.settled = undefined
     settled?.(ok)
   }
 
-  private discardCommands(discard: (pending: Pending) => boolean): void {
+  private discardCommands(discard: (pending: Pending) => boolean): boolean {
+    let discarded = false
     this.pending = this.pending.filter(pending => {
       if (!discard(pending)) return true
+      discarded = true
       this.settle(pending, false)
       return false
     })
+    return discarded
   }
 
-  /** Forgets commands the server state already includes. */
-  private prune(previous?: Session): void {
-    if (!this.server) return
+  /** Forgets commands the server state already includes. Returns whether any were discarded. */
+  private prune(previous?: Session): boolean {
+    if (!this.server) return false
     const { version, session: { current } } = this.server
     // An entry change before the acknowledgement belongs to another command. A
     // retry's acknowledgement names the latest version, even if it selected an older
     // entry. Don't apply the remaining offline skips or pause to the new selection.
+    let discarded = false
     const first = this.pending[0]
     if (previous && previous.current?.id !== current?.id && first?.fromEntryId !== undefined
       && first.sentEpoch === this.epoch && first.ackVersion === null) {
       const pause = this.pending.findIndex(item => item.pausedEntry && item.command.type === 'pause')
       if (pause >= 0) {
         const beforePause = new Set(this.pending.slice(0, pause))
-        this.discardCommands(item => !!item.pausedEntry || (beforePause.has(item) && PLAYBACK_COMMANDS.has(item.command.type)))
+        discarded = this.discardCommands(item => !!item.pausedEntry || (beforePause.has(item) && PLAYBACK_COMMANDS.has(item.command.type)))
       }
     }
     let selected = false
@@ -1494,6 +1639,7 @@ export class SessionClient {
       if (selected && current && entry) pending.pausedEntry = { id: current.id, trackId: entry.trackId }
       return true
     })
+    return discarded
   }
 
   private matchesPausedEntry(session: Session, pending: Pending, selected = false): boolean {
@@ -1504,8 +1650,11 @@ export class SessionClient {
       && (selected || current.id === entry.id) && (pending.command.type === 'pause' || current.trackId === entry.trackId)
   }
 
-  private rebase(): Session {
+  private rebase(stoppedAt = this.stopped?.at): Session {
     let session = this.withLocalFile(this.server?.session ?? createInitialSession())
+    if (stoppedAt !== undefined && this.player && session.activeDeviceId === this.device.id && session.playing) {
+      session = { ...session, playing: false, positionMs: positionAt(session, stoppedAt), anchorAt: stoppedAt }
+    }
     for (const pending of this.pending) session = this.withLocalFile(this.replay(session, pending))
     this.rebaseNeeded = false
     return session
@@ -1541,15 +1690,16 @@ export class SessionClient {
     const previous = this.local
     const first = this.pending[0]
     const held = this.server?.session
+    let discarded = false
     // Only now has the server confirmed every command before this pause or seek.
     if (first?.pausedEntry && held) {
       appended = undefined
       const { clock } = first.pausedEntry
       if (!this.matchesPausedEntry(held, first) || (first.command.type === 'seek' && held.playing)) {
-        this.discardCommands(item => !!item.pausedEntry)
+        discarded = this.discardCommands(item => !!item.pausedEntry)
       } else if (clock && (clock.anchorAt !== held.anchorAt || clock.positionMs !== held.positionMs)) {
         // A seek arrived while the pause or correction was in flight, possibly across a disconnect.
-        this.discardCommands(item => !!item.pausedEntry && item.command.type === 'seek')
+        discarded = this.discardCommands(item => !!item.pausedEntry && item.command.type === 'seek')
       }
     }
     this.local = appended && !this.rebaseNeeded && !first?.pausedEntry
@@ -1581,6 +1731,7 @@ export class SessionClient {
     }
     this.publish()
     this.syncEngine(previous, seek, allowRetime)
+    if (discarded) this.notifyCommandSettled()
     if (resetRate || (first && first.sentEpoch !== this.epoch)) this.flush()
   }
 
@@ -1766,6 +1917,7 @@ export class SessionClient {
 
   private syncEngine(previous: Session, forceSeek: boolean, allowRetime = false): void {
     if (!this.player) return
+    if (this.stopped?.holdEngine) return
     const { engine } = this.player
     const session = this.local
     const current = session.current
@@ -1872,9 +2024,11 @@ export class SessionClient {
     this.loadedTrack = null
     this.refusedEntryId = null
     this.deferredRefusalEntryId = null
+    this.preloadToken += 1
     this.preloadTarget = null
     this.preloadTrackId = null
     this.refreshPreload = false
+    this.engineState = 'idle'
     this.gain = null
     this.fade = null
     this.lastReport = null
