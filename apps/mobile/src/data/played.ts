@@ -18,6 +18,11 @@ const isHome = (data: unknown): data is HomeResponse =>
 const libraryKey = [...queryKeys.libraryItems(), 'played'];
 const pending = new WeakMap<QueryClient, Set<OptimisticCollectionPlay>>();
 
+/** Drops pending optimistic collection plays when the shared query cache changes accounts. */
+export function clearPendingPlays(queryClient: QueryClient): void {
+  pending.delete(queryClient);
+}
+
 /** Merge local starts into reads made while the server is still handling those commands. */
 export function installPlayedOrdering(queryClient: QueryClient): void {
   queryClient.setQueryDefaults(libraryKey, {
@@ -128,8 +133,11 @@ export function markPlayedOptimistically(
     }
   }
   return ok => {
+    if (!plays.delete(play)) return;
     settleStore?.(ok);
-    plays.delete(play);
+    // The next account shares the query client but has its own pending plays.
+    if (pending.get(queryClient) !== plays) return;
+    if (plays.size === 0) pending.delete(queryClient);
     // Drop responses that may precede the acknowledgment. Cancelling reverts to the last
     // cache write (including the optimistic order), which stays visible while the query refreshes.
     const library = { queryKey: libraryKey, exact: true };

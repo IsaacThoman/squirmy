@@ -3,9 +3,10 @@ import { useQueryClient } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { recentSearchesStorageKey } from '@squirmy/client-core';
-import type { User } from '@squirmy/contracts';
+import { queryKeys, type User } from '@squirmy/contracts';
 import { getCarPlayState, publishCarPlayState } from '../carplay/state';
-import { restoreCache } from '../data/cache';
+import { restoreCache, restorePages, saveCache } from '../data/cache';
+import { installPlayedOrdering, markPlayedOptimistically } from '../data/played';
 import { recentSearchesJson, saveRecentSearches } from '../data/recentSearches';
 import { track } from '../library-store/testRows';
 import { accountKey, type AccountChoice } from './accounts';
@@ -72,7 +73,7 @@ vi.mock('../data/cache', () => ({
   restoreCache: vi.fn(async () => undefined),
   restorePages: vi.fn(async () => undefined),
   removeCache: vi.fn(),
-  saveCache: () => ({ flush: vi.fn(), stop: vi.fn() }),
+  saveCache: vi.fn(() => ({ flush: vi.fn(), stop: vi.fn() })),
 }));
 vi.mock('@squirmy/client-core', async original => {
   const makeClient = ({ onUnauthorized }: { onUnauthorized?: () => void }) => {
@@ -147,6 +148,8 @@ beforeEach(() => {
   mocks.createValidated.mockClear();
   mocks.createUnvalidated.mockClear();
   mocks.deleteAccount.mockClear();
+  vi.mocked(restorePages).mockClear();
+  vi.mocked(saveCache).mockClear();
   mocks.accounts = [
     { id: 'acc-a', key: keyA, server: serverA, user: userA, usedAt: 2, current: true, signedIn: true },
     { id: 'acc-b', key: keyB, server: serverB, user: userB, usedAt: 1, current: false, signedIn: true },
@@ -533,6 +536,53 @@ describe('AccountProvider', () => {
       const res = await view.result.current.signIn('alice', 'secret');
       expect(res).toEqual({ twoFactor: 'tok-123' });
     } finally {
+      view.unmount();
+    }
+  });
+
+  it('resumes saving and reading offline pages after signing back into the same profile', async () => {
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('signedIn'));
+      const savers = vi.mocked(saveCache).mock.results;
+      expect(savers).toHaveLength(1);
+      expect(restorePages).toHaveBeenCalledExactlyOnceWith(expect.anything(), keyA);
+
+      // A queued list read resolves immediately, so React can batch both actions into one render.
+      await act(async () => { await view.result.current.activate(serverA, 'renewed-token-a', userA); });
+      expect(view.result.current.state).toMatchObject({ status: 'signedIn', token: 'renewed-token-a', user: userA });
+      expect(savers[0]!.value.flush).toHaveBeenCalledTimes(1);
+      expect(savers[0]!.value.stop).toHaveBeenCalled();
+      expect(savers).toHaveLength(2);
+      expect(saveCache).toHaveBeenLastCalledWith(expect.anything(), keyA);
+      expect(restorePages).toHaveBeenCalledTimes(2);
+      expect(restorePages).toHaveBeenLastCalledWith(expect.anything(), keyA);
+
+      act(() => view.result.current.signOut());
+      expect(savers[1]!.value.flush).toHaveBeenCalledTimes(1);
+      expect(savers[1]!.value.stop).toHaveBeenCalled();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('keeps pending plays from the old account out of the next account’s Home', async () => {
+    const view = renderHook(() => ({ account: useAccount(), client: useQueryClient() }), { wrapper: AccountProvider });
+    const { client } = view.result.current;
+    try {
+      await waitFor(() => expect(view.result.current.account.state.status).toBe('signedIn'));
+      installPlayedOrdering(client);
+      const settle = markPlayedOptimistically(client, { type: 'liked', id: null, title: 'Liked Songs' })!;
+      await act(async () => { await view.result.current.account.switchTo(keyB); });
+      expect(view.result.current.account.state).toMatchObject({ status: 'signedIn', user: userB });
+
+      const home = { sections: [] };
+      await client.fetchQuery({ queryKey: queryKeys.home(), queryFn: async () => home });
+      expect(client.getQueryData(queryKeys.home())).toEqual(home);
+      settle(false);
+      expect(client.getQueryState(queryKeys.home())?.isInvalidated).toBe(false);
+    } finally {
+      client.clear();
       view.unmount();
     }
   });

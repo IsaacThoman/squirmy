@@ -17,7 +17,7 @@ import { removeAccountItems } from '../data/accountStorage';
 import { getCarPlayState, subscribeCarPlay } from '../carplay/state';
 import { clearHandoffs } from '../data/handoff';
 import { clearPrefetchQueue } from '../data/prefetchQueue';
-import { installPlayedOrdering } from '../data/played';
+import { clearPendingPlays, installPlayedOrdering } from '../data/played';
 import {
   cacheMaxAgeMs, detailMemoryMs, removeCache, restoreCache, restorePages, saveCache, stopRestoring, type CacheSaver,
 } from '../data/cache';
@@ -244,6 +244,8 @@ export function AccountProvider({ children }: PropsWithChildren) {
   }, [current]);
   const returnTo = addingFrom && !current && accounts.some(account => account.key === addingFrom) ? addingFrom : null;
   const buster = state.status === 'signedIn' ? current : null;
+  // Switching and restoring can batch into one render with the same account key.
+  const [cacheEpoch, setCacheEpoch] = useState(0);
   const saver = useRef<CacheSaver | null>(null);
   /** A switch under way: a second tap meanwhile would read two accounts' libraries into one cache. */
   const switching = useRef(false);
@@ -255,7 +257,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
       next.stop();
       if (saver.current === next) saver.current = null;
     };
-  }, [buster, queryClient]);
+  }, [buster, cacheEpoch, queryClient]);
   // The saved album, artist, playlist and track pages are read once the first screen is up,
   // so they never hold the splash screen. Once each time an account opens.
   const pagesRead = useRef<string | null>(null);
@@ -263,7 +265,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
     if (!buster || pagesRead.current === buster) return;
     pagesRead.current = buster;
     void restorePages(queryClient, buster);
-  }, [buster, queryClient]);
+  }, [buster, cacheEpoch, queryClient]);
 
   useEffect(() => store.follow(state), [state, store]);
 
@@ -276,8 +278,10 @@ export function AccountProvider({ children }: PropsWithChildren) {
     stopRestoring();
     clearHandoffs();
     clearPrefetchQueue();
+    clearPendingPlays(queryClient);
     queryClient.clear();
     pagesRead.current = null;
+    setCacheEpoch(epoch => epoch + 1);
     void AppIntents?.clearMusicMemory?.().catch(() => undefined);
   }, [queryClient]);
 
@@ -348,6 +352,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
       stopRestoring();
       clearHandoffs();
       clearPrefetchQueue();
+      clearPendingPlays(queryClient);
       queryClient.clear();
       pagesRead.current = null;
       if (url) await restoreCache(queryClient, accountKey(url, user.id), cancelled);
