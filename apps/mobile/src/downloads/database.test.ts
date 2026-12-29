@@ -1,5 +1,6 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DownloadManager } from './manager';
 import type { CollectionRow, DownloadRow } from './model';
 
 type FakeState = {
@@ -194,6 +195,54 @@ describe('downloadIndex async I/O and time-sliced load', () => {
     expect(afterRemove.downloads).toHaveLength(0);
     // 250 deletes in chunks of 200 -> 2 IN (...) DELETE statements instead of 250.
     expect(fakeDb.calls.filter(c => c.startsWith('DELETE FROM downloads WHERE'))).toHaveLength(2);
+  });
+
+  it.each(['confirm', 'replace', 'keepLyrics', 'keepFavorite', 'recheck'] as const)('ignores a late %s after account removal', async action => {
+    vi.resetModules();
+    const { downloadIndex, removeAccountDownloads } = await import('./database');
+    const index = downloadIndex('acct-a');
+    const row = downloadRow(1, 'song.flac', null);
+    const { trackId } = row;
+    const source = { codec: 'flac', lossless: true, bitrate: null, sampleRate: 44100, bitDepth: 16, bytes: 1000 };
+    row.descriptor = {
+      ...source, trackId, albumId: null, fileId: 'original', durationMs: 1000, profile: 'original', transcoded: false,
+      mime: 'audio/flac', source: { ...source, channels: 2, versionId: null }, normalization: null, transcodeReason: null, timing: null,
+    };
+    index.putDownloads([row]);
+    const remove = vi.fn();
+    const manager = new DownloadManager({
+      index, options: { quality: 'original', wifiOnly: true, capBytes: null, canFetch: false },
+      files: {
+        list: async () => new Map([['song.flac', 1000]]), uri: name => `file:///${name}`, remove,
+        transfer: vi.fn(), fetch: vi.fn(), adopt: vi.fn(), newName: vi.fn(),
+      },
+      network: { kind: () => 'wifi', subscribe: () => () => {} },
+      source: {
+        describe: vi.fn(), url: vi.fn(), artworkUrl: vi.fn(), collection: vi.fn(), summaries: vi.fn(),
+        acquireTrack: vi.fn(), acquireAlbum: vi.fn(), lyrics: vi.fn(),
+      },
+    });
+    await manager.start();
+    expect(manager.playback(trackId)?.url).toBe('file:///song.flac');
+    const descriptor = { ...row.descriptor, url: '/stream', expiresAt: '2030-01-01T00:00:00.000Z' };
+    const complete = {
+      confirm: () => manager.confirm(trackId, descriptor),
+      replace: () => manager.confirm(trackId, { ...descriptor, fileId: 'replacement' }),
+      keepLyrics: () => manager.keepLyrics(trackId, null),
+      keepFavorite: () => manager.keepFavorite(trackId, true),
+      recheck: () => manager.recheck([trackId]),
+    }[action];
+
+    manager.dispose();
+    await removeAccountDownloads('acct-a', remove);
+    expect(remove).toHaveBeenCalledExactlyOnceWith('song.flac');
+    fakeDb.calls.length = 0;
+    const result = complete();
+    // load waits for the database write queue, including any late INSERT.
+    const loaded = await index.load();
+    expect(fakeDb.calls).toEqual([]);
+    expect(loaded.downloads).toEqual([]);
+    if (action === 'confirm' || action === 'replace') expect(result).toBeNull();
   });
 
   it('serializes removeAccountDownloads and referencedFiles through writeQueue without racing queued async writes', async () => {

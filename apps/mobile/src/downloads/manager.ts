@@ -453,7 +453,7 @@ export class DownloadManager {
 
   /** A block changes whether a file plays, never its bytes or download state. */
   setBlocked(id: string, blocked: boolean): void {
-    if (this.disposed || this.afterLoad(() => this.setBlocked(id, blocked))) return;
+    if (this.afterLoad(() => this.setBlocked(id, blocked))) return;
     const row = this.rows.get(id);
     if (!row) return;
     // A sync begun after the optimistic edit can still predate its server echo.
@@ -544,6 +544,7 @@ export class DownloadManager {
    * replacement download when they differ.
    */
   confirm(trackId: string, descriptor: PlaybackDescriptor): PlaybackDescriptor | null {
+    if (this.disposed) return null;
     const row = this.rows.get(trackId);
     if (!row?.file || !row.descriptor) return null;
     const { url: _url, expiresAt: _expiresAt, ...kept } = descriptor;
@@ -793,10 +794,11 @@ export class DownloadManager {
   // Internals
 
   /**
-   * Puts off a change asked for before the index was read, when the rows it changes are not
-   * there yet. True when it was put off.
+   * Returns true when the caller should stop. Defer changes until the index loads and
+   * ignore late changes after disposal so they cannot recreate a deleted account's rows.
    */
   private afterLoad(change: () => void): boolean {
+    if (this.disposed) return true;
     if (this.loaded) return false;
     void this.ready.then(() => {
       if (this.loaded && !this.disposed) change();
