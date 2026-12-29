@@ -77,9 +77,15 @@ jobs:
         run: npx expo prebuild --platform ios --clean
 
       # Release, so the JavaScript is bundled in, for the simulator's architecture only.
+      # DEBUG_INFORMATION_FORMAT=dwarf skips dsymutil on ephemeral simulator builds and stays
+      # aligned with the non-App Clip rebuild below so Xcode reuses the built Pods.
       - name: Compile and bundle the app
         working-directory: apps/mobile
         run: |
+          set -euo pipefail
+          build_log="$RUNNER_TEMP/sim-build-${{ matrix.sdk }}.log"
+          trap 'rm -f "$build_log"' EXIT
+          started=$(date +%s)
           xcodebuild \
             -workspace ios/Squirmy.xcworkspace \
             -scheme Squirmy \
@@ -88,7 +94,17 @@ jobs:
             -derivedDataPath ios/build \
             ARCHS="$(uname -m)" \
             CODE_SIGNING_ALLOWED=NO \
-            build
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            build 2>&1 | tee "$build_log"
+          elapsed=$(($(date +%s) - started))
+          app="ios/build/Build/Products/Release-${{ matrix.sdk }}/Squirmy.app"
+          test -x "$app/Squirmy"
+          test -s "$app/main.jsbundle"
+          bundle_bytes=$(stat -f %z "$app/main.jsbundle")
+          app_bytes=$(stat -f %z "$app/Squirmy")
+          app_sha=$(shasum -a 256 "$app/Squirmy" | awk '{print $1}')
+          dsym_count=$(grep -c '^GenerateDSYMFile ' "$build_log" || true)
+          echo "Simulator build evidence (${{ matrix.platform }}): elapsed=${elapsed}s debug_format=dwarf dsym_runs=${dsym_count} jsbundle_bytes=${bundle_bytes} binary_bytes=${app_bytes} binary_sha256=${app_sha:0:12}"
 
       # The watch app and its widgets, from apps/watch, inside the phone app with the phone's bundle id.
       - name: Check the embedded Apple Watch app
@@ -150,14 +166,29 @@ jobs:
       # The job sets SQUIRMY_IOS_APP_CLIP_DOMAINS, so `#if !SQUIRMY_APP_CLIP` paths in the
       # app target (SquirmyReactHost.swift) would otherwise never compile in CI. Strip the App Clip
       # target and flags from the generated project and rebuild against the already-built Pods.
+      # Pass SKIP_BUNDLING in the process environment instead of as an xcodebuild build-setting
+      # override: xcodebuild forwards it to react-native-xcode.sh without changing Pod script-phase
+      # environments, so Pods stay incremental while the stripped Squirmy target still recompiles.
       - name: Check the iOS app compiles without the App Clip
         if: matrix.tv == '0'
         working-directory: apps/mobile
         env:
           SQUIRMY_IOS_APP_CLIP_DOMAINS: ''
+          SKIP_BUNDLING: '1'
         run: |
+          set -euo pipefail
+          app="ios/build/Build/Products/Release-iphonesimulator/Squirmy.app"
+          app_bin="$app/Squirmy"
+          build_log="$RUNNER_TEMP/ios-no-clip-rebuild.log"
+          trap 'rm -f "$build_log"' EXIT
+          test -x "$app_bin"
+          before_bytes=$(stat -f %z "$app_bin")
+          before_sha=$(shasum -a 256 "$app_bin" | awk '{print $1}')
           bash "$GITHUB_WORKSPACE/.github/scripts/strip-app-clip-target.sh" ios/Squirmy.xcodeproj/project.pbxproj
-          rm -rf ios/build/Build/Products/Release-iphonesimulator/Squirmy.app/AppClips
+          # Remove the App Clip and previous executable so an unchanged build cannot leave the old variant behind.
+          rm -rf "$app/AppClips"
+          rm -f "$app_bin"
+          started=$(date +%s)
           xcodebuild \
             -workspace ios/Squirmy.xcworkspace \
             -scheme Squirmy \
@@ -166,10 +197,33 @@ jobs:
             -derivedDataPath ios/build \
             ARCHS="$(uname -m)" \
             CODE_SIGNING_ALLOWED=NO \
-            SKIP_BUNDLING=1 \
-            build
-          test -x ios/build/Build/Products/Release-iphonesimulator/Squirmy.app/Squirmy
-          test ! -e ios/build/Build/Products/Release-iphonesimulator/Squirmy.app/AppClips/SquirmyClip.app
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            build 2>&1 | tee "$build_log"
+          elapsed=$(($(date +%s) - started))
+          test -x "$app_bin"
+          test ! -e "$app/AppClips/SquirmyClip.app"
+          after_bytes=$(stat -f %z "$app_bin")
+          after_sha=$(shasum -a 256 "$app_bin" | awk '{print $1}')
+          if [ "$after_sha" = "$before_sha" ]; then
+            echo "::error::Non-App Clip rebuild produced the exact same executable as the App Clip build ($after_sha)."
+            exit 1
+          fi
+          skip_bundling=no
+          if grep -qF "SKIP_BUNDLING enabled; skipping." "$build_log"; then
+            skip_bundling=yes
+          else
+            echo "::warning::SKIP_BUNDLING=1 from env was not logged by the React Native bundling phase."
+          fi
+          react_host_compiled=no
+          if grep -qE 'SwiftCompile.*SquirmyReactHost\.swift' "$build_log"; then
+            react_host_compiled=yes
+          fi
+          pods_swift=$(grep -cE "^SwiftDriver\\\\ Compilation .*from project 'Pods'" "$build_log" || true)
+          pods_c=$(grep -cE "^CompileC .*from project 'Pods'" "$build_log" || true)
+          pods_libtool=$(grep -cE "^Libtool .*from project 'Pods'" "$build_log" || true)
+          pods_compat=$(grep -cF 'PhaseScriptExecution Copy\ generated\ compatibility\ header' "$build_log" || true)
+          dsym_count=$(grep -c '^GenerateDSYMFile ' "$build_log" || true)
+          echo "Non-Clip rebuild evidence: elapsed=${elapsed}s skip_bundling=${skip_bundling} react_host_compiled=${react_host_compiled} pods_swift=${pods_swift} pods_c=${pods_c} pods_libtool=${pods_libtool} pods_compat_headers=${pods_compat} dsym_runs=${dsym_count} binary_bytes=${before_bytes}->${after_bytes} binary_sha256=${before_sha:0:12}->${after_sha:0:12}"
 
   audio-engine:
     # The native audio engine's core (decoders, byte cache, timeline, feed loop) needs no app:
