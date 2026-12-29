@@ -325,7 +325,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
             live.current.cache?.forget(trackIds);
             live.current.downloads?.recheck(trackIds);
           },
-          canKeepPreload: id => playable.current?.fileAllowed(id) ?? false,
+          canPreload: id => playable.current?.fileAllowed(id) ?? false,
           resolvePlayback: async entry => {
             const connecting = client.getSnapshot().connection !== 'online';
             // Downloads and the streaming cache read their indexes off the JavaScript thread at

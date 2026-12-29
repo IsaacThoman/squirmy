@@ -338,7 +338,7 @@ describe('followSession', () => {
     });
     const client = new SessionClient({
       transport, device: { id: PHONE, name: 'Phone', kind: 'ios' },
-      player: { engine, resolvePlayback, baseUrl: 'https://music.test', canKeepPreload: id => !cache.isBlocked(id) },
+      player: { engine, resolvePlayback, baseUrl: 'https://music.test', canPreload: id => !cache.isBlocked(id) },
       now: () => BASE_NOW,
     });
     const stop = followSession(cache, client);
@@ -354,12 +354,13 @@ describe('followSession', () => {
     cache.setBlocked(id(2), true);
     // Undo can bring back a queue snapshot from before the block.
     if (removed) transport.pushSession(original);
-    await vi.waitFor(() => expect(resolvePlayback).toHaveBeenCalledExactlyOnceWith(original.queue[0]));
-    expect(engine.preloaded).toBeNull();
+    await vi.waitFor(() => expect(engine.preloaded).toBeNull());
+    expect(resolvePlayback).not.toHaveBeenCalled();
     expect(engine.loaded?.url).toBe('file:///cache/seed-1.flac');
 
     cache.setBlocked(id(2), false);
     await vi.waitFor(() => expect(engine.preloaded?.url).toBe('file:///cache/seed-2.flac'));
+    expect(resolvePlayback).toHaveBeenCalledExactlyOnceWith(original.queue[0]);
   });
 
   it('skips outlook recomputation on irrelevant notifications, including JSON-deserialized server states', async () => {

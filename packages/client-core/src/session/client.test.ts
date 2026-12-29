@@ -425,11 +425,11 @@ class FadingEngine extends FakeEngine {
   }
 }
 
-function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, onLoadError, onEntryReady, onCollectionPlay, systemVolume, canBoost, limiter, fading, clock, engine: given, prepareHandoffPaused, onEngineError, canKeepPreload }: {
+function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, onLoadError, onEntryReady, onCollectionPlay, systemVolume, canBoost, limiter, fading, clock, engine: given, prepareHandoffPaused, onEngineError, canPreload }: {
   canPlay?: boolean; connect?: boolean; restore?: SavedSession; server?: FakeServer; id?: string
   prepareHandoffPaused?: boolean
   onEngineError?: SessionPlayer['onEngineError']
-  canKeepPreload?: SessionPlayer['canKeepPreload']
+  canPreload?: SessionPlayer['canPreload']
   onLoadError?: SessionPlayer['onLoadError']; onEntryReady?: SessionPlayer['onEntryReady']; systemVolume?: boolean; canBoost?: boolean; limiter?: boolean; fading?: boolean
   clock?: { now: () => number; steadyNow: () => number }
   engine?: FakeEngine
@@ -445,7 +445,7 @@ function setup({ canPlay = true, connect = true, restore, server = new FakeServe
     device: { id, name: 'Phone', kind: 'ios' },
     player: canPlay ? {
       engine, resolvePlayback, baseUrl: 'https://music.test', normalization: 'off', onLoadError, onEntryReady, systemVolume, canBoost, limiter,
-      prepareHandoffPaused, onEngineError, canKeepPreload,
+      prepareHandoffPaused, onEngineError, canPreload,
     } : undefined,
     restore,
     onDetachedEnded: ended,
@@ -2916,7 +2916,7 @@ describe('SessionClient engine', () => {
 
   it('disarms a restricted preload immediately and ignores its previous lookup when it resolves late', async () => {
     let restricted: string | null = null
-    const { client, engine, resolvePlayback, settle } = setup({ canKeepPreload: id => id !== restricted })
+    const { client, engine, resolvePlayback, settle } = setup({ canPreload: id => id !== restricted })
     await settle()
     client.dispatch({ type: 'playTracks', tracks: seeds(1, 2), seed: 1 })
     await settle()
@@ -2930,17 +2930,72 @@ describe('SessionClient engine', () => {
     client.forgetPlayback(track(2))
     expect(engine.preloaded).toBe(second)
     restricted = track(2)
-    resolvePlayback.mockRejectedValueOnce(new Error('Offline'))
+    resolvePlayback.mockClear()
     client.forgetPlayback(restricted)
     expect(engine.preloaded).toBeNull()
     finish()
     await settle()
     expect(engine.preloaded).toBeNull()
+    expect(resolvePlayback).not.toHaveBeenCalled()
     expect(engine.loaded).toBe(first)
     restricted = null
     client.forgetPlayback(track(2))
     await settle()
     expect(engine.preloaded?.url).toContain(track(2))
+  })
+
+  it('waits for a newly exposed restricted song to be allowed before its first preload', async () => {
+    let blocked = true
+    const { client, engine, resolvePlayback, settle } = setup({ canPreload: id => !blocked || id !== track(3) })
+    await settle()
+    client.dispatch({ type: 'playTracks', tracks: seeds(1, 2, 3), seed: 1 })
+    await settle()
+    const second = engine.preloaded!.entryId
+    resolvePlayback.mockClear()
+    client.dispatch({ type: 'removeFromQueue', entryId: second })
+    await settle()
+    expect(engine.preloaded).toBeNull()
+    expect(resolvePlayback).not.toHaveBeenCalled()
+    blocked = false
+    client.forgetPlayback(track(3))
+    await settle()
+    expect(engine.preloaded?.url).toContain(track(3))
+  })
+
+  it('disarms a buffered song when the server forbids it during refresh', async () => {
+    const { client, engine, resolvePlayback, settle } = await playingHere()
+    expect(engine.preloaded?.url).toContain(track(2))
+    resolvePlayback.mockRejectedValueOnce(new ApiError(403, 'track_blocked', 'Song blocked'))
+    client.forgetPlayback()
+    await settle()
+    expect(engine.preloaded).toBeNull()
+    expect(engine.loaded?.url).toContain(track(1))
+  })
+
+  it('ignores a late refusal for a preload that was replaced', async () => {
+    const { client, engine, resolvePlayback, settle } = await playingHere()
+    let refuse!: () => void
+    resolvePlayback.mockImplementationOnce(() => new Promise((_, reject) => {
+      refuse = () => reject(new ApiError(403, 'track_blocked', 'Song blocked'))
+    }))
+    client.forgetPlayback()
+    client.dispatch({ type: 'removeFromQueue', entryId: engine.preloaded!.entryId })
+    await settle()
+    expect(engine.preloaded?.url).toContain(track(3))
+    refuse()
+    await settle()
+    expect(engine.preloaded?.url).toContain(track(3))
+  })
+
+  it('ignores a late cache notification after the player has been disposed', async () => {
+    const { client, engine, resolvePlayback, settle } = await playingHere()
+    client.dispose()
+    resolvePlayback.mockClear()
+    engine.calls.length = 0
+    client.forgetPlayback()
+    await settle()
+    expect(resolvePlayback).not.toHaveBeenCalled()
+    expect(engine.calls).toEqual([])
   })
 
   it('keeps a usable preload through a same-entry refresh, then clears it if the queue changes', async () => {
