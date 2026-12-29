@@ -1,7 +1,9 @@
+import { planChanges } from '@squirmy/client-core';
 import { queryKeys, type AlbumDetail } from '@squirmy/contracts';
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { attachLibraryStore } from '../library-store/registry';
+import { applyChanges } from './changes';
 
 const kept = vi.hoisted(() => new Map<string, string>());
 const write = vi.hoisted(() => vi.fn(async (key: string, value: string) => { kept.set(key, value); }));
@@ -19,7 +21,7 @@ vi.mock('expo-sqlite/kv-store', () => ({
 }));
 vi.mock('react-native', () => ({ AppState: { addEventListener: () => ({ remove: () => undefined }) } }));
 
-const { cacheMaxAgeMs, forgetSavedPageKeys, forgetSavedPages, restoreCache, restorePages, saveCache, stopRestoring } = await import('./cache');
+const { cacheMaxAgeMs, forgetSavedPageKeys, forgetSavedPages, removeCache, restoreCache, restorePages, saveCache, stopRestoring } = await import('./cache');
 
 const buster = 'server|user';
 const album = (id: string, title: string) => ({ id, title, discs: [], versions: [] }) as unknown as AlbumDetail;
@@ -88,6 +90,71 @@ describe('the persisted page cache and the library store', () => {
     queryClient.setQueryData(keptAlbum, { ...answer, title: 'from the server' });
     saveCache(queryClient, buster).flush();
     await vi.waitFor(() => expect(kept.get(savedKey)).toContain('"from the server"'));
+  });
+
+  it('can reopen a new page offline after switching away before the scheduled save', async () => {
+    vi.useFakeTimers();
+    const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+    await restorePages(client, buster);
+    const saver = saveCache(client, buster);
+    client.setQueryData(keptAlbum, answer);
+
+    // AccountProvider releases the old account synchronously before opening another one.
+    saver.flush();
+    stopRestoring();
+    client.clear();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(kept.has(savedKey)).toBe(true);
+    await restorePages(client, 'server|other');
+    expect(await open(client, 'kept')).toBeUndefined();
+
+    stopRestoring();
+    client.clear();
+    await restorePages(client, buster);
+    expect(await open(client, 'kept')).toEqual(answer);
+  });
+
+  it('finishes queued writes before reopening or removing the same account', async () => {
+    const client = new QueryClient();
+    await restorePages(client, buster);
+    client.setQueryData(keptAlbum, answer);
+    saveCache(client, buster).flush();
+    stopRestoring();
+    client.clear();
+    await restorePages(client, buster);
+    expect(await open(client, 'kept')).toEqual(answer);
+
+    client.setQueryData(queryKeys.album('second'), album('second', 'Another page'));
+    saveCache(client, buster).flush();
+    stopRestoring();
+    client.clear();
+    removeCache(buster);
+    await restorePages(client, buster);
+    expect(kept.size).toBe(0);
+  });
+
+  it('saves a realtime heart patch without changing the page’s original fetch time', async () => {
+    vi.useFakeTimers();
+    const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+    await restorePages(client, buster);
+    const saver = saveCache(client, buster);
+    client.setQueryData(keptAlbum, { ...answer, liked: false });
+    const fetchedAt = client.getQueryState(keptAlbum)!.dataUpdatedAt;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(kept.get(savedKey)).toContain('"liked":false');
+    applyChanges(client, planChanges([
+      { kind: 'patch', entity: 'album', id: 'kept', fields: { liked: true } },
+    ]), { own: false });
+    expect(client.getQueryData(keptAlbum)).toMatchObject({ liked: true });
+    expect(client.getQueryState(keptAlbum)?.dataUpdatedAt).toBe(fetchedAt);
+    await vi.advanceTimersByTimeAsync(10_000);
+    saver.stop();
+
+    stopRestoring();
+    client.clear();
+    await restorePages(client, buster);
+    expect(await open(client, 'kept')).toMatchObject({ liked: true });
+    expect(client.getQueryState(keptAlbum)?.dataUpdatedAt).toBe(fetchedAt);
   });
 
   it('never writes the guest link or its QR code to offline storage', async () => {

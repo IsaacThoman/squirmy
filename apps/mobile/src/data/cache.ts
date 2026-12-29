@@ -43,7 +43,7 @@ const shouldDehydrateQuery = (query: Query) => query.state.status === 'success' 
 type SavedPages = {
   buster: string;
   index: Map<string, SavedPage>;
-  /** When the data last written of each page arrived, so a save writes only pages whose data changed. */
+  /** The fetch time of each saved page, cleared on the next data write even if it keeps that time. */
   written: Map<string, number>;
 };
 
@@ -91,6 +91,8 @@ export async function restoreCache(queryClient: QueryClient, buster: string): Pr
 
 /** The saved page index for `buster`, or an empty one when there is none (or it is another account's). */
 async function readIndex(buster: string): Promise<Map<string, SavedPage>> {
+  // Switching straight back can race the previous session's final flush.
+  await writeQueue;
   const value = await Storage.getItemAsync(indexKey(buster));
   const index = new Map<string, SavedPage>();
   if (!value) return index;
@@ -126,6 +128,12 @@ export function restorePages(queryClient: QueryClient, buster: string): Promise<
       else if (query.state.dataUpdatedAt === 0) addSavedParts(query, pages);
     }
     stopOnDemand = queryClient.getQueryCache().subscribe(event => {
+      // A heart or availability patch keeps the original fetch time. A successful data
+      // write still dirties that one page, even when its timestamp hasn't changed.
+      if (event.type === 'updated' && event.action.type === 'success') {
+        pages.written.delete(event.query.queryHash);
+        return;
+      }
       if (event.type !== 'added' || !pages.index.has(event.query.queryHash)) return;
       if (event.query.state.data === undefined) readPage(queryClient, pages, event.query.queryHash);
       // Made with the library store's page, which has no time: the saved answer adds what the store does not keep.
@@ -329,10 +337,12 @@ function planPageWrite(account: SavedPages, pages: SavedQueries['pages'], emptie
   return { changed, dropped };
 }
 
+// A switch detaches the reader immediately. Queued writes still own their account's pages
+// and index, and an explicit account removal is ordered after them on the same queue.
 async function commitPageWrite(account: SavedPages, plan: PageWritePlan): Promise<void> {
   if (plan.changed.length) await setAll(plan.changed.map(page => [pageKey(account.buster, page.hash), page.json]));
   if (plan.dropped.length) await removeAll(plan.dropped.map(hash => pageKey(account.buster, hash)));
-  if (saved === account) await Storage.setItemAsync(indexKey(account.buster), serializeIndex(account));
+  await Storage.setItemAsync(indexKey(account.buster), serializeIndex(account));
 }
 
 /**
@@ -363,7 +373,7 @@ function dropSavedHashes(account: SavedPages, gone: readonly string[]): void {
   const keys = gone.map(hash => pageKey(account.buster, hash));
   void enqueueWrite(async () => {
     await removeAll(keys);
-    if (saved === account) await Storage.setItemAsync(indexKey(account.buster), serializeIndex(account));
+    await Storage.setItemAsync(indexKey(account.buster), serializeIndex(account));
   }).catch(() => undefined);
 }
 
