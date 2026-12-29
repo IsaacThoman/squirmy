@@ -246,9 +246,7 @@ export function useSettingsScreen() {
   const setStatus = (status: ScrobblingStatus, _input: string, current: () => boolean) => {
     if (current()) queryClient.setQueryData(statusKey, status);
   };
-  const refreshStatus = () => {
-    if (isCurrent()) return queryClient.invalidateQueries({ queryKey: statusKey });
-  };
+  const refreshStatus = () => queryClient.invalidateQueries({ queryKey: statusKey });
   const service = (target: ScrobbleService['target']) => scrobbling.data?.services.find(item => item.target === target);
 
   const connectListenBrainz = useMutation({
@@ -291,8 +289,8 @@ export function useSettingsScreen() {
   const save = (section: SettingsSection, change: UpdateUserSettings, onSettled?: () => unknown) => {
     setError(section, null);
     void update.mutateAsync(change)
-      .catch(error => setSectionError(accountKey, section, saveFailure(error)))
-      .finally(() => { void onSettled?.(); });
+      .catch(error => { if (isCurrent()) setError(section, saveFailure(error)); })
+      .finally(() => { if (isCurrent()) void onSettled?.(); });
   };
 
   return {

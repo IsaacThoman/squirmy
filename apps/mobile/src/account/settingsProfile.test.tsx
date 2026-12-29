@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { resetSettingsErrorsForTest, useSettingsScreen } from './settings';
 
 const api = vi.hoisted(() => ({
+  announce: vi.fn(), update: vi.fn(),
   scrobble: { connectListenBrainz: vi.fn(), disconnectLastFm: vi.fn() },
 }));
 vi.mock('./AccountProvider', () => ({
@@ -17,7 +18,7 @@ vi.mock('./AccountProvider', () => ({
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
 vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn() }));
 vi.mock('expo-linking', () => ({}));
-vi.mock('../inlineFeedback', () => ({ announce: vi.fn() }));
+vi.mock('../inlineFeedback', () => ({ announce: api.announce }));
 vi.mock('../dialog', () => ({
   showAlert: (_title: string, _message: string, buttons: { onPress?: () => void }[]) => buttons[1]!.onPress!(),
 }));
@@ -26,7 +27,7 @@ vi.mock('../data/queries', async () => {
   return {
     useScrobbling: () => useQuery({ queryKey: queryKeys.scrobbling(), queryFn: async () => ({ services: [] }), enabled: false }),
     useUserSettings: () => ({}),
-    useUpdateSettings: () => ({}),
+    useUpdateSettings: () => ({ mutateAsync: api.update }),
   };
 });
 
@@ -66,4 +67,68 @@ it('keeps a connection made on the same profile after leaving settings', async (
   screen.unmount();
   await act(async () => response.resolve(status('first-listener')));
   expect(client.getQueryData(queryKeys.scrobbling())).toEqual(status('first-listener'));
+});
+
+it('drops an old ListenBrainz connection even after returning to the first account', async () => {
+  const { client, screen } = mount();
+  const response = Promise.withResolvers<ReturnType<typeof status>>();
+  api.scrobble.connectListenBrainz.mockReturnValueOnce(response.promise);
+  await act(async () => screen.result.current.connectListenBrainz('test'));
+  screen.unmount();
+  client.clear();
+  client.setQueryData(queryKeys.scrobbling(), status('other'));
+  client.clear();
+  client.setQueryData(queryKeys.scrobbling(), status('new-account-name'));
+  await act(async () => response.resolve(status('old-account-name')));
+  expect(client.getQueryData(queryKeys.scrobbling())).toEqual(status('new-account-name'));
+});
+
+it('does not recreate private service details after signing out while disconnecting Last.fm', async () => {
+  const { client, screen } = mount();
+  const response = Promise.withResolvers<ReturnType<typeof status>>();
+  api.scrobble.disconnectLastFm.mockReturnValueOnce(response.promise);
+  await act(async () => screen.result.current.disconnect('lastfm'));
+  screen.unmount();
+  client.clear();
+  await act(async () => response.resolve(status('first-listener')));
+  expect(client.getQueryState(queryKeys.scrobbling())).toBeUndefined();
+});
+
+it.each(['success', 'failure'])('ignores a delayed toggle %s after a switch', async outcome => {
+  const { client, screen } = mount();
+  const response = Promise.withResolvers<void>();
+  api.update.mockReturnValueOnce(response.promise);
+  await act(async () => screen.result.current.setScrobbling('lastfm', false));
+  screen.unmount();
+  client.clear();
+  client.setQueryData(queryKeys.scrobbling(), status('next-listener'));
+  await act(async () => {
+    if (outcome === 'success') response.resolve();
+    else response.reject(new Error('refused'));
+  });
+  expect(client.getQueryState(queryKeys.scrobbling())?.isInvalidated).toBe(false);
+  expect(api.announce).not.toHaveBeenCalled();
+});
+
+it('does not announce a refused connection to the next listener', async () => {
+  const { client, screen } = mount();
+  const response = Promise.withResolvers<never>();
+  api.scrobble.connectListenBrainz.mockReturnValueOnce(response.promise);
+  await act(async () => screen.result.current.connectListenBrainz('test'));
+  screen.unmount();
+  client.clear();
+  client.setQueryData(queryKeys.scrobbling(), status('next-listener'));
+  await act(async () => response.reject(new Error('refused')));
+  expect(api.announce).not.toHaveBeenCalled();
+});
+
+it('still reports a refused toggle and refreshes the same profile after navigation', async () => {
+  const { client, screen } = mount();
+  const response = Promise.withResolvers<void>();
+  api.update.mockReturnValueOnce(response.promise);
+  await act(async () => screen.result.current.setScrobbling('lastfm', false));
+  screen.unmount();
+  await act(async () => response.reject(new Error('refused')));
+  expect(client.getQueryState(queryKeys.scrobbling())?.isInvalidated).toBe(true);
+  expect(api.announce).toHaveBeenCalledOnce();
 });
