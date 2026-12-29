@@ -66,6 +66,43 @@ describe('Android playback', () => {
     engine.dispose?.();
   });
 
+  it('publishes a held song when the previous item gives way to silence, then again on load', async () => {
+    const { createInitialSession, splitSession } = await import('@squirmy/client-core');
+    const { connectNowPlaying, createPlayerEngine } = await import('./index');
+    const { state, queue } = splitSession(createInitialSession());
+    const current = { id: 'next', trackId: 'song', albumId: null, durationMs: 22_000, state: 'ready' as const };
+    const snapshot = { session: { ...state, current, playing: true }, isActiveDevice: true, queue };
+    const item = { title: 'Next', artist: 'Artist', durationMs: 22_000 };
+    const report = (status: NativeStatus) => {
+      fake.native.getStatus.mockReturnValue(status);
+      fake.listeners.get('status')?.forEach(callback => callback(status));
+    };
+    report({ entryId: 'old', state: 'playing', playing: true, positionMs: 800 });
+    const engine = createPlayerEngine();
+    const connection = connectNowPlaying(engine, () => item, {
+      onPlay: vi.fn(), onPause: vi.fn(), onNext: vi.fn(), onPrevious: vi.fn(), onSeek: vi.fn(),
+      snapshot: () => snapshot,
+      favoriteFor: () => ({ available: true, active: true, label: 'Remove from library' }),
+    });
+    connection.hold('next');
+    expect(fake.native.setNowPlayingItem).not.toHaveBeenCalled();
+    report(fake.defaultStatus);
+    report(fake.defaultStatus);
+    expect(fake.native.setNowPlayingItem).toHaveBeenCalledOnce();
+    expect(fake.native.setNowPlayingItem).toHaveBeenLastCalledWith('next', item);
+    expect(fake.native.setNowPlayingFavorite).toHaveBeenCalledOnce();
+    report({ entryId: 'next', state: 'loading', playing: true, positionMs: 0 });
+    expect(fake.native.setNowPlayingItem).toHaveBeenCalledTimes(2);
+    expect(fake.native.setNowPlayingFavorite).toHaveBeenCalledTimes(2);
+    snapshot.isActiveDevice = false;
+    connection.hold(null);
+    report({ entryId: 'next', state: 'playing', playing: true, positionMs: 100 });
+    expect(fake.native.clearNowPlaying).toHaveBeenCalledOnce();
+    expect(fake.native.setNowPlayingItem).toHaveBeenCalledTimes(2);
+    connection.disconnect();
+    engine.dispose?.();
+  });
+
   it('selects Media3 and negotiates native delivery', async () => {
     const { connectAudioSession, createPlayerEngine, NativeEngine, playbackRequest, startEngine } = await import('./index');
     await expect(startEngine()).resolves.toBe(true);

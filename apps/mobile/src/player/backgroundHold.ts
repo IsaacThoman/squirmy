@@ -1,4 +1,5 @@
-import type { EngineStatus, SessionClientSnapshot } from '@squirmy/client-core';
+import type { EngineStatus, SessionClient, SessionClientSnapshot } from '@squirmy/client-core';
+import { PLAYBACK_READY_WAIT_MS } from '../carplay/readiness';
 
 export type BackgroundHoldState = {
   /** Entry id to hold the audio session and lock screen for while playing here, or null. */
@@ -37,14 +38,64 @@ export function backgroundHoldState(
   };
 }
 
+type ResumeSnapshot = Pick<SessionClientSnapshot, 'connection' | 'session'>;
+
+/** An 'offline' socket at startup can simply mean that we haven't heard from the server yet. */
+function confirmed({ connection }: ResumeSnapshot, offline: boolean): boolean {
+  return connection === 'online' || (connection === 'offline' && offline);
+}
+
+export function canCarPlayPlay(snapshot: ResumeSnapshot, offline: boolean): boolean {
+  const { playing, current } = snapshot.session;
+  return confirmed(snapshot, offline) && !playing && !!current && !current.blocked && current.state !== 'failed';
+}
+
 /**
- * Whether a CarPlay Play remote command should claim or resume playback on this phone.
- * Allows resuming when this device already owns playback, when no device is active
- * (including while the socket is briefly reconnecting), when online, or when offline.
+ * A car can ask to resume before there is even an engine. Keep at most one such request
+ * for this connection. A running session consumes it without disturbing a pending selection.
  */
-export function canCarPlayPlay(
-  snapshot: Pick<SessionClientSnapshot, 'connection' | 'isActiveDevice' | 'session'>,
-  offline: boolean,
-): boolean {
-  return snapshot.isActiveDevice || !snapshot.session.activeDeviceId || snapshot.connection === 'online' || offline;
+export class CarPlayResume {
+  private client?: Pick<SessionClient, 'getSnapshot' | 'dispatch'>;
+  private pending?: { expires: number; timer: ReturnType<typeof setTimeout>; release: () => void };
+
+  constructor(private readonly holdOpen: () => () => void, private readonly offline: () => boolean) {}
+
+  request = () => {
+    if (!this.pending) {
+      // Waking a parked socket can change the snapshot synchronously. Read it afterwards.
+      const release = this.holdOpen();
+      this.pending = { release, expires: Date.now() + PLAYBACK_READY_WAIT_MS, timer: setTimeout(this.cancel, PLAYBACK_READY_WAIT_MS) };
+    }
+    this.check();
+  };
+
+  follow(client: Pick<SessionClient, 'getSnapshot' | 'dispatch' | 'subscribe'>) {
+    this.client = client;
+    const stop = client.subscribe(this.check);
+    this.check();
+    return () => {
+      stop();
+      this.client = undefined;
+    };
+  }
+
+  check = () => {
+    if (!this.pending || !this.client) return;
+    const snapshot = this.client.getSnapshot();
+    const offline = this.offline();
+    const expired = Date.now() >= this.pending.expires;
+    if (expired || (snapshot.isActiveDevice && snapshot.session.playing)) return this.cancel();
+    if (!confirmed(snapshot, offline)) return;
+    // Remove before dispatch, which publishes back to us synchronously.
+    this.cancel();
+    if (canCarPlayPlay(snapshot, offline)) this.client.dispatch({ type: 'play', playHere: true });
+  };
+
+  cancel = () => {
+    if (!this.pending) return;
+    const { timer, release } = this.pending;
+    this.pending = undefined;
+    clearTimeout(timer);
+    release();
+  };
 }

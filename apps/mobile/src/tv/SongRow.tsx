@@ -1,5 +1,5 @@
 import type { TrackSummary } from '@squirmy/contracts';
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { useCanPlay, useViewer } from '../downloads/DownloadsProvider';
 import { useRealtime } from '../data/realtime';
@@ -48,7 +48,9 @@ export const SongRow = memo(function SongRow({ track, number, subtitle, cover, a
   const loading = useTrackLoading(track.id);
   const { offline } = useRealtime();
   const viewer = useViewer();
-  const { actions, onAction } = useTrackMenu(track, menu);
+  // Only the focused row needs a native menu entry for every playlist.
+  const [focused, setFocused] = useState(false);
+  const { actions, onAction } = useTrackMenu(track, { ...menu, playlists: focused });
   const { restartIfCurrent } = usePlaybackActions();
   const openPage = useOpenPage();
   // As on the phone: the song playing (or paused) restarts from the beginning rather than pausing or
@@ -67,7 +69,10 @@ export const SongRow = memo(function SongRow({ track, number, subtitle, cover, a
         playable ? null : unavailableReason(track, offline, viewer)].filter(Boolean).join(', ')}
       onPress={press}
       hasTVPreferredFocus={hasTVPreferredFocus}
-      onFocusChange={focused => { if (focused) onFocus?.(); }}
+      onFocusChange={active => {
+        setFocused(active);
+        if (active) onFocus?.();
+      }}
       scale={1.025}
       liftStyle={({ focused }) => [styles.row, cover && styles.coverRow, focused && styles.focused]}
     >
