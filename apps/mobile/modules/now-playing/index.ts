@@ -104,6 +104,8 @@ export const SliderBar: ComponentType<SliderBarProps> | null = (globalThis as Ex
   : null;
 
 type SystemVolumeModule = {
+  /** On iOS, sample the phone window and audio route before the session's first gain calculation. */
+  refreshAvailability?(): Promise<void>;
   /** This device's output volume, 0 to 1. */
   getVolume(): number;
   /**

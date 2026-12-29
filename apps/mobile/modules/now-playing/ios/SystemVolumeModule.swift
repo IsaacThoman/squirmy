@@ -38,7 +38,11 @@ public class SystemVolumeModule: Module {
 
     Events("onVolumeChange", "onAvailabilityChange")
 
-    #if os(tvOS)
+    #if os(iOS)
+    AsyncFunction("refreshAvailability") {
+      MainActor.assumeIsolated { self.refreshAvailability() }
+    }.runOnQueue(.main)
+    #else
     OnCreate { [weak self] in
       DispatchQueue.main.async { [weak self] in
         self?.prepareTvObserver()
@@ -148,7 +152,7 @@ public class SystemVolumeModule: Module {
 
   #if os(iOS)
   @MainActor private func refreshAvailability() {
-    setAvailable(VolumeRoute.window() != nil)
+    setAvailable(VolumeRoute.current() != nil)
   }
 
   private func setAvailable(_ next: Bool) {
@@ -161,7 +165,7 @@ public class SystemVolumeModule: Module {
   }
 
   @MainActor private func move(to volume: Float) {
-    guard let window = VolumeRoute.window() else { return setAvailable(false) }
+    guard let (window, route) = VolumeRoute.current() else { return setAvailable(false) }
     moves += 1
     let move = moves
     // Attached only around a move: a volume view in the window keeps the system's volume
@@ -183,13 +187,17 @@ public class SystemVolumeModule: Module {
     view.isUserInteractionEnabled = false
     if view.superview !== window { window.addSubview(view) }
     setter = view
-    DispatchQueue.main.async { [weak self] in
-      guard let self, self.moves == move else { return }
-      guard let slider = view.volumeSlider, slider.isEnabled, VolumeRoute.window() === window else {
-        return self.setAvailable(false)
+    route.moveWhenReady(to: volume, read: { [weak self] in
+      guard let self, self.moves == move, view.window === window else { return nil }
+      guard let current = VolumeRoute.current() else {
+        self.setAvailable(false)
+        return nil
       }
-      slider.value = volume
-    }
+      return (current.route, view.volumeSlider)
+    }, reportLevel: { [weak self] in
+      // Otherwise the next session update asks for the discarded level again, even on a new output.
+      self?.sendEvent("onVolumeChange", ["volume": Double(AVAudioSession.sharedInstance().outputVolume)])
+    })
   }
   #else
   private func withStateLock<T>(_ body: () -> T) -> T {

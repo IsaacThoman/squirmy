@@ -114,6 +114,61 @@ final class NowPlayingTests: XCTestCase {
     XCTAssertTrue(VolumeRoute.canControl(hasPhoneWindow: true, outputs: [.bluetoothA2DP]))
     XCTAssertTrue(VolumeRoute.canControl(hasPhoneWindow: true, outputs: [.builtInSpeaker]))
   }
+
+  func testPendingVolumeMoveWaitsOneExtraTurnForTheSlider() async {
+    let route = VolumeRoute(windowID: ObjectIdentifier(self), outputIDs: ["speaker"])
+    for missing in [true, false] {
+      let slider = UISlider()
+      var attempts = 0
+      route.moveWhenReady(to: 0.25, read: {
+        attempts += 1
+        slider.isEnabled = attempts > 1
+        return (route, missing && attempts == 1 ? nil : slider)
+      }, reportLevel: { XCTFail("The second attempt should succeed") })
+      await drainVolumeMoves()
+      XCTAssertEqual(attempts, 2)
+      XCTAssertEqual(slider.value, 0.25)
+    }
+  }
+
+  func testPendingVolumeMoveNeverFollowsAnotherOutputOrWindow() async {
+    let route = VolumeRoute(windowID: ObjectIdentifier(self), outputIDs: ["speaker"])
+    let otherWindow = NSObject()
+    for next in [VolumeRoute(windowID: route.windowID, outputIDs: ["headphones"]),
+                 VolumeRoute(windowID: ObjectIdentifier(otherWindow), outputIDs: route.outputIDs), nil] {
+      let slider = UISlider()
+      slider.value = 0.5
+      var attempts = 0
+      var reports = 0
+      route.moveWhenReady(to: 0.25, read: {
+        attempts += 1
+        return attempts == 1 ? (route, nil) : next.map { ($0, slider) }
+      }, reportLevel: { reports += 1 })
+      await drainVolumeMoves()
+      XCTAssertEqual(attempts, 2)
+      XCTAssertEqual(slider.value, 0.5)
+      XCTAssertEqual(reports, next == nil ? 0 : 1)
+    }
+  }
+
+  func testPendingVolumeMoveReportsTheRealLevelWhenTheSliderStaysUnavailable() async {
+    let route = VolumeRoute(windowID: ObjectIdentifier(self), outputIDs: ["speaker"])
+    var attempts = 0
+    var reports = 0
+    route.moveWhenReady(to: 0.75, read: {
+      attempts += 1
+      return (route, nil)
+    }, reportLevel: { reports += 1 })
+    await drainVolumeMoves()
+    XCTAssertEqual(attempts, 2)
+    XCTAssertEqual(reports, 1)
+  }
+
+  private func drainVolumeMoves() async {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.main.async { DispatchQueue.main.async { continuation.resume() } }
+    }
+  }
 }
 
 private final class CoverProtocol: URLProtocol {

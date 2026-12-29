@@ -266,8 +266,13 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
     const closed = () => cancelled || live.current.account !== account;
     let teardown: (() => void) | undefined;
     // The engine starts off the JavaScript thread while the device id is read.
-    void warmRuntime().then(([device]) => {
+    void warmRuntime().then(async ([device]) => {
       if (closed()) return;
+      // Expo starts volume observation asynchronously. A local file can load before its first event.
+      if (SystemVolume?.refreshAvailability) {
+        await SystemVolume.refreshAvailability().catch(() => undefined);
+        if (closed()) return;
+      }
       const send = (command: SessionCommand) => client.dispatch(command);
       const engine = createPlayerEngine({
         onInterrupted: entryId => {

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, renderHook } from '../test/render';
-import { Playback, setOffline, song } from '../test/playback';
+import { entry, Playback, setOffline, song } from '../test/playback';
+import * as nowPlaying from '../modules/now-playing';
 import * as core from '@squirmy/client-core';
 import * as socket from '@squirmy/client-core/socket';
 import type { PlaybackDescriptor, SessionState, TrackSummary } from '@squirmy/contracts';
@@ -63,6 +64,22 @@ async function player(initial: Partial<SessionState> = {}) {
   }), { wrapper: Playback }));
   return { engine, actions: result.current.actions, snapshot: result.current.runtime!.snapshot };
 }
+
+it.each([true, false])('restores a download with the current route’s gain before the first volume event (controllable = %s)', async controllable => {
+  let available = !controllable;
+  const volume = {
+    refreshAvailability: async () => { await Promise.resolve(); available = controllable; },
+    isAvailable: () => available,
+    getVolume: () => 0.625,
+    setVolume: vi.fn(),
+    addListener: () => ({ remove: vi.fn() }),
+  };
+  vi.spyOn(nowPlaying, 'SystemVolume', 'get').mockReturnValue(volume);
+  const { engine, snapshot } = await player({ current: entry(download), activeDeviceId: 'phone', volumes: { phone: 0.5 } });
+  expect(engine.loaded?.gain).toBe(controllable ? 1 : 0.5);
+  expect(snapshot().session.volumes.phone).toBe(controllable ? 0.625 : 0.5);
+  expect(volume.setVolume).not.toHaveBeenCalled();
+});
 
 it('starts a downloaded provider holding and advances to cached on-demand audio without a server', async () => {
   const { actions, engine, snapshot } = await player();
