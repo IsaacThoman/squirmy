@@ -120,7 +120,7 @@ export function applyUndo(session: Session, step: UndoStep, now: number, command
       }
       if (!inserted) return 'nothing_to_undo'
       const playOrder = restoredInOrder && session.shuffle && step.orderAfter !== undefined && !session.playOrder.includes(step.entry.id)
-        ? insertAfter(session.playOrder, step.orderAfter, step.entry.id, id => id)
+        ? restoreOrder(session, step.orderAfter, step.entry.id)
         : session.playOrder
       return { ...session, ...restored, playOrder }
     }
@@ -157,7 +157,7 @@ export function applyUndo(session: Session, step: UndoStep, now: number, command
       const next = reduceParsedSession(session, { command: { type: 'moveInQueue', entryId: step.entryId, toIndex, toList: step.list }, now, commandId })
       if (next === session) return 'nothing_to_undo'
       if (step.list === 'queue' && session.shuffle && step.orderAfter !== undefined && !session.playOrder.includes(step.entryId)) {
-        return { ...next, playOrder: insertAfter(session.playOrder, step.orderAfter, step.entryId, id => id) }
+        return { ...next, playOrder: restoreOrder(session, step.orderAfter, step.entryId) }
       }
       return next
     }
@@ -169,6 +169,27 @@ export function applyUndo(session: Session, step: UndoStep, now: number, command
       return { ...session, manual: [...entries, ...session.manual] }
     }
   }
+}
+
+/** Repeat one puts the old id in history and gives its collection slot to the
+ * next play. Follow that run only, so a separate copy of the song elsewhere
+ * in the collection never becomes the anchor. */
+function restoreOrder({ playOrder, history, current }: Session, after: string | null, id: string): string[] {
+  if (after !== null && !playOrder.includes(after)) {
+    const index = history.findIndex(entry => entry.id === after)
+    if (index >= 0) {
+      const trackId = history[index]!.trackId
+      for (let i = index + 1; i <= history.length; i += 1) {
+        const next = history[i] ?? current
+        if (!next || next.trackId !== trackId) break
+        if (playOrder.includes(next.id)) {
+          after = next.id
+          break
+        }
+      }
+    }
+  }
+  return insertAfter(playOrder, after, id, item => item)
 }
 
 /** Collects every entry id held anywhere in the session once for O(1) membership checks. */
