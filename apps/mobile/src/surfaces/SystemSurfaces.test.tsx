@@ -1583,6 +1583,33 @@ it('refreshes identical media suggestions and widget snapshots on a fast account
   }
 });
 
+it.each(['restore', 'switch'])('discards queued suggestions if their timer fires during a profile %s', async mode => {
+  fake.native.hasMediaSuggestions = true;
+  fake.mediaSuggestions = true;
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), {
+    sections: [{ kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [{ kind: 'liked' }] }],
+  } satisfies HomeResponse);
+  const root = createRoot(document.createElement('div'));
+  function BeforeCleanup() {
+    useLayoutEffect(() => { vi.advanceTimersByTime(450); }, []);
+    return null;
+  }
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
+    if (mode === 'restore') fake.accountStatus = 'restoring';
+    else fake.accountKey = 'account-2';
+    await act(async () => root.render(
+      <QueryClientProvider client={client}><SystemSurfaces phoneMounted /><BeforeCleanup /></QueryClientProvider>,
+    ));
+    expect(fake.native.setMediaSuggestions).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+    expect(fake.native.setMediaSuggestions).toHaveBeenCalledTimes(mode === 'switch' ? 1 : 0);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 it('refuses requests received while the old listener is still attached during restoration', async () => {
   const client = new QueryClient();
   const root = createRoot(document.createElement('div'));

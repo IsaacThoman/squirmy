@@ -515,6 +515,8 @@ function Surfaces({
       return;
     }
     const timer = setTimeout(() => {
+      // The profile can change before this effect's cleanup cancels the timer.
+      if (bridge.status !== 'ready' || live.current.account !== account) return;
       const items = suggestedMediaItems({
         home,
         serverUrl,
@@ -528,7 +530,7 @@ function Surfaces({
       });
     }, writeDelayMs);
     return () => clearTimeout(timer);
-  }, [account, cache, downloads, home, mediaSuggestions, native, serverUrl, signedIn, state.status]);
+  }, [account, bridge, cache, downloads, home, mediaSuggestions, native, serverUrl, signedIn, state.status]);
 
   // The downloads Live Activity, from the manager's counts.
   // Starts `undefined` so cold launch still sends `null` once to dismiss any activity left behind.
