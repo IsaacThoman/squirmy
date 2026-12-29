@@ -224,8 +224,8 @@ final class FakeLoader: ByteLoader {
   var status = 200
   /// `X-Squirmy-Start-Frame`, for a stream sent from a time.
   var startFrame: Int64?
-  /// The first sequential download stops with a network error at this byte.
-  var failAt: Int64?
+  /// Where successive downloads from zero stop with a network error.
+  var failureOffsets: [Int64] = []
   /// The first sequential download ends cleanly (without error) at this byte, simulating a truncated response.
   var truncateAt: Int64?
   /// HTTP status codes returned for the first sequential attempts before falling back to `status`.
@@ -250,11 +250,11 @@ final class FakeLoader: ByteLoader {
     let ranged = ranges && (offset > 0 || end != nil)
     let start = ranged ? offset : 0
     let stop = ranged ? min(total, end ?? total) : total
-    let failure = failAt
+    var failure: Int64?
     let truncation = truncateAt
     var responseStatus = status
     if offset == 0 && end == nil {
-      failAt = nil
+      if !failureOffsets.isEmpty { failure = failureOffsets.removeFirst() }
       truncateAt = nil
       if !transientStatuses.isEmpty { responseStatus = transientStatuses.removeFirst() }
     }

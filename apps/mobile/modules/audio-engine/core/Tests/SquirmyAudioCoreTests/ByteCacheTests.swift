@@ -54,12 +54,49 @@ final class ByteCacheTests: XCTestCase {
     let url = Fixtures.pair("flac", "flac").b
     let data = try Data(contentsOf: url)
     let loader = FakeLoader(data: data)
-    loader.failAt = Int64(data.count / 2)
+    loader.failureOffsets = [Int64(data.count / 2)]
     let bytes = try cache(loader, "b.flac")
     let decoded = try decodeAll(try FileDecoder(source: bytes))
     XCTAssertEqual(decoded, decodeFile(url))
     XCTAssertTrue(loader.requests.contains { $0.from >= Int64(data.count / 2) && $0.to == nil }, "did not resume from where it broke")
     XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("b.flac")), data)
+  }
+
+  private func downloadWithoutRanges(failingAt offsets: [Int64]) throws -> (ByteCache, FakeLoader) {
+    let loader = FakeLoader(data: Data(count: 2048))
+    loader.ranges = false
+    loader.sendsLength = false
+    loader.chunk = 512
+    loader.failureOffsets = offsets
+    let finished = expectation(description: "download finishes")
+    let bytes = try ByteCache(
+      url: URL(string: "https://music.example/stream/live")!,
+      loader: loader,
+      file: directory.appendingPathComponent("live"),
+      retryDelays: [0, 0],
+      onFinish: { _ in finished.fulfill() }
+    )
+    wait(for: [finished], timeout: 5)
+    return (bytes, loader)
+  }
+
+  func testRepeatedPrefixesExhaustRetriesWithoutRanges() throws {
+    // Both retries replay cached bytes. A fourth request would succeed.
+    let (bytes, loader) = try downloadWithoutRanges(failingAt: [1024, 512, 1024])
+    XCTAssertEqual(loader.requests.map(\.from), [0, 0, 0])
+    XCTAssertTrue(bytes.hasFailed)
+    XCTAssertEqual(bytes.received, [0..<1024])
+    var byte: UInt8 = 0
+    XCTAssertEqual(try bytes.read(at: 1023, count: 1, into: &byte), 1)
+    XCTAssertThrowsError(try bytes.read(at: 1024, count: 1, into: &byte))
+  }
+
+  func testExtendingThePrefixRestoresRetriesWithoutRanges() throws {
+    // The last retry reaches 1024, earning two more attempts.
+    let (bytes, loader) = try downloadWithoutRanges(failingAt: [512, 512, 1024, 1024])
+    XCTAssertEqual(loader.requests.map(\.from), [0, 0, 0, 0, 0])
+    XCTAssertTrue(bytes.isComplete)
+    XCTAssertEqual(try Data(contentsOf: bytes.file), loader.data)
   }
 
   func testATruncatedDownloadResumesInsteadOfDeadlocking() throws {

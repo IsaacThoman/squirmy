@@ -50,7 +50,7 @@ final class ByteCache: ByteSource {
   private let nearWindow: Int64
   /// Waits between attempts to resume a download that failed, in seconds. A network that
   /// comes back within about a minute resumes where it stopped.
-  static let retryDelays: [Double] = [0.5, 1, 2, 4, 8, 8, 8, 8, 8, 8]
+  private let retryDelays: [Double]
 
   private let url: URL
   private let loader: ByteLoader
@@ -82,11 +82,13 @@ final class ByteCache: ByteSource {
   /// the network's queue, when the download has the whole stream (with its length) or has
   /// failed for good; never after `cancel`.
   init(url: URL, loader: ByteLoader, file: URL, nearWindow: Int64 = 256 * 1024,
+       retryDelays: [Double] = [0.5, 1, 2, 4, 8, 8, 8, 8, 8, 8],
        writer: @escaping (Int32, UnsafeRawPointer, Int, off_t) -> Int = { pwrite($0, $1, $2, $3) },
        log: @escaping (String) -> Void = { _ in },
        onFinish: @escaping (Result<Int64, EngineError>) -> Void = { _ in }) throws {
     self.url = url
     self.nearWindow = nearWindow
+    self.retryDelays = retryDelays
     self.loader = loader
     self.file = file
     self.writer = writer
@@ -311,10 +313,11 @@ final class ByteCache: ByteSource {
         if serial == self.sequentialSerial, !self.cancelled {
           let result = self.write(data, at: position)
           position += Int64(result.written)
-          self.frontier = position
           if let error = result.error {
             failed = self.failUnlocked(error)
-          } else {
+          } else if position > self.frontier {
+            // A restart from zero can replay the same prefix on every attempt.
+            self.frontier = position
             self.retries = 0
           }
           self.condition.broadcast()
@@ -366,12 +369,12 @@ final class ByteCache: ByteSource {
   }
 
   private func sequentialFailed(_ error: EngineError) {
-    guard retries < Self.retryDelays.count else {
+    guard retries < retryDelays.count else {
       failure = error
       log("download failed for good: \(error.message)")
       return
     }
-    let delay = Self.retryDelays[retries]
+    let delay = retryDelays[retries]
     retries += 1
     log("download stopped at \(frontier) bytes (\(error.message)); resuming in \(delay) s")
     let resumeAt = acceptsRanges ? frontier : 0
