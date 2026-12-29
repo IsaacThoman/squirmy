@@ -57,6 +57,43 @@ function setup() {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('offline downloads', () => {
+  it.each([
+    ['reading locks', { get locks(): never { throw new DOMException('Denied', 'SecurityError') } }],
+    ['requesting a lock', { locks: { request() { throw new DOMException('Denied', 'SecurityError') } } }],
+    ['awaiting a lock', { locks: { request: async () => { throw new DOMException('Denied', 'SecurityError') } } }],
+  ] as const)('keeps work serialized locally when the browser denies access while %s', async (_, browser) => {
+    vi.stubGlobal('navigator', browser)
+    const { store, storage, download } = setup()
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const read = vi.spyOn(storage, 'read').mockImplementationOnce(async () => {
+      await gate
+      return emptyDownloads
+    })
+    const first = store.load()
+    const second = store.load()
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    release()
+    await Promise.all([first, second])
+    expect(read).toHaveBeenCalledTimes(2)
+
+    await download(single)
+    await store.reconcile()
+    expect(downloadedTrack(store.getIndex(), song.id)).toBeDefined()
+  })
+
+  it('does not retry a failed write inside a granted lock or block subsequent work', async () => {
+    const request = vi.fn((_name: string, work: () => Promise<unknown>) => work())
+    vi.stubGlobal('navigator', { locks: { request } })
+    const { store, storage, download } = setup()
+    const write = vi.spyOn(storage, 'write').mockRejectedValueOnce(new Error('Quota exceeded'))
+    await expect(download(single)).rejects.toThrow('Quota exceeded')
+    expect(request).toHaveBeenCalledWith('squirmy-offline-meta-v1:alice', expect.any(Function))
+    expect(write).toHaveBeenCalledTimes(1)
+    await download(single)
+    expect(downloadedTrack(store.getIndex(), song.id)).toBeDefined()
+  })
+
   it.each(['plex', 'emby'] as const)('saves audio and timed lyrics from %s without persisting a signed URL', async kind => {
     vi.stubGlobal('Blob', Blob)
     const baseUrl = 'https://music.example.com/proxy'

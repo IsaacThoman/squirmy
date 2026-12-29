@@ -448,7 +448,22 @@ export class OfflineDownloadStore {
 
   /** Serialize index and audio changes, across tabs when Web Locks is available. */
   private run<T>(work: () => Promise<T>): Promise<T> {
-    const run = () => navigator.locks?.request(OFFLINE_META_DATABASE + ':' + this.account, work) ?? work()
+    const run = async (): Promise<T> => {
+      let entered = false
+      try {
+        const locks = globalThis.navigator?.locks
+        if (locks) {
+          return await locks.request(OFFLINE_META_DATABASE + ':' + this.account, () => {
+            entered = true
+            return work()
+          }) as T
+        }
+      } catch (error) {
+        // Only fall back if lock acquisition failed. Replaying a failed write could corrupt the index.
+        if (entered) throw error
+      }
+      return work()
+    }
     const result = this.tail.then(run)
     this.tail = result.catch(() => {})
     return result
