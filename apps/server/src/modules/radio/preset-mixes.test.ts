@@ -1,10 +1,11 @@
 import { MixDetail, MixDiscoverResponse, SearchResponse } from '@squirmy/contracts'
-import { eq, sql } from 'drizzle-orm'
+import { eq, sql, type SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { resetConfig } from '../../config.js'
-import { db } from '../../database/client.js'
+import { db, getDb } from '../../database/client.js'
 import { albums, blockedArtists, likes, mixes, presetMixes, similarMixes, sonicAnalyses } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { clearReadCache } from '../../lib/read-cache.js'
@@ -296,6 +297,113 @@ describe('lazy preset mixes, discovery, and mix search', () => {
     } finally {
       setPresetSignalsCacheTtlMs(null)
       clearPresetSignalsCache()
+    }
+  })
+
+  it('burst-caches distinct search genres for 3s, keeps dynamic/blocked isolation, and picks up newly imported genres after expiry', async () => {
+    const dialect = new PgDialect()
+    const sqlTextOf = (query: unknown): string => {
+      try {
+        return dialect.sqlToQuery(query as SQL).sql.toLowerCase()
+      } catch {
+        return ''
+      }
+    }
+    const isDistinctGenreQuery = (query: unknown) =>
+      sqlTextOf(query).includes('select distinct trim(genre) as genre')
+    const isCatalogSignalsQuery = (query: unknown) =>
+      sqlTextOf(query).includes('as "analyzedtracks"')
+
+    const userA = await signIn({ username: 'burst-genre-a', role: 'member' })
+    const userB = await signIn({ username: 'burst-genre-b', role: 'member' })
+    await seedLibrary('BurstGenre ')
+    const canterburyArtist = await createArtist({ name: 'BurstGenre Canterbury Act' })
+    const canterburyAlbum = await createAlbum({
+      artist: canterburyArtist,
+      title: 'BurstGenre Canterbury LP',
+      year: 1978,
+      owned: true,
+      tracks: Array.from({ length: 6 }, (_, i) => ({ title: `BG Cant ${i + 1}`, durationMs: 200_000 })),
+    })
+    await db.update(albums).set({ genres: ['canterbury scene'] }).where(eq(albums.id, canterburyAlbum.albumId))
+    await db.insert(blockedArtists).values({ userId: userB.id, artistId: canterburyArtist.id })
+
+    let distinctCalls = 0
+    let catalogSignalCalls = 0
+    const realDb = getDb()
+    const realExecute = realDb.execute.bind(realDb)
+    vi.spyOn(realDb, 'execute').mockImplementation(((query: Parameters<typeof db.execute>[0]) => {
+      if (isDistinctGenreQuery(query)) distinctCalls += 1
+      if (isCatalogSignalsQuery(query)) catalogSignalCalls += 1
+      return realExecute(query)
+    }) as typeof db.execute)
+    let now = 1_700_000_000_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    onTestFinished(() => {
+      setPresetSignalsCacheTtlMs(null)
+      clearPresetSignalsCache()
+      vi.restoreAllMocks()
+    })
+
+    const searchServer = (q: string, as = userA) =>
+      app.inject({ method: 'GET', url: `/api/v1/search?q=${encodeURIComponent(q)}&scope=server&catalog=false`, headers: as.headers })
+
+    // 1. TTL=0 executes a distinct-genre scan on every ordinary cold search.
+    setPresetSignalsCacheTtlMs(0)
+    expect((await searchServer('burstzeroone')).statusCode).toBe(200)
+    expect((await searchServer('burstzerotwo')).statusCode).toBe(200)
+    expect(distinctCalls).toBe(2)
+    expect(catalogSignalCalls).toBe(0)
+
+    // 2. With 60s prod TTL, repeated ordinary searches reuse one distinct scan without loading catalog signals.
+    setPresetSignalsCacheTtlMs(60_000)
+    clearPresetSignalsCache()
+    distinctCalls = 0
+    catalogSignalCalls = 0
+    expect((await searchServer('burstalpha', userA)).statusCode).toBe(200)
+    expect((await searchServer('burstbeta', userA)).statusCode).toBe(200)
+    expect((await searchServer('burstgamma', userB)).statusCode).toBe(200)
+    expect(distinctCalls).toBe(1)
+    expect(catalogSignalCalls).toBe(0)
+
+    // 3. Dynamic genre hit through cached prefilter preserves per-user blocked-artist isolation,
+    //    and once catalogSignalsCache is warm, its 60s TTL takes precedence even past the 3s burst cap.
+    const hitA = body(await searchServer('canterbury scene', userA), SearchResponse)
+    expect(hitA.library.mixes?.some((m) => m.presetSlug === 'genre:canterbury-scene')).toBe(true)
+    const hitB = body(await searchServer('canterbury scene', userB), SearchResponse)
+    expect(hitB.library.mixes?.some((m) => m.presetSlug === 'genre:canterbury-scene') ?? false).toBe(false)
+    expect(distinctCalls).toBe(1)
+    expect(catalogSignalCalls).toBe(1)
+    now += 3_001
+    expect((await searchServer('burstafterwarm', userA)).statusCode).toBe(200)
+    expect(distinctCalls).toBe(1)
+    expect(catalogSignalCalls).toBe(1)
+
+    // 4. Freshness after a new import: distinct-only burst cache expires at 3s (not 60s).
+    clearPresetSignalsCache()
+    distinctCalls = 0
+    expect((await searchServer('beforeimport', userA)).statusCode).toBe(200)
+    expect(distinctCalls).toBe(1)
+
+    const importedAlbum = await createAlbum({
+      artist: await createArtist({ name: 'BurstGenre Imported Act' }),
+      title: 'BurstGenre Imported LP',
+      owned: true,
+      tracks: Array.from({ length: 6 }, (_, i) => ({ title: `Imported ${i + 1}`, durationMs: 200_000 })),
+    })
+    try {
+      await db.update(albums).set({ genres: ['hyperborean'] }).where(eq(albums.id, importedAlbum.albumId))
+
+      now += 2_999
+      expect((await searchServer('stillinburst', userA)).statusCode).toBe(200)
+      expect(distinctCalls).toBe(1)
+
+      now += 2
+      const importedHit = body(await searchServer('hyperborean', userA), SearchResponse)
+      expect(importedHit.library.mixes?.some((m) => m.presetSlug === 'genre:hyperborean')).toBe(true)
+      expect(distinctCalls).toBe(2)
+    } finally {
+      await db.update(albums).set({ genres: [] }).where(eq(albums.id, importedAlbum.albumId))
     }
   })
 

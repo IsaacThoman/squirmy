@@ -47,6 +47,7 @@ import {
   type MixPresetDefinition,
 } from './preset-catalog.js'
 import { isRequester } from './ranking.js'
+import { createDistinctGenreCache } from './search-genres.js'
 
 /** Target track floor before a preset backfills from its fallback recipe. */
 const MIN_PRESET_TRACKS = 20
@@ -158,10 +159,27 @@ function catalogSignalsTtlMs(): number {
   return process.env.NODE_ENV === 'test' ? 0 : DEFAULT_CATALOG_SIGNALS_TTL_MS
 }
 
+async function loadDistinctSearchGenres(): Promise<string[]> {
+  const rows = await db.execute<{ genre: string }>(sql`
+    select distinct trim(genre) as genre from (
+      select unnest(coalesce(genres, '{}')) as genre from albums where merged_into_id is null
+      union all
+      select unnest(coalesce(genres, '{}')) as genre from artists where merged_into_id is null
+    ) g
+    where length(trim(genre)) > 0`)
+  return rows.map((row) => row.genre)
+}
+
+const distinctSearchGenres = createDistinctGenreCache({
+  load: loadDistinctSearchGenres,
+  ttlMs: catalogSignalsTtlMs,
+})
+
 /** Drops cached server-wide preset catalog signals (used by tests). */
 export function clearPresetSignalsCache(): void {
   catalogSignalsCache.clear()
   catalogSignalsInFlight.clear()
+  distinctSearchGenres.clear()
 }
 
 /** Overrides the server-wide preset signals cache TTL in ms (null restores the environment default). */
@@ -1433,14 +1451,8 @@ export async function searchMixesForQuery(
   } else {
     let hasDynamicMatch = false
     if (candidatePresetHits.length === 0) {
-      const distinctGenres = await db.execute<{ genre: string }>(sql`
-        select distinct trim(genre) as genre from (
-          select unnest(coalesce(genres, '{}')) as genre from albums where merged_into_id is null
-          union all
-          select unnest(coalesce(genres, '{}')) as genre from artists where merged_into_id is null
-        ) g
-        where length(trim(genre)) > 0`)
-      hasDynamicMatch = dynamicPresetHits(distinctGenres.map((row) => row.genre)).length > 0
+      const distinctGenres = await distinctSearchGenres.get()
+      hasDynamicMatch = dynamicPresetHits(distinctGenres).length > 0
     }
     if (candidatePresetHits.length > 0 || hasDynamicMatch) {
       signals = await readLibrarySignals(userId, requester)
