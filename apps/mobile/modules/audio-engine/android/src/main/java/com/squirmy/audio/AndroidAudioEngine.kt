@@ -793,11 +793,9 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     val player = deck?.player ?: return
     val outgoing = current ?: return
     val incoming = next ?: return
-    if (fadeSeconds == 0.0 || incoming.item.albumRun || missedFade) return
-    val plan = transitionPlan(outgoing, incoming) ?: return
-    val position = player.currentPosition
     val active = fade
     val prepared = standby
+    // Once the incoming song is audible, even switching crossfade off applies to the next transition.
     if (active != null && prepared != null) {
       if (!player.isPlaying) {
         prepared.player.pause()
@@ -813,7 +811,12 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
       if (!prepared.player.playWhenReady) prepared.player.play()
       // Leave one timer interval before ExoPlayer would advance its fallback playlist.
       if (active.duration * (1.0 - progress) <= 25 * playbackRate) finishOverlap(prepared, incoming)
-    } else if (prepared != null && player.isPlaying && position >= plan.start) {
+      return
+    }
+    if (fadeSeconds == 0.0 || incoming.item.albumRun || missedFade) return
+    val plan = transitionPlan(outgoing, incoming) ?: return
+    val position = player.currentPosition
+    if (prepared != null && player.isPlaying && position >= plan.start) {
       val remaining = plan.end - position
       if (remaining < 200 * playbackRate) {
         missedFade = true
