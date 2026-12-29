@@ -43,6 +43,7 @@ jobs:
             /*/*/package.json
             /scripts/ci-test-lanes.mjs
             /scripts/ci-changes.mjs
+            /scripts/run-workspaces.mjs
             /.github/actions/ci-changes/
           sparse-checkout-cone-mode: false
 

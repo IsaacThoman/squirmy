@@ -218,6 +218,37 @@ export function buildTaskGraph(workspaces, mode) {
   return tasks
 }
 
+/**
+ * Returns the exact `build` task subgraph for `workspaceNames`, failing closed if
+ * any requested workspace is missing, lacks a `build` script, is duplicated, or
+ * depends on a buildable workspace outside `workspaceNames`.
+ */
+export function buildSubsetTaskGraph(workspaces, workspaceNames) {
+  const full = buildTaskGraph(workspaces, 'build')
+  const selectedIds = new Set()
+  for (const name of workspaceNames) {
+    const id = `build:${name}`
+    if (selectedIds.has(id)) throw new Error(`Duplicate workspace "${name}" in build subset.`)
+    if (!full.has(id)) throw new Error(`Workspace "${name}" is missing or has no build script.`)
+    selectedIds.add(id)
+  }
+  if (selectedIds.size === 0) throw new Error('Build subset must not be empty.')
+
+  const tasks = new Map()
+  for (const id of selectedIds) {
+    const task = full.get(id)
+    for (const depId of task.deps) {
+      if (!selectedIds.has(depId)) {
+        throw new Error(
+          `Workspace "${task.workspace}" depends on "${depId.slice('build:'.length)}", which is missing from the build subset.`,
+        )
+      }
+    }
+    tasks.set(id, { ...task, deps: new Set(task.deps) })
+  }
+  return tasks
+}
+
 /** Parses JSON with optional `//` or `/* *\/` comments and trailing commas (tsconfig JSONC). */
 export function parseJsonc(text) {
   let out = ''
