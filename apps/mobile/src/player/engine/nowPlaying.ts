@@ -54,11 +54,12 @@ export function connectNowPlaying(
   disconnect: () => void;
 } {
   const native = NowPlaying;
-  const mediaSession = engine instanceof NativeEngine ? engine.androidNowPlaying : undefined;
+  const nativeEngine = engine instanceof NativeEngine ? engine : undefined;
+  const mediaSession = nativeEngine?.androidNowPlaying;
   const remoteSource = mediaSession ?? native;
   if (!remoteSource) return { waitingForItem: false, refresh: () => undefined, refreshFavorite: () => undefined, hold: () => undefined, disconnect: () => undefined };
   let shown: string | null = null;
-  let shownOnSilence = false;
+  let shownVersion: number | undefined;
   let held: string | null = null;
   let queueKey = '';
   let waiting: string | null = null;
@@ -94,7 +95,7 @@ export function connectNowPlaying(
     shown = null;
     waiting = null;
     queueKey = '';
-    shownOnSilence = false;
+    shownVersion = undefined;
     // Clearing hides the star too.
     favorite = noFavorite;
   };
@@ -107,10 +108,9 @@ export function connectNowPlaying(
     const loading = held && (!engineStatus.entryId || (!mediaSession && current && current.id !== engineStatus.entryId));
     const status: EngineStatus = loading ? { entryId: held, state: 'loading', positionMs: 0 } : engineStatus;
     if (!status.entryId || (current && current.id !== status.entryId)) return hide();
-    // Media3 replaces the silence source on load. Even for the same entry, the new item
-    // needs its own metadata and favorite. Apple's lock screen survives that handoff.
-    const onSilence = Boolean(mediaSession && loading);
-    const changed = status.entryId !== shown || onSilence !== shownOnSilence;
+    // Silence has no loaded Media3 item. Each replacement needs its own metadata and heart.
+    const version = mediaSession && !loading ? nativeEngine?.androidMediaItemVersion : undefined;
+    const changed = status.entryId !== shown || version !== shownVersion;
     if (force || changed) {
       const item = itemFor(status.entryId);
       if (!item) {
@@ -124,7 +124,7 @@ export function connectNowPlaying(
         void mediaSession.setNowPlayingItem(status.entryId, item);
       } else void native?.setItem({ ...item, entryId: status.entryId });
       shown = status.entryId;
-      shownOnSilence = onSilence;
+      shownVersion = version;
       showFavorite();
       syncQueue();
     }

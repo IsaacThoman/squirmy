@@ -8,6 +8,7 @@ const fake = vi.hoisted(() => {
   const defaultStatus: NativeStatus = { entryId: null, state: 'idle', playing: false, positionMs: 0 };
   const native = {
     start: vi.fn(async () => {}),
+    load: vi.fn(),
     getStatus: vi.fn(() => defaultStatus),
     probeCodecs: vi.fn(() => ['flac', 'aac', 'mp3', 'opus']),
     addListener: (event: string, callback: (value: unknown) => void) => {
@@ -99,6 +100,36 @@ describe('Android playback', () => {
     report({ entryId: 'next', state: 'playing', playing: true, positionMs: 100 });
     expect(fake.native.clearNowPlaying).toHaveBeenCalledOnce();
     expect(fake.native.setNowPlayingItem).toHaveBeenCalledTimes(2);
+    connection.disconnect();
+    engine.dispose?.();
+  });
+
+  it('publishes metadata and the heart again when a new source replaces the same queue entry', async () => {
+    const { connectNowPlaying, createPlayerEngine } = await import('./index');
+    const engine = createPlayerEngine();
+    const item = { title: 'First', artist: 'Artist', durationMs: 22_000 };
+    const connection = connectNowPlaying(engine, () => item, {
+      onPlay: vi.fn(), onPause: vi.fn(), onNext: vi.fn(), onPrevious: vi.fn(), onSeek: vi.fn(),
+      favoriteFor: () => ({ available: true, active: true, label: 'Remove from library' }),
+    });
+    const request = { entryId: 'first', url: 'https://music.test/one', startMs: 800, autoplay: true, gain: 1 };
+    engine.load(request);
+    expect(fake.native.setNowPlayingItem).toHaveBeenCalledOnce();
+    expect(fake.native.setNowPlayingFavorite).toHaveBeenCalledOnce();
+
+    // Picking another format can replace a source before the previous load has even finished.
+    engine.load({ ...request, url: 'https://music.test/two' });
+    expect(fake.native.setNowPlayingItem).toHaveBeenCalledTimes(2);
+    expect(fake.native.setNowPlayingItem).toHaveBeenLastCalledWith('first', item);
+    expect(fake.native.setNowPlayingFavorite).toHaveBeenCalledTimes(2);
+    expect(fake.native.setNowPlayingFavorite).toHaveBeenLastCalledWith('first', true, true, 'Remove from library');
+    for (const state of ['loading', 'buffering', 'playing'] as const) {
+      const status: NativeStatus = { entryId: 'first', state, playing: true, positionMs: 800 };
+      fake.native.getStatus.mockReturnValue(status);
+      fake.listeners.get('status')?.forEach(callback => callback(status));
+    }
+    expect(fake.native.setNowPlayingItem).toHaveBeenCalledTimes(2);
+    expect(fake.native.setNowPlayingFavorite).toHaveBeenCalledTimes(2);
     connection.disconnect();
     engine.dispose?.();
   });
