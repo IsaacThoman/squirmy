@@ -10,7 +10,7 @@ let package = Package(
       name: "SquirmyIntentBridge", path: "ios",
       exclude: [
         "AppIntentsModule.swift", "DownloadActivityController.swift", "IntentsHost.swift",
-        "MediaSuggestionsController.swift", "SurfaceStore.swift",
+        "MediaSuggestionsController.swift", "PhoneSceneModule.swift", "SurfaceStore.swift",
       ],
       sources: ["IntentBridge.swift", "MediaSuggestionID.swift"]
     ),
