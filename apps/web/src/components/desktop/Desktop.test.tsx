@@ -1,3 +1,4 @@
+import { onlineManager } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { StrictMode, type CSSProperties, type ReactNode } from 'react'
@@ -590,6 +591,30 @@ it('routes Mini Player Undo to the active queue edit once and expires it on dism
   fireEvent.click(undo)
   await waitFor(() => expect(run).toHaveBeenCalledOnce())
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull())
+})
+
+it('clears the desktop session immediately when logging out offline', async () => {
+  const { bridge } = installBridge()
+  const { services: fake, api, socket } = fakeServices({ status: { serverName: saved.name } })
+  vi.mocked(bridge.session.getActiveServerUrl).mockResolvedValue(saved.baseUrl)
+  vi.mocked(bridge.session.load).mockResolvedValue({ serverUrl: saved.baseUrl, token: 'old', savedAt: saved.lastUsedAt })
+  vi.spyOn(services, 'createServices').mockResolvedValue(fake)
+  api.auth.logout.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+  const { unmount } = render(<MemoryRouter useTransitions={false}><DesktopEntry /></MemoryRouter>)
+  await screen.findByRole('heading', { name: 'Listen now' })
+  expect(runtimeSessionToken()).toBe('old')
+  act(() => onlineManager.setOnline(false))
+  try {
+    await userEvent.click(button('Account, Alex Rivera'))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Log out' }))
+    await screen.findByRole('heading', { name: 'Sign in to Kitchen' })
+    expect(bridge.session.clear).toHaveBeenCalledExactlyOnceWith(saved.baseUrl)
+    expect(runtimeSessionToken()).toBeNull()
+    expect(socket.connected).toBe(false)
+  } finally {
+    unmount()
+    onlineManager.setOnline(true)
+  }
 })
 
 it('exchanges a native SSO code once and signs out in place on the connected server', async () => {
