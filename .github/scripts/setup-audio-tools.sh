@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Installs ffmpeg and fpcalc on a GitHub runner.
 #
-# The runner's default apt mirror is often slow enough to add minutes to a job. Fetch
-# from the Ubuntu archive directly with a bounded download time, and fall back to the
-# runner's own sources if that fails.
+# When AUDIO_TOOLS_CACHE_DIR contains cached .deb archives for the current runner image,
+# installs them offline with dpkg so shards do not repeatedly hit Ubuntu apt mirrors.
+# On a cache miss, fetches from the Ubuntu archive with bounded download times and
+# mirror fallbacks, leaving the downloaded .deb files in AUDIO_TOOLS_CACHE_DIR for
+# the workflow to cache.
 set -euo pipefail
 
 packages=(ffmpeg libchromaprint-tools)
@@ -14,12 +16,34 @@ runner_apt_options=(
   -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
 )
 
+cache_dir=${AUDIO_TOOLS_CACHE_DIR:-}
+fix_broken=()
+if [[ -n "$cache_dir" ]]; then
+  mkdir -p "$cache_dir"
+  shopt -s nullglob
+  cached_debs=("$cache_dir"/*.deb)
+  shopt -u nullglob
+  if (( ${#cached_debs[@]} > 0 )); then
+    echo "Installing ${#cached_debs[@]} cached audio-tool packages from ${cache_dir}."
+    if sudo DEBIAN_FRONTEND=noninteractive dpkg -i "${cached_debs[@]}" \
+      && ffmpeg -version | head -1 \
+      && fpcalc -version; then
+      exit 0
+    fi
+    echo '::warning::Cached audio-tool packages failed to install; clearing cache and falling back to apt mirrors.'
+    sudo rm -f "$cache_dir"/*.deb
+    fix_broken=(--fix-broken)
+  fi
+  mkdir -p "$cache_dir/partial"
+  runner_apt_options+=(-o "Dir::Cache::Archives=$cache_dir")
+fi
+
 download() {
   # Bound the total fetch time even if the mirror keeps transferring slowly.
   # Finish downloading before letting apt start dpkg.
-  sudo timeout --kill-after=5s 30s apt-get "${apt_options[@]}" update &&
-    sudo timeout --kill-after=5s 60s apt-get "${apt_options[@]}" \
-      --yes --no-install-recommends --download-only install "${packages[@]}"
+  sudo timeout --kill-after=5s 45s apt-get "${apt_options[@]}" update &&
+    sudo timeout --kill-after=5s 90s apt-get "${apt_options[@]}" \
+      --yes --no-install-recommends --download-only "${fix_broken[@]}" install "${packages[@]}"
 }
 
 write_sources() {
@@ -53,6 +77,10 @@ else
   fi
 fi
 
-sudo apt-get "${apt_options[@]}" --yes --no-install-recommends --no-download install "${packages[@]}"
+sudo apt-get "${apt_options[@]}" --yes --no-install-recommends --no-download "${fix_broken[@]}" install "${packages[@]}"
+if [[ -n "$cache_dir" ]]; then
+  sudo rm -rf "$cache_dir/lock" "$cache_dir/partial"
+  sudo chown -R "$(id -u):$(id -g)" "$cache_dir"
+fi
 ffmpeg -version | head -1
 fpcalc -version

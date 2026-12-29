@@ -94,7 +94,22 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Resolve audio tools cache key
+        id: audio_tools_key
+        run: |
+          os_ver=$(. /etc/os-release && echo "${VERSION_ID:-ubuntu}")
+          echo "key=audio-tools-debs-${RUNNER_OS}-${RUNNER_ARCH}-${os_ver}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore audio tools cache
+        id: audio_tools_cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/audio-tools-debs
+          key: ${{ steps.audio_tools_key.outputs.key }}-${{ hashFiles('.github/scripts/setup-audio-tools.sh') }}
+
       - name: Start installing audio tools
+        env:
+          AUDIO_TOOLS_CACHE_DIR: ${{ runner.temp }}/audio-tools-debs
         run: |
           (
             set +e
@@ -125,6 +140,14 @@ jobs:
           cat "$RUNNER_TEMP/audio-tools.log"
           test -s "$RUNNER_TEMP/audio-tools.status" || { echo "::error::setup-audio-tools.sh did not finish in 280s"; exit 1; }
           exit "$(cat "$RUNNER_TEMP/audio-tools.status")"
+
+      # Single-writer save on push keeps PR fan-out from evicting shared caches.
+      - name: Save audio tools cache
+        if: github.event_name == 'push' && matrix.shard == 1 && steps.audio_tools_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/audio-tools-debs
+          key: ${{ steps.audio_tools_cache.outputs.cache-primary-key }}
 
       - name: Test server shard ${{ matrix.shard }}/2
         run: node scripts/ci-test-lanes.mjs server --shard ${{ matrix.shard }}/2
