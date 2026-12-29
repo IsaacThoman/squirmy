@@ -90,11 +90,15 @@ const NON_APPLE_EXACT_FILES = new Set([
   'LICENSE',
   'compose.yaml',
   'Dockerfile',
+  'Dockerfile.site',
+  'Dockerfile.site.dockerignore',
   '.dockerignore',
   '.gitignore',
   '.oxlintrc.json',
-  '.releaserc.json',
+  'release.config.mjs',
   'tsconfig.json',
+  'apps/mobile/tsconfig.json',
+  'apps/mobile/vitest.config.mjs',
   '.github/workflows/ci.yml',
   '.github/workflows/desktop.yml',
   '.github/workflows/docs-pages.yml',
@@ -104,6 +108,37 @@ const NON_APPLE_EXACT_FILES = new Set([
   'apps/mobile/assets/adaptive-icon.png',
   'apps/mobile/assets/adaptive-icon-monochrome.png',
 ]);
+
+// Subpaths inside a single-platform native module that are strictly native/plugin
+// assets or configuration (never imported by cross-platform JS/TS bundles).
+const SINGLE_PLATFORM_NATIVE_PREFIXES = [
+  'ios/',
+  'app/',
+  'intents/',
+  'shared/',
+  'widgets/',
+  'plugin/',
+];
+
+const SINGLE_PLATFORM_NATIVE_EXACT = new Set([
+  'app.plugin.js',
+  'expo-module.config.json',
+  'Package.swift',
+]);
+
+const SINGLE_PLATFORM_NATIVE_EXT = /\.(?:podspec|swift|m|mm|h|c|cpp|plist|entitlements|xcprivacy|storyboard|xib)$/;
+
+function isSinglePlatformNativeModuleSubpath(sub) {
+  return (
+    SINGLE_PLATFORM_NATIVE_EXACT.has(sub) ||
+    SINGLE_PLATFORM_NATIVE_PREFIXES.some((prefix) => sub.startsWith(prefix)) ||
+    SINGLE_PLATFORM_NATIVE_EXT.test(sub)
+  );
+}
+
+function isModuleJsSource(sub) {
+  return /\.(?:ts|tsx|js|mjs|cjs)$/.test(sub);
+}
 
 const SHARED_APPLE_EXACT_FILES = new Set([
   'package.json',
@@ -253,11 +288,25 @@ export function classifyPath(rawPath) {
     }
 
     if (IOS_ONLY_MODULES.has(mod)) {
-      return { ios: true, tvos: false, audio_engine: false, watch_kit: false, reason: `ios-only-module:${mod}` };
+      if (isSinglePlatformNativeModuleSubpath(sub)) {
+        return { ios: true, tvos: false, audio_engine: false, watch_kit: false, reason: `ios-only-module:${mod}` };
+      }
+      if (isModuleJsSource(sub)) {
+        // Cross-platform JS/TS entrypoints (e.g. app-intents/index.ts imported by AccountProvider
+        // -> TvRoot) are bundled into both iOS and tvOS apps.
+        return { ios: true, tvos: true, audio_engine: false, watch_kit: false, reason: `shared-module-js:${mod}` };
+      }
+      return { ...ALL_JOBS, reason: `unknown-module-file-fallback:${mod}/${sub}` };
     }
 
     if (TVOS_ONLY_MODULES.has(mod)) {
-      return { ios: false, tvos: true, audio_engine: false, watch_kit: false, reason: `tvos-only-module:${mod}` };
+      if (isSinglePlatformNativeModuleSubpath(sub)) {
+        return { ios: false, tvos: true, audio_engine: false, watch_kit: false, reason: `tvos-only-module:${mod}` };
+      }
+      if (isModuleJsSource(sub)) {
+        return { ios: true, tvos: true, audio_engine: false, watch_kit: false, reason: `shared-module-js:${mod}` };
+      }
+      return { ...ALL_JOBS, reason: `unknown-module-file-fallback:${mod}/${sub}` };
     }
 
     if (mod === 'audio-engine') {
@@ -355,9 +404,11 @@ function runCli() {
     try {
       const baseRef = process.env.APPLE_CHANGES_BASE || 'HEAD^1';
       const headRef = process.env.APPLE_CHANGES_HEAD || 'HEAD';
+      // --no-renames emits both old (D) and new (A) paths without fetching blobs on
+      // partial (filter: blob:none) checkouts or hitting diff.renameLimit truncation.
       const raw = execFileSync(
         'git',
-        ['diff', '--name-status', '-M', '-z', baseRef, headRef],
+        ['diff', '--name-status', '--no-renames', '-z', baseRef, headRef],
         { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
       );
       const entries = parseNameStatusZ(raw);

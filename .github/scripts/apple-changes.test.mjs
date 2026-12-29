@@ -1,11 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   buildSimulatorMatrix,
   classifyChanges,
   classifyPath,
   parseNameStatusZ,
 } from './apple-changes.mjs';
+
+const ROUTER_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'apple-changes.mjs');
 
 test('Android-only native module sources and assets skip all Apple jobs', () => {
   const androidOnly = [
@@ -261,6 +268,11 @@ test('non-Apple packaging, site, and mobile vitest test helpers do not trigger f
     'packaging/macos/build-dmg.sh',
     'site/index.html',
     'apps/mobile/test/playback.tsx',
+    'Dockerfile.site',
+    'Dockerfile.site.dockerignore',
+    'release.config.mjs',
+    'apps/mobile/vitest.config.mjs',
+    'apps/mobile/tsconfig.json',
   ]) {
     const res = classifyPath(file);
     assert.deepEqual(
@@ -268,5 +280,97 @@ test('non-Apple packaging, site, and mobile vitest test helpers do not trigger f
       { ios: false, tvos: false, audio_engine: false, watch_kit: false },
       `expected 0 Apple jobs for ${file}`,
     );
+  }
+});
+
+test('JS/TS wrappers inside single-platform modules stay shared across iOS and tvOS', () => {
+  for (const file of [
+    'apps/mobile/modules/app-intents/index.ts',
+    'apps/mobile/modules/watch/index.ts',
+    'apps/mobile/modules/carplay/index.ts',
+    'apps/mobile/modules/tv-menu/index.ts',
+  ]) {
+    const res = classifyPath(file);
+    assert.deepEqual(
+      { ios: res.ios, tvos: res.tvos, audio_engine: res.audio_engine, watch_kit: res.watch_kit },
+      { ios: true, tvos: true, audio_engine: false, watch_kit: false },
+      `expected both iOS and tvOS for shared JS wrapper ${file}`,
+    );
+  }
+
+  // Unrecognized non-native/non-JS file inside a known module fails open.
+  const odd = classifyPath('apps/mobile/modules/app-intents/extra/data.bin');
+  assert.deepEqual(
+    { ios: odd.ios, tvos: odd.tvos, audio_engine: odd.audio_engine, watch_kit: odd.watch_kit },
+    { ios: true, tvos: true, audio_engine: true, watch_kit: true },
+  );
+});
+
+test('CLI handles modified rename on a blob:none depth-2 sparse clone without fetching blobs', () => {
+  const work = mkdtempSync(path.join(tmpdir(), 'apple-changes-partial-'));
+  try {
+    const originDir = path.join(work, 'origin.git');
+    const seedDir = path.join(work, 'seed');
+    const cloneDir = path.join(work, 'clone');
+    const outputFile = path.join(work, 'github_output.txt');
+
+    execFileSync('git', ['init', '--bare', originDir], { stdio: 'ignore' });
+    execFileSync('git', ['-C', originDir, 'config', 'uploadpack.allowFilter', 'true']);
+
+    execFileSync('git', ['clone', originDir, seedDir], { stdio: 'ignore' });
+    execFileSync('git', ['-C', seedDir, 'config', 'user.email', 'test@example.com']);
+    execFileSync('git', ['-C', seedDir, 'config', 'user.name', 'Test']);
+
+    const androidFile = path.join(seedDir, 'apps/mobile/modules/audio-engine/android/Big.kt');
+    mkdirSync(path.dirname(androidFile), { recursive: true });
+    writeFileSync(androidFile, 'class Big {\n' + '  // line\n'.repeat(200) + '}\n');
+    execFileSync('git', ['-C', seedDir, 'add', '.']);
+    execFileSync('git', ['-C', seedDir, 'commit', '-m', 'base'], { stdio: 'ignore' });
+
+    // Modified rename across platform boundaries (android -> ios).
+    rmSync(androidFile);
+    const iosFile = path.join(seedDir, 'apps/mobile/modules/audio-engine/ios/Big.swift');
+    mkdirSync(path.dirname(iosFile), { recursive: true });
+    writeFileSync(iosFile, 'final class Big {\n' + '  // line\n'.repeat(190) + '  let x = 1\n}\n');
+    execFileSync('git', ['-C', seedDir, 'add', '-A']);
+    execFileSync('git', ['-C', seedDir, 'commit', '-m', 'rename with edit'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', seedDir, 'push', 'origin', 'HEAD'], { stdio: 'ignore' });
+
+    // Clone with filter=blob:none + depth=2 + sparse-checkout, then break the promisor
+    // remote so any attempt to fetch missing blobs immediately fails.
+    execFileSync(
+      'git',
+      ['clone', '--filter=blob:none', '--depth=2', '--no-checkout', `file://${originDir}`, cloneDir],
+      { stdio: 'ignore' },
+    );
+    execFileSync('git', ['-C', cloneDir, 'remote', 'set-url', 'origin', `file://${path.join(work, 'missing.git')}`]);
+
+    execFileSync('node', [ROUTER_SCRIPT], {
+      cwd: cloneDir,
+      env: {
+        ...process.env,
+        GITHUB_EVENT_NAME: 'pull_request',
+        GITHUB_OUTPUT: outputFile,
+      },
+      stdio: 'pipe',
+    });
+
+    const out = Object.fromEntries(
+      readFileSync(outputFile, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => {
+          const idx = line.indexOf('=');
+          return [line.slice(0, idx), line.slice(idx + 1)];
+        }),
+    );
+
+    assert.equal(out.ios, 'true');
+    assert.equal(out.tvos, 'true');
+    assert.equal(out.audio_engine, 'false');
+    assert.equal(out.watch_kit, 'false');
+    assert.equal(out.simulator, 'true');
+  } finally {
+    rmSync(work, { recursive: true, force: true });
   }
 });
