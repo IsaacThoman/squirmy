@@ -1001,7 +1001,6 @@ export async function finishDelivery(jobId: string, signal?: AbortSignal) {
     }
     if (done.status === 'failed') {
       await finishJob(jobId, { status: 'failed', error: `The import failed: ${done.error ?? 'no reason given'}`, cause: 'error' })
-      if (signal?.aborted) return
       await discardUnrequested(job).catch(report)
       return
     }
@@ -1028,7 +1027,6 @@ export async function finishDelivery(jobId: string, signal?: AbortSignal) {
         const error = unmatched.length > 0 ? importError ?? `${unmatched.length} of ${job.recordingIds.length} tracks were not in the delivery` : null
         await finishJob(jobId, { status: 'completed', error, ready, ...failure })
       }
-      if (signal?.aborted) return
       await discardUnrequested(job).catch(report)
       return
     }

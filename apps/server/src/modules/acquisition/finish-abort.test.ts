@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { FETCHED_FOLDER, INCOMING_FOLDER } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { db } from '../../database/client.js'
 import { trySessionLock } from '../../database/locks.js'
 import {
@@ -13,15 +13,16 @@ import { drainJobs, jobs, startJobs, stopJobs } from '../../jobs/index.js'
 import { AppError } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
+import * as realtime from '../../realtime/index.js'
 import { makeTone } from '../../test/audio.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist, createUser } from '../../test/factories.js'
 import type { ImportWork } from '../imports/service.js'
 import { insertRoot } from '../library/roots.js'
 import * as organizeApply from '../organize/apply.js'
-import * as placeModule from './place.js'
 import { acquisitionModule } from './index.js'
 import { finishDelivery, sweepJobs } from './jobs.js'
+import * as placeModule from './place.js'
 import { repairDeliveries } from './repair.js'
 import { sealSecret } from './settings.js'
 
@@ -61,6 +62,49 @@ describe('finishDelivery late placement and refile shutdown cancellation', () =>
     await stopJobs()
     await rm(tempDir, { recursive: true, force: true })
   })
+
+  /**
+   * Holds the real root organize lock, aborts on the first `organize_busy`, and always
+   * releases the lock and restores the spy even when an assertion fails.
+   */
+  async function holdOrganizeAndAbort(rootId: string) {
+    const lock = await trySessionLock(`squirmy.organize:${rootId}`)
+    expect(lock).not.toBeNull()
+    const controller = new AbortController()
+    const realApply = organizeApply.applyBatch
+    let attempts = 0
+    let attemptsAfterAbort = 0
+    const spy = vi.spyOn(organizeApply, 'applyBatch').mockImplementation(async (batchId, options) => {
+      attempts += 1
+      if (controller.signal.aborted) {
+        attemptsAfterAbort += 1
+        // Release the lock on a buggy post-abort retry so a red run terminates quickly
+        // instead of waiting out the 60s organizeWaitMs deadline.
+        if (attemptsAfterAbort >= 2) await lock!.release()
+      }
+      try {
+        return await realApply(batchId, options)
+      } catch (error) {
+        if (error instanceof AppError && error.code === 'organize_busy' && !controller.signal.aborted) {
+          controller.abort()
+        }
+        throw error
+      }
+    })
+    onTestFinished(async () => {
+      spy.mockRestore()
+      await lock!.release()
+    })
+    return {
+      signal: controller.signal,
+      attempts: () => attempts,
+      attemptsAfterAbort: () => attemptsAfterAbort,
+      release: async () => {
+        spy.mockRestore()
+        await lock!.release()
+      },
+    }
+  }
 
   async function seedLateDelivery(label: string) {
     const rootDir = await realpath(await mkdtemp(path.join(tempDir, 'root-')))
@@ -191,40 +235,13 @@ describe('finishDelivery late placement and refile shutdown cancellation', () =>
 
   it('forwards shutdown signal through placeLate to refileImport, skips finishJob/discardUnrequested on abort, and recovers on restart without duplicate side effects', async () => {
     const seeded = await seedLateDelivery('Restart')
-    const lock = await trySessionLock(`squirmy.organize:${seeded.root.id}`)
-    expect(lock).not.toBeNull()
+    const busy = await holdOrganizeAndAbort(seeded.root.id)
 
-    const controller = new AbortController()
-    const realApply = organizeApply.applyBatch
-    let attempts = 0
-    let attemptsAfterAbort = 0
-    const spy = vi.spyOn(organizeApply, 'applyBatch').mockImplementation(async (batchId, options) => {
-      attempts += 1
-      if (controller.signal.aborted) {
-        attemptsAfterAbort += 1
-        // Release the lock on a buggy post-abort retry so the failing reproduction terminates
-        // quickly instead of waiting out the full 60s organizeWaitMs deadline.
-        if (attemptsAfterAbort >= 2) await lock!.release()
-      }
-      try {
-        return await realApply(batchId, options)
-      } catch (error) {
-        if (error instanceof AppError && error.code === 'organize_busy' && !controller.signal.aborted) {
-          controller.abort()
-        }
-        throw error
-      }
-    })
-
-    try {
-      await finishDelivery(seeded.jobId, controller.signal)
-    } finally {
-      spy.mockRestore()
-    }
+    await finishDelivery(seeded.jobId, busy.signal)
 
     // 1. No retries after abort.
-    expect(attempts).toBe(1)
-    expect(attemptsAfterAbort).toBe(0)
+    expect(busy.attempts()).toBe(1)
+    expect(busy.attemptsAfterAbort()).toBe(0)
 
     // 2. Job was NOT finalized after abort.
     const [jobAfterAbort] = await db.select().from(acquisitionJobs).where(eq(acquisitionJobs.id, seeded.jobId))
@@ -239,13 +256,15 @@ describe('finishDelivery late placement and refile shutdown cancellation', () =>
     expect(extraAfterAbort).toBeDefined()
     expect(await exists(path.join(seeded.rootDir, seeded.extraRelPath))).toBe(true)
 
-    // 4. Import work.refiledAt was NOT stamped on interrupted work; wanted file is still in _Incoming.
+    // 4. Import work.refiledAt was NOT stamped and unapplied plan was disposed; wanted file is still in _Incoming.
     const [importAfterAbort] = await db.select().from(imports).where(eq(imports.id, seeded.importId))
     expect((importAfterAbort!.work as ImportWork).refiledAt).toBeUndefined()
+    expect((importAfterAbort!.work as ImportWork).batchId).toBeUndefined()
+    expect(await db.select().from(organizeBatches).where(eq(organizeBatches.rootId, seeded.root.id))).toEqual([])
     expect(await exists(path.join(seeded.rootDir, seeded.wantedRelPath))).toBe(true)
 
     // 5. Release the lock and recover via the real restart sweep (`sweepJobs` re-enqueues `acquisition.finish`).
-    await lock!.release()
+    await busy.release()
     await sweepJobs()
     await drainJobs()
 
@@ -278,7 +297,7 @@ describe('finishDelivery late placement and refile shutdown cancellation', () =>
     expect((importRecovered!.work as ImportWork).refiledAt).toEqual(expect.any(String))
     expect(importRecovered!.stats).toMatchObject({ filesFiled: 1 })
 
-    // Only one organize batch was created and applied across the interrupted attempt and recovery.
+    // Only one organize batch was applied across the interrupted attempt and recovery.
     const batches = await db.select().from(organizeBatches).where(eq(organizeBatches.rootId, seeded.root.id))
     expect(batches).toHaveLength(1)
     expect(batches[0]!.status).toBe('applied')
@@ -291,35 +310,12 @@ describe('finishDelivery late placement and refile shutdown cancellation', () =>
 
   it('keeps interrupted late refile eligible for repairDeliveries without 24h suppression', async () => {
     const seeded = await seedLateDelivery('Repair')
-    const lock = await trySessionLock(`squirmy.organize:${seeded.root.id}`)
-    expect(lock).not.toBeNull()
+    const busy = await holdOrganizeAndAbort(seeded.root.id)
 
-    const controller = new AbortController()
-    const realApply = organizeApply.applyBatch
-    let attemptsAfterAbort = 0
-    const spy = vi.spyOn(organizeApply, 'applyBatch').mockImplementation(async (batchId, options) => {
-      if (controller.signal.aborted) {
-        attemptsAfterAbort += 1
-        if (attemptsAfterAbort >= 2) await lock!.release()
-      }
-      try {
-        return await realApply(batchId, options)
-      } catch (error) {
-        if (error instanceof AppError && error.code === 'organize_busy' && !controller.signal.aborted) {
-          controller.abort()
-        }
-        throw error
-      }
-    })
+    await finishDelivery(seeded.jobId, busy.signal)
 
-    try {
-      await finishDelivery(seeded.jobId, controller.signal)
-    } finally {
-      spy.mockRestore()
-    }
-
-    expect(attemptsAfterAbort).toBe(0)
-    await lock!.release()
+    expect(busy.attemptsAfterAbort()).toBe(0)
+    await busy.release()
 
     // Even if repair runs before finishDelivery retries, missing refiledAt lets repair file it immediately.
     const repaired = await repairDeliveries()
@@ -347,14 +343,15 @@ describe('finishDelivery late placement and refile shutdown cancellation', () =>
       return result
     })
     const applySpy = vi.spyOn(organizeApply, 'applyBatch')
-
-    try {
-      await finishDelivery(seeded.jobId, controller.signal)
-    } finally {
+    onTestFinished(() => {
       placeSpy.mockRestore()
-    }
+      applySpy.mockRestore()
+    })
+
+    await finishDelivery(seeded.jobId, controller.signal)
 
     expect(applySpy).not.toHaveBeenCalled()
+    placeSpy.mockRestore()
     applySpy.mockRestore()
 
     const [jobAfterAbort] = await db.select().from(acquisitionJobs).where(eq(acquisitionJobs.id, seeded.jobId))
@@ -372,5 +369,66 @@ describe('finishDelivery late placement and refile shutdown cancellation', () =>
     expect(wantedFile!.relPath.startsWith(`${FETCHED_FOLDER}/`)).toBe(true)
     expect(await db.select().from(mediaFiles).where(eq(mediaFiles.id, seeded.extraFileId))).toEqual([])
     expect(await db.select().from(organizeBatches).where(eq(organizeBatches.rootId, seeded.root.id))).toHaveLength(1)
+  })
+
+  it('reconciles stats and finishes cleanly on retry when aborted inside applyBatch after files leave _Incoming', async () => {
+    const seeded = await seedLateDelivery('MidApply')
+    const controller = new AbortController()
+    const realApply = organizeApply.applyBatch
+    const spy = vi.spyOn(organizeApply, 'applyBatch').mockImplementation(async (batchId, options) => {
+      await realApply(batchId, options)
+      controller.abort()
+    })
+    onTestFinished(() => spy.mockRestore())
+
+    await finishDelivery(seeded.jobId, controller.signal)
+    spy.mockRestore()
+
+    // Wanted file moved out of _Incoming and stats reflect it, while job and unrequested extra wait for retry.
+    const [wantedAfterAbort] = await db.select().from(mediaFiles).where(eq(mediaFiles.id, seeded.wantedFileId))
+    expect(wantedAfterAbort!.relPath.startsWith(`${FETCHED_FOLDER}/`)).toBe(true)
+    const [importAfterAbort] = await db.select().from(imports).where(eq(imports.id, seeded.importId))
+    expect(importAfterAbort!.stats).toMatchObject({ filesFiled: 1, filesLeftForReview: 1 })
+    expect((importAfterAbort!.work as ImportWork).refiledAt).toBeUndefined()
+    const [jobAfterAbort] = await db.select().from(acquisitionJobs).where(eq(acquisitionJobs.id, seeded.jobId))
+    expect(jobAfterAbort).toMatchObject({ status: 'importing', completedAt: null })
+    expect(await db.select().from(mediaFiles).where(eq(mediaFiles.id, seeded.extraFileId))).toHaveLength(1)
+
+    // Retry finishes the job and discards the extra without creating a duplicate organize batch.
+    await finishDelivery(seeded.jobId)
+
+    const [jobDone] = await db.select().from(acquisitionJobs).where(eq(acquisitionJobs.id, seeded.jobId))
+    expect(jobDone!.status).toBe('completed')
+    expect(await db.select().from(mediaFiles).where(eq(mediaFiles.id, seeded.extraFileId))).toEqual([])
+    expect(await exists(path.join(seeded.rootDir, seeded.extraRelPath))).toBe(false)
+    expect(await db.select().from(organizeBatches).where(eq(organizeBatches.rootId, seeded.root.id))).toHaveLength(1)
+  })
+
+  it('still runs paired discardUnrequested cleanup when shutdown aborts inside finishJob after commit', async () => {
+    const seeded = await seedLateDelivery('PostFinishAbort')
+    const controller = new AbortController()
+    const realPublish = realtime.publish
+    const pubSpy = vi.spyOn(realtime, 'publish').mockImplementation(async (target, event) => {
+      // Runs inside finishJob after the terminal job transaction has already committed.
+      if (event.type === 'acquisition.updated' && event.jobId === seeded.jobId && event.status === 'completed') {
+        controller.abort()
+      }
+      return realPublish(target, event)
+    })
+    onTestFinished(() => pubSpy.mockRestore())
+
+    await finishDelivery(seeded.jobId, controller.signal)
+
+    expect(controller.signal.aborted).toBe(true)
+    const [jobDone] = await db.select().from(acquisitionJobs).where(eq(acquisitionJobs.id, seeded.jobId))
+    expect(jobDone!.status).toBe('completed')
+    expect(jobDone!.completedAt).not.toBeNull()
+
+    // Wanted file was filed cleanly and unrequested extra was discarded immediately despite post-commit abort.
+    const [wantedFile] = await db.select().from(mediaFiles).where(eq(mediaFiles.id, seeded.wantedFileId))
+    expect(wantedFile!.relPath.startsWith(`${FETCHED_FOLDER}/`)).toBe(true)
+    expect(await exists(path.join(seeded.rootDir, wantedFile!.relPath))).toBe(true)
+    expect(await db.select().from(mediaFiles).where(eq(mediaFiles.id, seeded.extraFileId))).toEqual([])
+    expect(await exists(path.join(seeded.rootDir, seeded.extraRelPath))).toBe(false)
   })
 })
