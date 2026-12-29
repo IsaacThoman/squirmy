@@ -310,4 +310,543 @@ final class ByteCacheTests: XCTestCase {
     XCTAssertTrue(bytes.hasFailed)
     XCTAssertFalse(bytes.received.contains { $0.upperBound > 64 * 1024 })
   }
+
+  func testFailedRangeRetriesAreBoundedAndFallBackToSequential() throws {
+    let total = 4 * 1024 * 1024
+    let payload = syntheticPayload(count: total)
+    let loader = ScriptedRangeLoader(data: payload)
+    let fourthDone = expectation(description: "fourth Range attempt completes")
+    let secondPauseReached = expectation(description: "sequential reaches second pause")
+    let gate1 = DispatchSemaphore(value: 0)
+    let gate2 = DispatchSemaphore(value: 0)
+    loader.sequentialGates = [(64 * 1024, gate1, nil), (128 * 1024, gate2, secondPauseReached)]
+    loader.rangeActions = Array(repeating: .fail(URLError(.networkConnectionLost)), count: 16)
+    loader.onRangeComplete = { count in
+      if count == 4 { fourthDone.fulfill() }
+    }
+
+    let finished = expectation(description: "cache finishes")
+    var outcome: Result<Int64, EngineError>?
+    let bytes = try ByteCache(
+      url: URL(string: "https://music.example/stream/bounded-active.flac")!,
+      loader: loader,
+      file: directory.appendingPathComponent("bounded-active.flac"),
+      holeRetryDelays: [0, 0, 0],
+      onFinish: { result in
+        outcome = result
+        finished.fulfill()
+      }
+    )
+    _ = try bytes.info()
+
+    let readDone = expectation(description: "blocked read finishes once sequential catches up")
+    var readData: Data?
+    var readError: Error?
+    DispatchQueue.global().async {
+      var buf = [UInt8](repeating: 0, count: 64)
+      do {
+        let n = try buf.withUnsafeMutableBytes { try bytes.read(at: 3 * 1024 * 1024, count: 64, into: $0.baseAddress!) }
+        readData = Data(buf.prefix(n))
+      } catch {
+        readError = error
+      }
+      readDone.fulfill()
+    }
+
+    wait(for: [fourthDone], timeout: 5)
+    // Wake the blocked read with a sequential write to confirm it does not restart the failed Range.
+    gate1.signal()
+    wait(for: [secondPauseReached], timeout: 5)
+    Thread.sleep(forTimeInterval: 0.05)
+    XCTAssertEqual(loader.rangeRequests.count, 4)
+
+    gate2.signal()
+    wait(for: [readDone, finished], timeout: 5)
+    XCTAssertNil(readError)
+    XCTAssertEqual(readData, payload.subdata(in: 3 * 1024 * 1024 ..< 3 * 1024 * 1024 + 64))
+    XCTAssertTrue(bytes.isComplete)
+    guard case .success(let delivered) = outcome else { return XCTFail("expected success, got \(String(describing: outcome))") }
+    XCTAssertEqual(delivered, Int64(total))
+    XCTAssertEqual(loader.rangeRequests.count, 4)
+    XCTAssertEqual(loader.rangeRequests.map(\.from), [Int64](repeating: 3 * 1024 * 1024, count: 4))
+    XCTAssertEqual(loader.rangeRequests.map(\.to), [Int64?](repeating: 3 * 1024 * 1024 + 256 * 1024, count: 4))
+  }
+
+  func testFailedRangeWhileSequentialIsBackingOffDoesNotSpinAndPreservesResume() throws {
+    let total = 4 * 1024 * 1024
+    let payload = syntheticPayload(count: total)
+    let loader = ScriptedRangeLoader(data: payload)
+    loader.sequentialFailures = [.failAt(64 * 1024, URLError(.networkConnectionLost))]
+    loader.rangeActions = Array(repeating: .fail(URLError(.networkConnectionLost)), count: 16)
+
+    let finished = expectation(description: "cache finishes")
+    var outcome: Result<Int64, EngineError>?
+    let bytes = try ByteCache(
+      url: URL(string: "https://music.example/stream/bounded-backoff.flac")!,
+      loader: loader,
+      file: directory.appendingPathComponent("bounded-backoff.flac"),
+      holeRetryDelays: [0, 0, 0],
+      onFinish: { result in
+        outcome = result
+        finished.fulfill()
+      }
+    )
+    _ = try bytes.info()
+
+    var buf = [UInt8](repeating: 0, count: 64)
+    let n = try buf.withUnsafeMutableBytes { try bytes.read(at: 3 * 1024 * 1024, count: 64, into: $0.baseAddress!) }
+    wait(for: [finished], timeout: 5)
+
+    XCTAssertEqual(Data(buf.prefix(n)), payload.subdata(in: 3 * 1024 * 1024 ..< 3 * 1024 * 1024 + 64))
+    XCTAssertTrue(bytes.isComplete)
+    guard case .success(let delivered) = outcome else { return XCTFail("expected success, got \(String(describing: outcome))") }
+    XCTAssertEqual(delivered, Int64(total))
+    XCTAssertEqual(loader.rangeRequests.count, 4)
+    XCTAssertEqual(loader.rangeRequests.map(\.from), [Int64](repeating: 3 * 1024 * 1024, count: 4))
+    // Sequential download resumed from 64 KiB rather than losing Range support and restarting at 0.
+    XCTAssertEqual(loader.sequentialRequests.map(\.from), [0, 64 * 1024])
+  }
+
+  func testHoleRetryPreservesPartialProgressAndRecoversSeek() throws {
+    let total = 4 * 1024 * 1024
+    let payload = syntheticPayload(count: total)
+    let loader = ScriptedRangeLoader(data: payload)
+    let gate = DispatchSemaphore(value: 0)
+    loader.sequentialGates = [(64 * 1024, gate, nil)]
+    loader.rangeActions = [
+      .partialThenFail(64 * 1024, URLError(.networkConnectionLost)),
+      .status(503),
+      .succeed,
+    ]
+
+    let finished = expectation(description: "cache finishes")
+    let bytes = try ByteCache(
+      url: URL(string: "https://music.example/stream/seek-recovery.flac")!,
+      loader: loader,
+      file: directory.appendingPathComponent("seek-recovery.flac"),
+      holeRetryDelays: [0, 0, 0],
+      onFinish: { _ in finished.fulfill() }
+    )
+    _ = try bytes.info()
+
+    var buf = [UInt8](repeating: 0, count: 128 * 1024)
+    let n = try buf.withUnsafeMutableBytes { try bytes.read(at: 3 * 1024 * 1024, count: 128 * 1024, into: $0.baseAddress!) }
+    XCTAssertEqual(Data(buf.prefix(n)), payload.subdata(in: 3 * 1024 * 1024 ..< 3 * 1024 * 1024 + 128 * 1024))
+    XCTAssertFalse(bytes.isComplete, "seek should recover via Range before sequential finishes")
+    let seekOffset: Int64 = 3 * 1024 * 1024
+    let resumedOffset: Int64 = seekOffset + 64 * 1024
+    let holeEnd: Int64 = seekOffset + 256 * 1024
+    XCTAssertEqual(loader.rangeRequests.count, 3)
+    XCTAssertEqual(loader.rangeRequests.map(\.from), [seekOffset, resumedOffset, resumedOffset])
+    XCTAssertEqual(loader.rangeRequests.map(\.to), [holeEnd, holeEnd, holeEnd])
+
+    gate.signal()
+    wait(for: [finished], timeout: 5)
+    XCTAssertTrue(bytes.isComplete)
+    XCTAssertEqual(try Data(contentsOf: bytes.file), payload)
+  }
+
+  func testExhaustedHolePreservesPartialProgressForReadablePrefix() throws {
+    let total = 4 * 1024 * 1024
+    let payload = syntheticPayload(count: total)
+    let loader = ScriptedRangeLoader(data: payload)
+    let fourthDone = expectation(description: "fourth Range attempt completes")
+    let gate = DispatchSemaphore(value: 0)
+    loader.sequentialGates = [(64 * 1024, gate, nil)]
+    loader.rangeActions = [
+      .partialThenFail(64 * 1024, URLError(.networkConnectionLost)),
+      .fail(URLError(.networkConnectionLost)),
+      .fail(URLError(.networkConnectionLost)),
+      .fail(URLError(.networkConnectionLost)),
+    ]
+    loader.onRangeComplete = { count in
+      if count == 4 { fourthDone.fulfill() }
+    }
+
+    let finished = expectation(description: "cache finishes")
+    let bytes = try ByteCache(
+      url: URL(string: "https://music.example/stream/partial-exhausted.flac")!,
+      loader: loader,
+      file: directory.appendingPathComponent("partial-exhausted.flac"),
+      holeRetryDelays: [0, 0, 0],
+      onFinish: { _ in finished.fulfill() }
+    )
+    _ = try bytes.info()
+
+    let readDone = expectation(description: "full seek read completes from sequential")
+    var fullRead: Data?
+    DispatchQueue.global().async {
+      var buf = [UInt8](repeating: 0, count: 128 * 1024)
+      if let n = try? buf.withUnsafeMutableBytes({ try bytes.read(at: 3 * 1024 * 1024, count: 128 * 1024, into: $0.baseAddress!) }) {
+        fullRead = Data(buf.prefix(n))
+      }
+      readDone.fulfill()
+    }
+
+    wait(for: [fourthDone], timeout: 5)
+    Thread.sleep(forTimeInterval: 0.05)
+
+    // The 64 KiB written on attempt 0 is cached and immediately readable while sequential is still paused.
+    var prefixBuf = [UInt8](repeating: 0, count: 64 * 1024)
+    let prefixRead = try prefixBuf.withUnsafeMutableBytes { try bytes.read(at: 3 * 1024 * 1024, count: 64 * 1024, into: $0.baseAddress!) }
+    XCTAssertEqual(Data(prefixBuf.prefix(prefixRead)), payload.subdata(in: 3 * 1024 * 1024 ..< 3 * 1024 * 1024 + 64 * 1024))
+    let seekOffset: Int64 = 3 * 1024 * 1024
+    let resumedOffset: Int64 = seekOffset + 64 * 1024
+    XCTAssertEqual(loader.rangeRequests.count, 4)
+    XCTAssertEqual(loader.rangeRequests.map(\.from), [seekOffset, resumedOffset, resumedOffset, resumedOffset])
+
+    gate.signal()
+    wait(for: [readDone, finished], timeout: 5)
+    XCTAssertEqual(fullRead, payload.subdata(in: 3 * 1024 * 1024 ..< 3 * 1024 * 1024 + 128 * 1024))
+    XCTAssertTrue(bytes.isComplete)
+    XCTAssertEqual(loader.rangeRequests.count, 4)
+  }
+
+  func testHoleBackoffPreventsImmediateRetryAndCancellationWakesPromptly() throws {
+    let total = 4 * 1024 * 1024
+    let payload = syntheticPayload(count: total)
+    let loader = ScriptedRangeLoader(data: payload)
+    let firstFailed = expectation(description: "first Range attempt fails")
+    let secondPauseReached = expectation(description: "sequential writes second chunk")
+    let gate1 = DispatchSemaphore(value: 0)
+    let gate2 = DispatchSemaphore(value: 0)
+    loader.sequentialGates = [(64 * 1024, gate1, nil), (128 * 1024, gate2, secondPauseReached)]
+    loader.rangeActions = Array(repeating: .fail(URLError(.networkConnectionLost)), count: 8)
+    loader.onRangeComplete = { count in
+      if count == 1 { firstFailed.fulfill() }
+    }
+
+    let bytes = try ByteCache(
+      url: URL(string: "https://music.example/stream/backoff-cancel.flac")!,
+      loader: loader,
+      file: directory.appendingPathComponent("backoff-cancel.flac"),
+      holeRetryDelays: [5, 5, 5]
+    )
+    _ = try bytes.info()
+
+    let readDone = expectation(description: "blocked read wakes on cancel")
+    var caught: Error?
+    DispatchQueue.global().async {
+      var buf = [UInt8](repeating: 0, count: 64)
+      do {
+        _ = try buf.withUnsafeMutableBytes { try bytes.read(at: 3 * 1024 * 1024, count: 64, into: $0.baseAddress!) }
+      } catch {
+        caught = error
+      }
+      readDone.fulfill()
+    }
+
+    wait(for: [firstFailed], timeout: 5)
+    // Wake the blocked read during the 5 s hole backoff; it must not launch a duplicate Range request.
+    gate1.signal()
+    wait(for: [secondPauseReached], timeout: 5)
+    Thread.sleep(forTimeInterval: 0.05)
+    XCTAssertEqual(loader.rangeRequests.count, 1)
+
+    bytes.cancel()
+    gate2.signal()
+    wait(for: [readDone], timeout: 1)
+    XCTAssertEqual((caught as? EngineError)?.message, EngineError.cancelled.message)
+    XCTAssertEqual(loader.rangeRequests.count, 1)
+  }
+
+  func testNonRetryableRangeErrorFallsBackToSequentialWithoutSpinning() throws {
+    let total = 4 * 1024 * 1024
+    let payload = syntheticPayload(count: total)
+    let loader = ScriptedRangeLoader(data: payload)
+    let firstDone = expectation(description: "first Range attempt gets 404")
+    let gate = DispatchSemaphore(value: 0)
+    loader.sequentialGates = [(64 * 1024, gate, nil)]
+    loader.rangeActions = [.status(404)]
+    loader.onRangeComplete = { count in
+      if count == 1 { firstDone.fulfill() }
+    }
+
+    let finished = expectation(description: "cache finishes")
+    let bytes = try ByteCache(
+      url: URL(string: "https://music.example/stream/range-404.flac")!,
+      loader: loader,
+      file: directory.appendingPathComponent("range-404.flac"),
+      holeRetryDelays: [0, 0, 0],
+      onFinish: { _ in finished.fulfill() }
+    )
+    _ = try bytes.info()
+
+    let readDone = expectation(description: "read completes from sequential")
+    var readData: Data?
+    DispatchQueue.global().async {
+      var buf = [UInt8](repeating: 0, count: 64)
+      if let n = try? buf.withUnsafeMutableBytes({ try bytes.read(at: 3 * 1024 * 1024, count: 64, into: $0.baseAddress!) }) {
+        readData = Data(buf.prefix(n))
+      }
+      readDone.fulfill()
+    }
+
+    wait(for: [firstDone], timeout: 5)
+    Thread.sleep(forTimeInterval: 0.05)
+    XCTAssertEqual(loader.rangeRequests.count, 1)
+
+    gate.signal()
+    wait(for: [readDone, finished], timeout: 5)
+    XCTAssertEqual(readData, payload.subdata(in: 3 * 1024 * 1024 ..< 3 * 1024 * 1024 + 64))
+    XCTAssertTrue(bytes.isComplete)
+    XCTAssertEqual(loader.rangeRequests.count, 1)
+  }
+
+  func testPermanentSequentialFailureCancelsPendingHoleRetryAndWakesRead() throws {
+    let total = 4 * 1024 * 1024
+    let payload = syntheticPayload(count: total)
+    let loader = ScriptedRangeLoader(data: payload)
+    // First sequential attempt drops at 64 KiB; the 0.5 s retry gets HTTP 404 (permanent refusal).
+    loader.sequentialFailures = [
+      .failAt(64 * 1024, URLError(.networkConnectionLost)),
+      .status(404),
+    ]
+    loader.rangeActions = Array(repeating: .fail(URLError(.networkConnectionLost)), count: 8)
+
+    let finished = expectation(description: "cache fails permanently")
+    var outcome: Result<Int64, EngineError>?
+    let bytes = try ByteCache(
+      url: URL(string: "https://music.example/stream/seq-fails-during-hole.flac")!,
+      loader: loader,
+      file: directory.appendingPathComponent("seq-fails-during-hole.flac"),
+      holeRetryDelays: [5, 5, 5],
+      onFinish: { result in
+        outcome = result
+        finished.fulfill()
+      }
+    )
+    _ = try bytes.info()
+
+    let readDone = expectation(description: "blocked read wakes promptly with sequential failure")
+    var caught: Error?
+    DispatchQueue.global().async {
+      var buf = [UInt8](repeating: 0, count: 64)
+      do {
+        _ = try buf.withUnsafeMutableBytes { try bytes.read(at: 3 * 1024 * 1024, count: 64, into: $0.baseAddress!) }
+      } catch {
+        caught = error
+      }
+      readDone.fulfill()
+    }
+
+    // Must wake well before the 5 s hole backoff expires.
+    wait(for: [readDone, finished], timeout: 2)
+    XCTAssertEqual((caught as? EngineError)?.message, "The server answered HTTP 404")
+    guard case .failure(let finishError) = outcome else { return XCTFail("expected failure, got \(String(describing: outcome))") }
+    XCTAssertEqual(finishError.message, "The server answered HTTP 404")
+    XCTAssertTrue(bytes.hasFailed)
+    XCTAssertEqual(loader.rangeRequests.count, 1)
+  }
+
+  func testCancellingSingleReaderDuringHoleFallbackKeepsSequentialDownloadAlive() throws {
+    let total = 4 * 1024 * 1024
+    let payload = syntheticPayload(count: total)
+    let loader = ScriptedRangeLoader(data: payload)
+    let fourthDone = expectation(description: "fourth Range attempt completes")
+    let gate = DispatchSemaphore(value: 0)
+    loader.sequentialGates = [(64 * 1024, gate, nil)]
+    loader.rangeActions = Array(repeating: .fail(URLError(.networkConnectionLost)), count: 16)
+    loader.onRangeComplete = { count in
+      if count == 4 { fourthDone.fulfill() }
+    }
+
+    let finished = expectation(description: "sequential download finishes")
+    var outcome: Result<Int64, EngineError>?
+    let bytes = try ByteCache(
+      url: URL(string: "https://music.example/stream/reader-cancel.flac")!,
+      loader: loader,
+      file: directory.appendingPathComponent("reader-cancel.flac"),
+      holeRetryDelays: [0, 0, 0],
+      onFinish: { result in
+        outcome = result
+        finished.fulfill()
+      }
+    )
+    _ = try bytes.info()
+
+    let reader = CacheReader(cache: bytes)
+    let readDone = expectation(description: "cancelled reader wakes with cancellation error")
+    var caught: Error?
+    DispatchQueue.global().async {
+      var buf = [UInt8](repeating: 0, count: 64)
+      do {
+        _ = try buf.withUnsafeMutableBytes { try reader.read(at: 3 * 1024 * 1024, count: 64, into: $0.baseAddress!) }
+      } catch {
+        caught = error
+      }
+      readDone.fulfill()
+    }
+
+    wait(for: [fourthDone], timeout: 5)
+    reader.cancel()
+    wait(for: [readDone], timeout: 1)
+    XCTAssertEqual((caught as? EngineError)?.message, EngineError.cancelled.message)
+
+    gate.signal()
+    wait(for: [finished], timeout: 5)
+    XCTAssertTrue(bytes.isComplete)
+    guard case .success(let delivered) = outcome else { return XCTFail("expected success, got \(String(describing: outcome))") }
+    XCTAssertEqual(delivered, Int64(total))
+    XCTAssertEqual(loader.rangeRequests.count, 4)
+  }
+
+  private func syntheticPayload(count: Int) -> Data {
+    var data = Data(count: count)
+    data.withUnsafeMutableBytes { raw in
+      let bytes = raw.bindMemory(to: UInt8.self)
+      for i in 0..<count {
+        bytes[i] = UInt8((i &* 31 &+ 7) & 0xff)
+      }
+    }
+    return data
+  }
+}
+
+/// Deterministic simulated `ByteLoader` with independent control over sequential and Range requests.
+private final class ScriptedRangeLoader: ByteLoader {
+  enum RangeAction {
+    case succeed
+    case fail(Error)
+    case status(Int)
+    case partialThenFail(Int64, Error)
+  }
+
+  enum SequentialAction {
+    case failAt(Int64, Error)
+    case status(Int)
+  }
+
+  let data: Data
+  var chunk = 64 * 1024
+  var rangeActions: [RangeAction] = []
+  var sequentialFailures: [SequentialAction] = []
+  /// `(pauseOffset, semaphoreToWaitOn, optionalExpectationWhenReached)` for the sequential stream.
+  var sequentialGates: [(Int64, DispatchSemaphore, XCTestExpectation?)] = []
+  var onRangeComplete: ((Int) -> Void)?
+
+  private let lock = NSLock()
+  private var _requests: [(from: Int64, to: Int64?)] = []
+  private var completedRanges = 0
+
+  init(data: Data) { self.data = data }
+
+  var requests: [(from: Int64, to: Int64?)] {
+    lock.lock()
+    defer { lock.unlock() }
+    return _requests
+  }
+
+  var rangeRequests: [(from: Int64, to: Int64?)] {
+    requests.filter { $0.to != nil }
+  }
+
+  var sequentialRequests: [(from: Int64, to: Int64?)] {
+    requests.filter { $0.to == nil }
+  }
+
+  func load(_ url: URL, from offset: Int64, to end: Int64?, handler: ByteLoadHandler) -> ByteLoadTask {
+    let task = FakeTask()
+    let isHole = end != nil
+    var rangeAction: RangeAction = .succeed
+    var seqAction: SequentialAction?
+
+    lock.lock()
+    _requests.append((offset, end))
+    if isHole {
+      if !rangeActions.isEmpty { rangeAction = rangeActions.removeFirst() }
+    } else if !sequentialFailures.isEmpty {
+      seqAction = sequentialFailures.removeFirst()
+    }
+    lock.unlock()
+
+    let total = Int64(data.count)
+    DispatchQueue(label: "scripted.loader.\(isHole ? "range" : "seq").\(offset)").async { [self] in
+      if isHole {
+        handleRange(task: task, offset: offset, end: min(total, end ?? total), total: total, action: rangeAction, handler: handler)
+      } else {
+        handleSequential(task: task, offset: offset, total: total, action: seqAction, handler: handler)
+      }
+    }
+    return task
+  }
+
+  private func finishRange(handler: ByteLoadHandler, error: Error?) {
+    handler.complete(error)
+    lock.lock()
+    completedRanges += 1
+    let count = completedRanges
+    let callback = onRangeComplete
+    lock.unlock()
+    callback?(count)
+  }
+
+  private func handleRange(task: FakeTask, offset: Int64, end: Int64, total: Int64, action: RangeAction, handler: ByteLoadHandler) {
+    if task.cancelled { return finishRange(handler: handler, error: EngineError.cancelled) }
+    switch action {
+    case .fail(let error):
+      return finishRange(handler: handler, error: error)
+    case .status(let code):
+      let head = ByteResponse(status: code, start: offset, total: total, acceptsRanges: true, contentType: "audio/flac")
+      _ = handler.response(head)
+      return finishRange(handler: handler, error: EngineError.cancelled)
+    case .partialThenFail(let bytesToSend, let error):
+      let head = ByteResponse(status: 206, start: offset, total: total, acceptsRanges: true, contentType: "audio/flac")
+      guard handler.response(head) else { return finishRange(handler: handler, error: EngineError.cancelled) }
+      let limit = min(end, offset + bytesToSend)
+      var pos = offset
+      while pos < limit {
+        if task.cancelled { return finishRange(handler: handler, error: EngineError.cancelled) }
+        let next = min(limit, pos + Int64(chunk))
+        handler.data(data.subdata(in: Int(pos)..<Int(next)))
+        pos = next
+      }
+      return finishRange(handler: handler, error: error)
+    case .succeed:
+      let head = ByteResponse(status: 206, start: offset, total: total, acceptsRanges: true, contentType: "audio/flac")
+      guard handler.response(head) else { return finishRange(handler: handler, error: EngineError.cancelled) }
+      var pos = offset
+      while pos < end {
+        if task.cancelled { return finishRange(handler: handler, error: EngineError.cancelled) }
+        let next = min(end, pos + Int64(chunk))
+        handler.data(data.subdata(in: Int(pos)..<Int(next)))
+        pos = next
+      }
+      return finishRange(handler: handler, error: nil)
+    }
+  }
+
+  private func handleSequential(task: FakeTask, offset: Int64, total: Int64, action: SequentialAction?, handler: ByteLoadHandler) {
+    if task.cancelled { return handler.complete(EngineError.cancelled) }
+    if case .status(let code) = action {
+      let head = ByteResponse(status: code, start: offset, total: total, acceptsRanges: true, contentType: "audio/flac")
+      _ = handler.response(head)
+      return handler.complete(EngineError.cancelled)
+    }
+    let head = ByteResponse(status: offset > 0 ? 206 : 200, start: offset, total: total, acceptsRanges: true, contentType: "audio/flac")
+    guard handler.response(head) else { return handler.complete(EngineError.cancelled) }
+    var pos = offset
+    while pos < total {
+      if task.cancelled { return handler.complete(EngineError.cancelled) }
+      if case .failAt(let failOffset, let error) = action, pos >= failOffset {
+        return handler.complete(error)
+      }
+      var matchedGate: (DispatchSemaphore, XCTestExpectation?)?
+      lock.lock()
+      if let idx = sequentialGates.firstIndex(where: { pos >= $0.0 }) {
+        let entry = sequentialGates.remove(at: idx)
+        matchedGate = (entry.1, entry.2)
+      }
+      lock.unlock()
+      if let (sem, reached) = matchedGate {
+        reached?.fulfill()
+        sem.wait()
+        if task.cancelled { return handler.complete(EngineError.cancelled) }
+      }
+      let next = min(total, pos + Int64(chunk))
+      handler.data(data.subdata(in: Int(pos)..<Int(next)))
+      pos = next
+    }
+    handler.complete(nil)
+  }
 }
