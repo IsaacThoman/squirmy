@@ -16,6 +16,22 @@ runner_apt_options=(
   -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
 )
 
+verify_tools() {
+  # Avoid `ffmpeg -version | head -1` under pipefail: head closes the pipe early and
+  # causes ffmpeg to exit 141 (SIGPIPE).
+  local ffmpeg_ver
+  ffmpeg_ver=$(ffmpeg -version)
+  printf '%s\n' "${ffmpeg_ver%%$'\n'*}"
+  fpcalc -version
+}
+
+reset_cache_dir() {
+  if [[ -n "$cache_dir" ]]; then
+    sudo rm -f "$cache_dir"/*.deb "$cache_dir"/partial/*
+    mkdir -p "$cache_dir/partial"
+  fi
+}
+
 cache_dir=${AUDIO_TOOLS_CACHE_DIR:-}
 fix_broken=()
 if [[ -n "$cache_dir" ]]; then
@@ -25,9 +41,7 @@ if [[ -n "$cache_dir" ]]; then
   shopt -u nullglob
   if (( ${#cached_debs[@]} > 0 )); then
     echo "Installing ${#cached_debs[@]} cached audio-tool packages from ${cache_dir}."
-    if sudo DEBIAN_FRONTEND=noninteractive dpkg -i "${cached_debs[@]}" \
-      && ffmpeg -version | head -1 \
-      && fpcalc -version; then
+    if sudo DEBIAN_FRONTEND=noninteractive dpkg -i "${cached_debs[@]}" && verify_tools; then
       exit 0
     fi
     echo '::warning::Cached audio-tool packages failed to install; clearing cache and falling back to apt mirrors.'
@@ -39,11 +53,14 @@ if [[ -n "$cache_dir" ]]; then
 fi
 
 download() {
+  # Clear any partial or older-mirror .deb archives before each mirror attempt so a
+  # failover cannot leave mixed package versions in AUDIO_TOOLS_CACHE_DIR.
+  reset_cache_dir
   # Bound the total fetch time even if the mirror keeps transferring slowly.
   # Finish downloading before letting apt start dpkg.
   sudo timeout --kill-after=5s 45s apt-get "${apt_options[@]}" update &&
     sudo timeout --kill-after=5s 90s apt-get "${apt_options[@]}" \
-      --yes --no-install-recommends --download-only "${fix_broken[@]}" install "${packages[@]}"
+      --yes --no-install-recommends --download-only ${fix_broken[@]+"${fix_broken[@]}"} install "${packages[@]}"
 }
 
 write_sources() {
@@ -77,10 +94,10 @@ else
   fi
 fi
 
-sudo apt-get "${apt_options[@]}" --yes --no-install-recommends --no-download "${fix_broken[@]}" install "${packages[@]}"
+sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" \
+  --yes --no-install-recommends --no-download ${fix_broken[@]+"${fix_broken[@]}"} install "${packages[@]}"
 if [[ -n "$cache_dir" ]]; then
   sudo rm -rf "$cache_dir/lock" "$cache_dir/partial"
   sudo chown -R "$(id -u):$(id -g)" "$cache_dir"
 fi
-ffmpeg -version | head -1
-fpcalc -version
+verify_tools

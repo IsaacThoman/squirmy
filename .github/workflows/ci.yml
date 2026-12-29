@@ -114,7 +114,9 @@ jobs:
           (
             set +e
             bash .github/scripts/setup-audio-tools.sh
-            echo "$?" > "$RUNNER_TEMP/audio-tools.status"
+            status=$?
+            printf '%s\n' "$status" > "$RUNNER_TEMP/audio-tools.status.tmp"
+            mv "$RUNNER_TEMP/audio-tools.status.tmp" "$RUNNER_TEMP/audio-tools.status"
           ) > "$RUNNER_TEMP/audio-tools.log" 2>&1 < /dev/null &
 
       - name: Tune disposable Postgres for tests
@@ -134,11 +136,11 @@ jobs:
         uses: ./.github/actions/setup-node
 
       - name: Wait for audio tools
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: |
-          for _ in $(seq 280); do test -s "$RUNNER_TEMP/audio-tools.status" && break; sleep 1; done
+          for _ in $(seq 460); do test -s "$RUNNER_TEMP/audio-tools.status" && break; sleep 1; done
           cat "$RUNNER_TEMP/audio-tools.log"
-          test -s "$RUNNER_TEMP/audio-tools.status" || { echo "::error::setup-audio-tools.sh did not finish in 280s"; exit 1; }
+          test -s "$RUNNER_TEMP/audio-tools.status" || { echo "::error::setup-audio-tools.sh did not finish in 460s"; exit 1; }
           exit "$(cat "$RUNNER_TEMP/audio-tools.status")"
 
       # Single-writer save on push keeps PR fan-out from evicting shared caches.
@@ -175,8 +177,8 @@ jobs:
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
 
-      - name: Verify test lane coverage
-        run: node --test scripts/ci-test-lanes.test.mjs
+      - name: Verify test lane coverage and audio tools script
+        run: node --test scripts/ci-test-lanes.test.mjs scripts/setup-audio-tools.test.mjs
 
       - name: Test mobile and packages
         run: node scripts/ci-test-lanes.mjs client

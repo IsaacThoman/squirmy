@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, it } from 'node:test'
@@ -104,5 +104,17 @@ describe('ci-test-lanes', () => {
     assert.throws(() => parseShardSpec('0/2'))
     assert.throws(() => parseShardSpec('3/2'))
     assert.throws(() => parseShardSpec('bad'))
+  })
+
+  it('guards against apps/server test script or vitest include/exclude drift', () => {
+    const serverManifest = JSON.parse(readFileSync(path.join(repoRoot, 'apps/server/package.json'), 'utf8'))
+    assert.equal(
+      serverManifest.scripts?.test,
+      'vitest run',
+      'apps/server scripts.test must remain a single `vitest run` command so positional shard file args apply to vitest',
+    )
+    const vitestConfig = readFileSync(path.join(repoRoot, 'apps/server/vitest.config.ts'), 'utf8')
+    assert.match(vitestConfig, /include:\s*\['src\/\*\*\/\*\.test\.ts'\]/)
+    assert.match(vitestConfig, /exclude:\s*\['dist\/\*\*',\s*'node_modules\/\*\*'\]/)
   })
 })

@@ -131,7 +131,10 @@ export function shardFiles(files, index, total) {
 }
 
 function runNpm(args, cwd) {
-  const result = spawnSync('npm', args, { cwd, stdio: 'inherit' })
+  const npmExecPath = process.env.npm_execpath
+  const result = npmExecPath
+    ? spawnSync(process.execPath, [npmExecPath, ...args], { cwd, stdio: 'inherit' })
+    : spawnSync('npm', args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' })
   if (result.error) throw result.error
   if (result.status !== 0) process.exit(result.status ?? 1)
 }
