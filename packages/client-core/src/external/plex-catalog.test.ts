@@ -192,7 +192,9 @@ describe('Plex music library', () => {
     const { userdata, songId, catalog, calls } = fixture()
     const songs = (await catalog.tracks!()).items
     expect(songs.map(t => [t.liked, t.rating])).toEqual([[true, 4], [false, 3]])
-    await userdata.likes!('track')
+    const signal = { aborted: false }
+    await userdata.likes!('track', {}, { signal })
+    expect(calls.at(-1)!.init.signal).toBe(signal)
     expect(calls.at(-1)!.params.get('userRating>')).toBe('8')
     await userdata.rate!('track', songId, 4)
     await userdata.like!('track', songId)

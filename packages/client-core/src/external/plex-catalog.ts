@@ -187,10 +187,10 @@ export function createPlexCatalog(options: ExternalOptions, api: PlexApi): Pick<
     return { ok: true as const }
   }
 
-  const likes = (async (type: string, query = {}) => {
-    if (type === 'album') return pages.page(all, { type: kinds.album, ...favorites }, album, query)
-    if (type === 'artist') return pages.page(all, { type: kinds.artist, ...favorites }, artist, query)
-    if (type === 'track') return pages.page(all, { type: kinds.track, ...favorites }, track, query)
+  const likes = (async (type: string, query = {}, opts?: CallOptions) => {
+    if (type === 'album') return pages.page(all, { type: kinds.album, ...favorites }, album, query, opts)
+    if (type === 'artist') return pages.page(all, { type: kinds.artist, ...favorites }, artist, query, opts)
+    if (type === 'track') return pages.page(all, { type: kinds.track, ...favorites }, track, query, opts)
     return { items: [], nextCursor: null }
   }) as ApiClient['userdata']['likes']
 

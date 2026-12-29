@@ -9,7 +9,7 @@ import { splitId } from '../library/pageIds';
 import { libraryMatchLimit, useGenres, useHome, useLibraryMatches, usePagePrefetch, useLyrics, useSimilarMix, useUpdateSettings, type KeptLyrics } from './queries';
 
 const fake = vi.hoisted(() => ({
-  radio: { trackMix: vi.fn(), albumMix: vi.fn(), artistMix: vi.fn() },
+  radio: { mix: vi.fn(), presetMix: vi.fn(), trackMix: vi.fn(), albumMix: vi.fn(), artistMix: vi.fn() },
   catalog: { lyrics: vi.fn(), album: vi.fn() },
   search: { library: vi.fn() },
   userdata: { updateSettings: vi.fn() },
@@ -111,6 +111,25 @@ describe('usePagePrefetch', () => {
     renderToString(createElement(QueryClientProvider, { client }, createElement(Probe)));
     return prefetch;
   }
+
+  it('limits background work for materialized preset and saved mixes together', async () => {
+    const client = new QueryClient();
+    const prefetch = renderPrefetch(client);
+    let release!: (data: MixDetail) => void;
+    const pending = new Promise<MixDetail>(resolve => { release = resolve; });
+    fake.radio.mix.mockReturnValue(pending);
+    fake.radio.presetMix.mockReturnValue(pending);
+    prefetch('mix', 'one', { later: true });
+    prefetch('mix', 'preset:chill', { later: true });
+    prefetch('mix', 'two', { later: true });
+    prefetch('mix', 'preset:focus', { later: true });
+    expect(fake.radio.mix).toHaveBeenCalledExactlyOnceWith('one');
+    expect(fake.radio.presetMix).toHaveBeenCalledExactlyOnceWith('chill');
+    release(detail);
+    await vi.waitFor(() => expect(client.getQueryData(queryKeys.presetMix('focus'))).toEqual(detail));
+    expect(client.getQueryData(queryKeys.mix('two'))).toEqual(detail);
+    expect(client.getQueryData(queryKeys.mix(detail.id))).toEqual(detail);
+  });
 
   it('asks for an album’s Similar songs mix with its page as a finger lands', async () => {
     const client = new QueryClient();
