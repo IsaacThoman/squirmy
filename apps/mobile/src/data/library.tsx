@@ -17,6 +17,7 @@ import { playlistEditFailure, wantFailure } from '../library/failures';
 import { accountItem } from './accountStorage';
 import { cacheLifetime, forgetSavedPages } from './cache';
 import { applyChanges, cachedAnswers } from './changes';
+import { persistConfirmed } from './confirmed';
 import { LikeQueue, likeRetryDelay, type QueuedLike } from './likeQueue';
 import { KeyedValues } from './keyedValues';
 import { findTrack, remembersToDrop, withLikedTrack } from './likePatch';
@@ -31,6 +32,7 @@ type PlaylistEditQueueEntry = {
   pending: number;
   /** The last server-confirmed playlist snapshot before the remaining pending edits. */
   snapshot: PlaylistDetail | undefined;
+  stopSavingSnapshot?: () => void;
   /** Serialized promise chain for this playlist; resolves whether every move in the chain succeeded. */
   chain: Promise<boolean>;
 };
@@ -663,9 +665,13 @@ export function usePlaylistActions() {
       entry = { pending: 0, snapshot: undefined, chain: Promise.resolve(true) };
       playlistEdits.set(id, entry);
     }
-    if (entry.pending === 0) entry.snapshot = queryClient.getQueryData<PlaylistDetail>(queryKeys.playlist(id));
-    entry.pending += 1;
+    const currentEntry = entry;
     const previous = queryClient.getQueryData<PlaylistDetail>(queryKeys.playlist(id));
+    if (entry.pending === 0) {
+      entry.snapshot = previous;
+      entry.stopSavingSnapshot = persistConfirmed(queryClient, queryKeys.playlist(id), () => currentEntry.snapshot);
+    }
+    entry.pending += 1;
     if (previous) {
       const items = previous.items.filter(item => item.itemId !== itemId);
       const moved = previous.items.find(item => item.itemId === itemId);
@@ -674,7 +680,6 @@ export function usePlaylistActions() {
     }
     void queryClient.cancelQueries({ queryKey: queryKeys.playlist(id) });
 
-    const currentEntry = entry;
     let resolveEdit!: (playlist: PlaylistDetail) => void;
     let rejectEdit!: (error: unknown) => void;
     const result = new Promise<PlaylistDetail>((resolve, reject) => {
@@ -688,6 +693,7 @@ export function usePlaylistActions() {
           : api.userdata.movePlaylistItem(id, edit));
         currentEntry.pending -= 1;
         if (currentEntry.pending === 0) {
+          currentEntry.stopSavingSnapshot?.();
           currentEntry.snapshot = undefined;
           settle(playlist);
         } else {
@@ -698,6 +704,7 @@ export function usePlaylistActions() {
         return earlier;
       } catch (error) {
         currentEntry.pending -= 1;
+        if (currentEntry.pending === 0) currentEntry.stopSavingSnapshot?.();
         if (!isCurrentSession()) {
           rejectEdit(error);
           return false;

@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useNavigationContainerRef, useRouter } from 'expo-router';
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useAccount, useSignedInApi } from '../account/AccountProvider';
+import { cacheLifetime } from '../data/cache';
 import { useRealtime } from '../data/realtime';
 import { useViewer } from '../downloads/DownloadsProvider';
 import { useAlbumPlayer, useCollectionPlayer, usePinCollection } from '../library/collectionActions';
@@ -224,13 +225,17 @@ function addAlbum(item: Collection, playlist: PlaylistSummary, { api, queryClien
   api: ReturnType<typeof useSignedInApi>; queryClient: ReturnType<typeof useQueryClient>; add: ReturnType<typeof useAddToPlaylist>;
 }) {
   if (!api) return;
+  const current = cacheLifetime();
   void queryClient.ensureQueryData({ queryKey: queryKeys.album(item.key), queryFn: () => api.catalog.album(item.key) })
     .then(album => {
+      if (!current()) return;
       const tracks = album.discs.flatMap(disc => disc.tracks);
       if (!tracks.length) {
         playbackStatus.report({ message: `“${item.title}” has no songs yet` });
         return;
       }
       add(playlist, tracks, `“${item.title}”`);
-    }, () => playbackStatus.report({ message: `Couldn’t add “${item.title}” to “${playlist.name}”` }));
+    }, () => {
+      if (current()) playbackStatus.report({ message: `Couldn’t add “${item.title}” to “${playlist.name}”` });
+    });
 }

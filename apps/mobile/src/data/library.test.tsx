@@ -10,12 +10,12 @@ import { renderHook } from '../../test/render';
 import { announce } from '../inlineFeedback';
 import { useMixCommands } from '../library/useMixCommands';
 import { playbackStatus } from '../player/usePlaybackStatus';
-import { useAddToPlaylist } from '../tv/menus';
+import { useAddToPlaylist, useCollectionMenu } from '../tv/menus';
 import { PlaylistReorder } from '../library/reorder';
 import { LibraryIndex } from '../library-store/model';
 import { attachLibraryStore } from '../library-store/registry';
 import { artist, track } from '../library-store/testRows';
-import { forgetSavedPages, stopRestoring } from './cache';
+import { forgetSavedPages, peekSavedPage, restorePages, saveCache, stopRestoring } from './cache';
 import { HttpReach } from './reachability';
 import { LibraryProvider, useCustomMixActions, useLibraryActions, useLikeFailure, useLiked, usePlaylistActions, useTrack, useTrackStore } from './library';
 import { RealtimeProvider } from './realtime';
@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   library: null as { index: LibraryIndex } | null,
   signedInApi: vi.fn(),
   io: vi.fn(),
+  disk: new Map<string, string>(),
 }));
 
 vi.mock('../account/AccountProvider', () => ({
@@ -43,9 +44,12 @@ vi.mock('expo-haptics', () => ({ notificationAsync: vi.fn(), NotificationFeedbac
 vi.mock('../dialog', () => ({
   showAlert: (_title: string, _message: string, buttons: { onPress?: () => void }[]) => buttons[1]?.onPress?.(),
 }));
-vi.mock('expo-router', () => ({}));
-vi.mock('../downloads/DownloadsProvider', () => ({}));
-vi.mock('../library/collectionActions', () => ({}));
+vi.mock('expo-router', () => ({ useRouter: () => ({}), useNavigationContainerRef: () => ({}) }));
+vi.mock('../downloads/DownloadsProvider', () => ({ useViewer: () => null }));
+vi.mock('../library/collectionActions', () => ({
+  useAlbumPlayer: () => ({}), useCollectionPlayer: () => ({}), usePinCollection: () => vi.fn(),
+}));
+vi.mock('../library/capabilities', () => ({ useCapabilities: () => ({ playlists: true }) }));
 vi.mock('../library/trackActions', () => ({}));
 vi.mock('../tv/Focusable', () => ({}));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios', isTV: false }, AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) } }));
@@ -78,7 +82,13 @@ vi.mock('./accountStorage', () => ({
     };
   },
 }));
-vi.mock('expo-sqlite/kv-store', () => ({ default: {} }));
+vi.mock('expo-sqlite/kv-store', () => ({
+  default: {
+    getItemSync: (key: string) => mocks.disk.get(key) ?? null,
+    getItemAsync: async (key: string) => mocks.disk.get(key) ?? null,
+    setItemAsync: async (key: string, value: string) => { mocks.disk.set(key, value); },
+  },
+}));
 vi.mock('./cache', async importOriginal => ({
   ...await importOriginal<typeof import('./cache')>(),
   forgetSavedPages: vi.fn(),
@@ -578,6 +588,8 @@ describe('usePlaylistActions move serialization', () => {
   afterEach(() => {
     mocks.accountKey = 'http://localhost|u1';
     playbackStatus.clear();
+    mocks.disk.clear();
+    stopRestoring();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
@@ -612,6 +624,7 @@ describe('usePlaylistActions move serialization', () => {
     const request = deferred();
     const send = vi.fn(() => request.promise);
     mocks.signedInApi.mockReturnValue({
+      catalog: { album: send },
       userdata: { movePlaylistItem: send, deletePlaylist: send, addPlaylistItems: send },
       radio: { refreshMix: send, snapshotMix: send, deleteMix: send },
     });
@@ -619,7 +632,7 @@ describe('usePlaylistActions move serialization', () => {
     const mix = queryKeys.mix('mix-1');
     client.setQueryData(playlist, playlistWith('pl-1', ['a', 'b']));
     const open = () => renderHook(() => ({
-      playlist: usePlaylistActions(), mix: useCustomMixActions(), commands: useMixCommands(), tvAdd: useAddToPlaylist(),
+      playlist: usePlaylistActions(), mix: useCustomMixActions(), commands: useMixCommands(), tvAdd: useAddToPlaylist(), menu: useCollectionMenu(),
     }), {
       wrapper: ({ children }) => <QueryClientProvider client={client}><LibraryProvider>{children}</LibraryProvider></QueryClientProvider>,
     });
@@ -646,8 +659,39 @@ describe('usePlaylistActions move serialization', () => {
         expect(announce).not.toHaveBeenCalled();
       };
     };
-    return { actions: view.result.current, request, send, switchAccount };
+    return { client, actions: view.result.current, request, send, switchAccount };
   }
+
+  it('saves only the confirmed order when an edit is refused after switching listeners and back', async () => {
+    const { client, actions, request, switchAccount } = editingAccount();
+    const key = queryKeys.playlist('pl-1');
+    const original = client.getQueryData(key);
+    await restorePages(client, 'first');
+    const saver = saveCache(client, 'first');
+    await act(async () => actions.playlist.move('pl-1', 'a', 1));
+    saver.flush();
+    expect(client.getQueryData<PlaylistDetail>(key)?.items.map(item => item.itemId)).toEqual(['b', 'a']);
+    await vi.waitFor(() => expect(mocks.disk.has('squirmy.query-cache.v4.index:first')).toBe(true));
+    const check = switchAccount();
+    check();
+    client.clear();
+    await restorePages(client, 'first');
+    const restored = peekSavedPage(client, key);
+    await act(async () => request.reject(new Error('Refused')));
+    expect(restored).toEqual(original);
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  });
+
+  it('keeps album and playlist names private if a switch cancels a TV album lookup', async () => {
+    const { actions, request, send, switchAccount } = editingAccount();
+    const menu = actions.menu({ key: 'private', kind: 'album', title: 'Private album', href: '/', subtitle: '' }, [playlistWith('pl-1', [])]);
+    await act(async () => menu.onAction('playlist:pl-1'));
+    expect(send).toHaveBeenCalledOnce();
+    const check = switchAccount('remount');
+    await act(async () => request.resolve({ discs: [] }));
+    expect(playbackStatus.current()).toBeNull();
+    check();
+  });
 
   it.each(['accepted', 'refused'])('leaves the next account alone when a pending move is %s', async outcome => {
     const { actions, request, send, switchAccount } = editingAccount();
