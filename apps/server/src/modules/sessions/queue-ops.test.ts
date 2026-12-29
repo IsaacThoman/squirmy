@@ -322,4 +322,44 @@ describe('queue operations', () => {
     expect(afterShuffle.queue.playedInCycle).toHaveLength(51)
     expect(afterShuffle.queue.queue.map((entry) => entry.id).sort()).toEqual(beforeShuffle.queue.queue.map((entry) => entry.id).sort())
   })
+
+  it('preserves undo album order across shuffle, repeat-one, stale trackEnded and clearHistory on the server', async () => {
+    const a = await device('queue-ops-a-10')
+    // Duplicate track IDs: [0, 1, 2, 1, 0]
+    const dupSeeds: QueueSeed[] = [0, 1, 2, 1, 0].map((idx) => ({
+      trackId: album.tracks[idx]!.recordingId,
+      albumId: album.albumId,
+      durationMs: 0,
+    }))
+    for (const moveToManual of [false, true]) {
+      expect((await a.send({ type: 'playTracks', tracks: dupSeeds, startIndex: 1, seed: 1, shuffle: false })).ok).toBe(true)
+      expect((await a.send({ type: 'setRepeat', value: 'one' })).ok).toBe(true)
+      const initial = await getSnapshot(user.id)
+      const originalCurrentId = initial.state.current!.id
+      const targetId = initial.queue.queue[0]!.id
+      const editId = moveToManual ? 'move-rep-10' : 'rm-rep-10'
+      expect((await a.send(
+        moveToManual
+          ? { type: 'moveInQueue', entryId: targetId, toList: 'manual', toIndex: 0 }
+          : { type: 'removeFromQueue', entryId: targetId },
+        editId,
+      )).ok).toBe(true)
+      expect((await a.send({ type: 'setShuffle', value: true, seed: 7 })).ok).toBe(true)
+      // Two repeat-one endings plus a stale trackEnded referencing the old entry id.
+      for (let i = 0; i < 2; i += 1) {
+        const cur = (await getSnapshot(user.id)).state.current!.id
+        expect((await a.send({ type: 'trackEnded', entryId: cur })).ok).toBe(true)
+      }
+      expect((await a.send({ type: 'trackEnded', entryId: originalCurrentId })).ok).toBe(true)
+      expect((await a.send({ type: 'clearHistory' })).ok).toBe(true)
+      expect((await a.send({ type: 'undo', commandId: editId })).ok).toBe(true)
+      expect((await a.send({ type: 'setShuffle', value: false, seed: 0 })).ok).toBe(true)
+
+      const after = await getSnapshot(user.id)
+      expect(after.queue.playedInCycle.map((e) => e.trackId)).toEqual([dupSeeds[0]!.trackId])
+      expect(after.queue.playedInCycle[0]?.skipped).toBe(true)
+      expect(after.queue.queue.map((e) => e.id)).toEqual(initial.queue.queue.map((e) => e.id))
+      expect(after.queue.manual).toEqual([])
+    }
+  })
 })

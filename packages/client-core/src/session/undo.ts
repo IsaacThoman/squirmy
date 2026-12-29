@@ -90,6 +90,66 @@ export function pushUndo(stack: readonly UndoStep[], step: UndoStep): UndoStep[]
   return [...fresh(stack, step.at), step].slice(-UNDO_LIMIT)
 }
 
+/**
+ * Updates the in-memory undo stack after `command` turned `before` into `after`: clears it
+ * when a new context replaces the queue, follows real `repeat === 'one'` `trackEnded` re-IDs
+ * onto matching `orderAfter` anchors without touching physical list placements, and pushes
+ * newly undoable edits.
+ */
+export function updateUndoStack(
+  stack: UndoStep[],
+  command: SessionCommand,
+  commandId: string,
+  before: Session,
+  after: Session,
+  at: number,
+): UndoStep[] {
+  if (command.type === 'playTracks' || (command.type === 'continueFrom' && after !== before)) {
+    return stack.length ? [] : stack
+  }
+  if (after === before) return stack
+  if (isRepeatOneTransition(command, before, after)) {
+    return remapRepeatOrderAnchor(stack, before.current!.id, after.current!.id)
+  }
+  const step = undoStepFor(command, commandId, before, after, at)
+  return step ? pushUndo(stack, step) : stack
+}
+
+/** True only when `trackEnded` actually ran the `repeat === 'one'` branch on a playable context entry. */
+function isRepeatOneTransition(command: SessionCommand, before: Session, after: Session): boolean {
+  return command.type === 'trackEnded'
+    && before !== after
+    && before.repeat === 'one'
+    && !before.fromManual
+    && before.current !== null
+    && after.current !== null
+    && before.current.id === command.entryId
+    && before.current.state !== 'failed'
+    && !before.current.blocked
+    && before.current.id !== after.current.id
+    && before.current.trackId === after.current.trackId
+    && before.manual === after.manual
+    && before.queue === after.queue
+    && before.playedInCycle === after.playedInCycle
+    && before.autoplayQueue === after.autoplayQueue
+}
+
+function remapRepeatOrderAnchor(stack: UndoStep[], oldId: string, newId: string): UndoStep[] {
+  let changed = false
+  const next = stack.map(step => {
+    if (step.type === 'removeFromQueue' && step.orderAfter === oldId) {
+      changed = true
+      return { ...step, orderAfter: newId }
+    }
+    if (step.type === 'moveInQueue' && step.list === 'queue' && step.orderAfter === oldId) {
+      changed = true
+      return { ...step, orderAfter: newId }
+    }
+    return step
+  })
+  return changed ? next : stack
+}
+
 /** The steps still kept at `now`. */
 export function fresh(stack: readonly UndoStep[], now: number): UndoStep[] {
   return stack.filter(step => now - step.at < UNDO_KEEP_MS)
@@ -121,7 +181,7 @@ export function applyUndo(session: Session, step: UndoStep, now: number, command
       }
       if (!inserted) return 'nothing_to_undo'
       const playOrder = restoredInOrder && session.shuffle && step.orderAfter !== undefined && !session.playOrder.includes(step.entry.id)
-        ? restoreOrder(session, step.orderAfter, step.entry.id)
+        ? insertAfter(session.playOrder, step.orderAfter, step.entry.id, id => id)
         : session.playOrder
       return { ...session, ...restored, playOrder }
     }
@@ -158,7 +218,7 @@ export function applyUndo(session: Session, step: UndoStep, now: number, command
       const next = reduceParsedSession(session, { command: { type: 'moveInQueue', entryId: step.entryId, toIndex, toList: step.list }, now, commandId })
       if (next === session) return 'nothing_to_undo'
       if (step.list === 'queue' && session.shuffle && step.orderAfter !== undefined && !session.playOrder.includes(step.entryId)) {
-        return { ...next, playOrder: restoreOrder(session, step.orderAfter, step.entryId) }
+        return { ...next, playOrder: insertAfter(session.playOrder, step.orderAfter, step.entryId, id => id) }
       }
       return next
     }
@@ -170,27 +230,6 @@ export function applyUndo(session: Session, step: UndoStep, now: number, command
       return { ...session, manual: [...entries, ...session.manual] }
     }
   }
-}
-
-/** Repeat one puts the old id in history and gives its collection slot to the
- * next play. Follow that run only, so a separate copy of the song elsewhere
- * in the collection never becomes the anchor. */
-function restoreOrder({ playOrder, history, current }: Session, after: string | null, id: string): string[] {
-  if (after !== null && !playOrder.includes(after)) {
-    const index = history.findIndex(entry => entry.id === after)
-    if (index >= 0) {
-      const trackId = history[index]!.trackId
-      for (let i = index + 1; i <= history.length; i += 1) {
-        const next = history[i] ?? current
-        if (!next || next.trackId !== trackId) break
-        if (playOrder.includes(next.id)) {
-          after = next.id
-          break
-        }
-      }
-    }
-  }
-  return insertAfter(playOrder, after, id, item => item)
 }
 
 /** Collects every entry id held anywhere in the session once for O(1) membership checks. */

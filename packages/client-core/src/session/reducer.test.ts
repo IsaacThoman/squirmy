@@ -17,7 +17,7 @@ import {
   splitSession,
 } from './reducer.js'
 import { sleepRemainingMs } from './sleep.js'
-import { applyUndo, undoStepFor } from './undo.js'
+import { applyUndo, undoStepFor, updateUndoStack, type UndoStep } from './undo.js'
 
 const track = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const album = track(999)
@@ -647,20 +647,35 @@ describe('reduceSession', () => {
     })
 
     it.each([
-      { count: 2, startIndex: 0, move: false, repeats: 1 },
-      { count: 4, startIndex: 1, move: false, repeats: 2 },
-      { count: 4, startIndex: 1, move: true, repeats: 1 },
-    ])('restores the row after a repeated predecessor ($count tracks, move $move)', ({ count, startIndex, move, repeats }) => {
+      { count: 2, startIndex: 0, move: false, repeats: 1, clearHistory: false },
+      { count: 4, startIndex: 1, move: false, repeats: 2, clearHistory: false },
+      { count: 4, startIndex: 1, move: true, repeats: 1, clearHistory: false },
+      { count: 4, startIndex: 1, move: false, repeats: 1, clearHistory: true },
+      { count: 4, startIndex: 1, move: true, repeats: 1, clearHistory: true },
+      { count: 4, startIndex: 1, move: false, repeats: HISTORY_LIMIT + 1, clearHistory: false },
+      { count: 4, startIndex: 1, move: true, repeats: HISTORY_LIMIT + 1, clearHistory: false },
+    ])('restores the row after a repeated predecessor ($count tracks, move $move, repeats $repeats, clearHistory $clearHistory)', ({ count, startIndex, move, repeats, clearHistory }) => {
       const before = run(playing(count, { startIndex }), { type: 'setRepeat', value: 'one' })
       const entryId = before.queue[0]!.id
       const edit = move
         ? { type: 'moveInQueue', entryId, toList: 'manual', toIndex: 0 } as const
         : { type: 'removeFromQueue', entryId } as const
       const edited = run(before, edit)
-      const step = undoStepFor(edit, 'edit', before, edited, 1000)!
+      let stack: UndoStep[] = updateUndoStack([], edit, 'edit', before, edited, 1000)
       let shuffled = run(edited, { type: 'setShuffle', value: true, seed: 1 })
-      for (let i = 0; i < repeats; i += 1) shuffled = run(shuffled, { type: 'trackEnded', entryId: shuffled.current!.id })
-      const restored = applyUndo(shuffled, step, 2000, 'undo')
+      stack = updateUndoStack(stack, { type: 'setShuffle', value: true, seed: 1 }, 'shuf', edited, shuffled, 1100)
+      for (let i = 0; i < repeats; i += 1) {
+        const endCmd = { type: 'trackEnded' as const, entryId: shuffled.current!.id }
+        const next = run(shuffled, endCmd)
+        stack = updateUndoStack(stack, endCmd, `end-${i}`, shuffled, next, 1200 + i)
+        shuffled = next
+      }
+      if (clearHistory) {
+        const cleared = run(shuffled, { type: 'clearHistory' })
+        stack = updateUndoStack(stack, { type: 'clearHistory' }, 'clear', shuffled, cleared, 1500)
+        shuffled = cleared
+      }
+      const restored = applyUndo(shuffled, stack[0]!, 2000, 'undo')
       if (typeof restored === 'string') throw new Error(restored)
       const back = run(restored, { type: 'setShuffle', value: false, seed: 0 })
       expect(back.queue).toEqual(before.queue)
@@ -888,7 +903,8 @@ describe('reduceSession', () => {
       expect(reshuffled.queue.every(entry => entry.skipped === undefined)).toBe(true)
     })
 
-    it('does not guess across duplicate track IDs when clearHistory drops the repeat-one anchor', () => {
+    it('preserves repeat-one order anchor across clearHistory and duplicate track IDs via updateUndoStack, while ignoring stale/non-repeat ends and truly removed predecessors', () => {
+      // Duplicate track IDs [1, 2, 3, 2, 4]: track 2 repeats, then clearHistory runs -> undo still lands track 3 after the first track 2.
       let before = run(createInitialSession(), {
         type: 'playTracks',
         tracks: seeds(1, 2, 3, 2, 4),
@@ -897,30 +913,109 @@ describe('reduceSession', () => {
         shuffle: false,
       })
       before = run(before, { type: 'setRepeat', value: 'one' })
-      const rm = { type: 'removeFromQueue', entryId: before.queue[0]!.id } as const // track 3
-      const edited = run(before, rm)
-      const step = undoStepFor(rm, 'rm-dup', before, edited, 1000)!
-      let shuffled = run(edited, { type: 'setShuffle', value: true, seed: 7 })
-      shuffled = run(shuffled, { type: 'trackEnded', entryId: shuffled.current!.id })
+      const originalCurrentId = before.current!.id
+      const track3Id = before.queue[0]!.id
+      const track4Id = before.queue[2]!.id
+      const rm3 = { type: 'removeFromQueue', entryId: track3Id } as const
+      const afterRm3 = run(before, rm3)
+      let stack: UndoStep[] = updateUndoStack([], rm3, 'rm-3', before, afterRm3, 1000)
 
-      // With history intact, repeat-one anchor resolves to the repeated current entry and preserves exact order.
-      const undone = applyUndo(shuffled, step, 2000, 'u-dup')
+      // Unrelated edit (removing track 4, whose orderAfter is the second copy of track 2) plus an enqueue edit must stay untouched.
+      const rm4 = { type: 'removeFromQueue', entryId: track4Id } as const
+      const afterRm4 = run(afterRm3, rm4)
+      stack = updateUndoStack(stack, rm4, 'rm-4', afterRm3, afterRm4, 1010)
+      const unrelatedOrderAfter = (stack[1] as Extract<UndoStep, { type: 'removeFromQueue' }>).orderAfter
+      const enq = { type: 'enqueue', tracks: seeds(99), placement: 'last' } as const
+      const afterEnq = run(afterRm4, enq)
+      stack = updateUndoStack(stack, enq, 'enq-99', afterRm4, afterEnq, 1020)
+
+      let shuffled = run(afterEnq, { type: 'setShuffle', value: true, seed: 7 })
+      const endCmd = { type: 'trackEnded', entryId: shuffled.current!.id } as const
+      const repeated = run(shuffled, endCmd)
+      stack = updateUndoStack(stack, endCmd, 'rep-1', shuffled, repeated, 1100)
+      shuffled = repeated
+
+      // Stale trackEnded with old id is a no-op and must leave stack identity intact.
+      const staleCmd = { type: 'trackEnded', entryId: originalCurrentId } as const
+      expect(updateUndoStack(stack, staleCmd, 'stale', shuffled, run(shuffled, staleCmd), 1150)).toBe(stack)
+
+      // Only rm-3's orderAfter remapped to the new repeated current id; unrelated steps and physical placements stayed intact.
+      const step3 = stack[0] as Extract<UndoStep, { type: 'removeFromQueue' }>
+      const step4 = stack[1] as Extract<UndoStep, { type: 'removeFromQueue' }>
+      expect(step3.orderAfter).toBe(shuffled.current!.id)
+      expect(step3.placements).toEqual([{ list: 'queue', after: null }])
+      expect(step4.orderAfter).toBe(unrelatedOrderAfter)
+      expect(stack[2]!.type).toBe('enqueue')
+
+      // Clearing history does not break album order on undo -> shuffleOff.
+      const cleared = run(shuffled, { type: 'clearHistory' })
+      stack = updateUndoStack(stack, { type: 'clearHistory' }, 'clear', shuffled, cleared, 1200)
+      const undone = applyUndo(cleared, stack[0]!, 2000, 'u-dup')
       if (typeof undone === 'string') throw new Error(undone)
       const back = run(undone, { type: 'setShuffle', value: false, seed: 0 })
       expect(trackNumbers(back.playedInCycle)).toEqual([1])
       expect(back.playedInCycle.map(entry => entry.skipped)).toEqual([true])
-      expect(trackNumbers(back.queue)).toEqual([3, 2, 4])
+      expect(trackNumbers(back.queue)).toEqual([3, 2])
 
-      // After clearHistory drops the predecessor id from history, undo falls back to documented front insertion
-      // rather than guessing across the later duplicate copy of track 2.
-      const cleared = run(shuffled, { type: 'clearHistory' })
-      const undoneCleared = applyUndo(cleared, step, 2000, 'u-dup-cleared')
-      if (typeof undoneCleared === 'string') throw new Error(undoneCleared)
-      expect(undoneCleared.playOrder[0]).toBe(before.queue[0]!.id)
-      const backCleared = run(undoneCleared, { type: 'setShuffle', value: false, seed: 0 })
-      expect(trackNumbers(backCleared.playedInCycle)).toEqual([3, 1])
-      expect(backCleared.playedInCycle.map(entry => entry.skipped)).toEqual([true, true])
-      expect(trackNumbers(backCleared.queue)).toEqual([2, 4])
+      // Non-repeat advance into a second copy of the same song must NOT remap orderAfter.
+      let dupNoRepeat = run(createInitialSession(), {
+        type: 'playTracks',
+        tracks: seeds(2, 2, 3),
+        seed: 1,
+        shuffle: false,
+      })
+      const rmSecond2 = { type: 'removeFromQueue', entryId: dupNoRepeat.queue[1]!.id } as const // track 3, orderAfter = second copy of 2
+      const afterRmSecond = run(dupNoRepeat, rmSecond2)
+      let noRepeatStack = updateUndoStack([], rmSecond2, 'rm-t3', dupNoRepeat, afterRmSecond, 1000)
+      // Remove first track 2's successor (second track 2) after advancing into it? Here advance from first 2 -> second 2 with repeat off.
+      const rmFirstFollower = { type: 'removeFromQueue', entryId: dupNoRepeat.queue[0]!.id } as const
+      const afterRmFollower = run(dupNoRepeat, rmFirstFollower) // orderAfter = first copy of 2
+      let followerStack = updateUndoStack([], rmFirstFollower, 'rm-2b', dupNoRepeat, afterRmFollower, 1000)
+      const nonRepeatEnd = { type: 'trackEnded', entryId: afterRmFollower.current!.id } as const
+      const advancedNonRepeat = run(afterRmFollower, nonRepeatEnd) // advances to track 3 (repeat off)
+      expect(updateUndoStack(followerStack, nonRepeatEnd, 'end-off', afterRmFollower, advancedNonRepeat, 1100)).toBe(followerStack)
+      // Even when advancing into another copy of the same trackId (2 -> 2) with repeat off, never remap.
+      const dupEnd = { type: 'trackEnded', entryId: afterRmSecond.current!.id } as const
+      const advancedSameTrack = run(afterRmSecond, dupEnd)
+      expect(advancedSameTrack.current!.trackId).toBe(afterRmSecond.current!.trackId)
+      expect(updateUndoStack(noRepeatStack, dupEnd, 'end-same-track', afterRmSecond, advancedSameTrack, 1100)).toBe(noRepeatStack)
+
+      // Blocked current under repeat-one falls through to queue (not a repeat-one re-ID) and must NOT remap.
+      let blockedBase = run(createInitialSession(), {
+        type: 'playTracks',
+        tracks: [seed(1), seed(2), seed(3)],
+        seed: 1,
+        shuffle: false,
+      })
+      blockedBase = run(blockedBase, { type: 'setRepeat', value: 'one' })
+      const rmTrack2 = { type: 'removeFromQueue', entryId: blockedBase.queue[0]!.id } as const
+      const afterRm2 = run(blockedBase, rmTrack2)
+      let blockedStack = updateUndoStack([], rmTrack2, 'rm-b2', blockedBase, afterRm2, 1000)
+      const blockedCurrent: Session = { ...afterRm2, current: { ...afterRm2.current!, blocked: true } }
+      const blockedEnd = { type: 'trackEnded', entryId: blockedCurrent.current!.id } as const
+      const afterBlockedEnd = run(blockedCurrent, blockedEnd)
+      expect(updateUndoStack(blockedStack, blockedEnd, 'end-blocked', blockedCurrent, afterBlockedEnd, 1100)).toBe(blockedStack)
+
+      // Truly removed predecessor keeps documented front insertion without guessing across copies.
+      let goneBase = run(createInitialSession(), {
+        type: 'playTracks',
+        tracks: seeds(1, 2, 3, 2, 4),
+        seed: 1,
+        shuffle: false,
+      })
+      const predId = goneBase.queue[0]!.id // first copy of 2
+      const targetId = goneBase.queue[1]!.id // track 3 (orderAfter = predId)
+      const rmTarget = { type: 'removeFromQueue', entryId: targetId } as const
+      const afterRmTarget = run(goneBase, rmTarget)
+      let goneStack = updateUndoStack([], rmTarget, 'rm-t', goneBase, afterRmTarget, 1000)
+      const rmPred = { type: 'removeFromQueue', entryId: predId } as const
+      const afterRmPred = run(afterRmTarget, rmPred)
+      goneStack = updateUndoStack(goneStack, rmPred, 'rm-p', afterRmTarget, afterRmPred, 1050)
+      const goneShuf = run(afterRmPred, { type: 'setShuffle', value: true, seed: 3 })
+      const goneUndone = applyUndo(goneShuf, goneStack[0]!, 2000, 'u-gone')
+      if (typeof goneUndone === 'string') throw new Error(goneUndone)
+      // Predecessor genuinely gone -> front of playOrder (not after the second copy of track 2).
+      expect(goneUndone.playOrder[0]).toBe(targetId)
     })
 
     it('conservatively avoids re-queuing ambiguous pre-upgrade playedInCycle entries without skipped', () => {

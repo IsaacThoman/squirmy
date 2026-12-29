@@ -28,7 +28,7 @@ import { entriesNeedingFormat, entryUpdates, isRequester, lookupTracks, trustSee
 import { countUntil, followPlay, insertPlay, isCompleted, isSkipped, notifyPlayStart, type OpenPlay, savePlay } from './plays.js'
 import { refreshVisualizer, visualizerMembership } from './visualizer.js'
 import { guestOutputId, jams, type Guest } from './jams.js'
-import { applyUndo, fresh, pushUndo, undoStepFor } from './undo.js'
+import { applyUndo, fresh, updateUndoStack } from './undo.js'
 import { connectedDevice, connectedDeviceIds, deviceSockets, joinDevice, leaveDevice, listDevices, seeDevice, socketDevices } from './presence.js'
 import {
   createOwn, deleteStoredOwn, discardOwn, type FormatHint, loadedOwn, loadedRecord, loadedRecords, loadRecord, persist, readOwn, rebuildSessionIndex,
@@ -1416,8 +1416,7 @@ async function applyCommand(
   if (command.type === 'play' && command.playHere && next === record.session && record.session.activeDeviceId !== deviceId) {
     return ack({ ok: true, version: record.version })
   }
-  const step = next === record.session ? null : undoStepFor(command, commandId, record.session, next, now)
-  if (step) record.undo = pushUndo(record.undo, step)
+  record.undo = updateUndoStack(record.undo, command, commandId, record.session, next, now)
   if (command.type === 'seek') record.unconfirmedReadyEntryId = null
   // Something new to play starts a new count of failures, and nothing before it is undone.
   if (command.type === 'playTracks') {
@@ -1427,7 +1426,6 @@ async function applyCommand(
   }
   // The queue the edits kept for undo were made to is gone.
   if (command.type === 'playTracks' || (command.type === 'continueFrom' && next !== record.session)) {
-    record.undo = []
     resetAutoplay(record)
   }
   if (command.type === 'removeFromQueue' && next !== record.session) {
