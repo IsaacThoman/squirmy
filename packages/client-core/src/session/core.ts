@@ -429,7 +429,8 @@ function advance(s: Session, context: Context, reason: AdvanceReason): Session {
 
   if (reason === 'ended' && s.repeat === 'one' && s.current && isPlayable(s.current)) {
     // Under a fresh id, from the same list as before.
-    const again = { ...clearSkipped(s.current), id: nextId() }
+    const clean = clearSkipped(s.current)
+    const again = { ...clean, id: nextId() }
     const rank = s.playOrder.indexOf(s.current.id)
     const playOrder = rank < 0 ? s.playOrder : s.playOrder.slice()
     if (rank >= 0) playOrder[rank] = again.id
@@ -440,7 +441,7 @@ function advance(s: Session, context: Context, reason: AdvanceReason): Session {
       positionMs: 0,
       anchorAt: now,
       stalled: isPreparing(again),
-      history: [...s.history, s.current].slice(-HISTORY_LIMIT),
+      history: [...s.history, clean].slice(-HISTORY_LIMIT),
     }
   }
 

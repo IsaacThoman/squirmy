@@ -862,6 +862,67 @@ describe('reduceSession', () => {
       expect(shufUndone.queue.every(entry => entry.skipped === undefined)).toBe(true)
     })
 
+    it('preserves bypassed order and skipped marks across remove -> shuffleOn -> undo -> shuffleOff -> shuffleOn', () => {
+      const before = playing(5, { startIndex: 3 }) // playedInCycle: [1*, 2*, 3*], current: 4, queue: [5]
+      expect(trackNumbers(before.playedInCycle)).toEqual([1, 2, 3])
+      expect(before.playedInCycle.map(entry => entry.skipped)).toEqual([true, true, true])
+
+      const removeCmd = { type: 'removeFromQueue', entryId: before.playedInCycle[1]!.id } as const
+      const removed = run(before, removeCmd)
+      const step = undoStepFor(removeCmd, 'rm-bypassed', before, removed, 1000)!
+      const shuffled = run(removed, { type: 'setShuffle', value: true, seed: 5 })
+      const undone = applyUndo(shuffled, step, 2000, 'undo-bypassed')
+      if (typeof undone === 'string') throw new Error(undone)
+
+      const unshuffled = run(undone, { type: 'setShuffle', value: false, seed: 0 })
+      expect(currentTrack(unshuffled)).toBe(4)
+      expect(trackNumbers(unshuffled.playedInCycle)).toEqual([1, 2, 3])
+      expect(unshuffled.playedInCycle.map(entry => entry.skipped)).toEqual([true, true, true])
+      expect(trackNumbers(unshuffled.queue)).toEqual([5])
+      expect(unshuffled.queue.every(entry => entry.skipped === undefined)).toBe(true)
+
+      const reshuffled = run(unshuffled, { type: 'setShuffle', value: true, seed: 6 })
+      expect(currentTrack(reshuffled)).toBe(4)
+      expect(reshuffled.playedInCycle).toEqual([])
+      expect(trackNumbers(reshuffled.queue).sort((a, b) => a - b)).toEqual([1, 2, 3, 5])
+      expect(reshuffled.queue.every(entry => entry.skipped === undefined)).toBe(true)
+    })
+
+    it('does not guess across duplicate track IDs when clearHistory drops the repeat-one anchor', () => {
+      let before = run(createInitialSession(), {
+        type: 'playTracks',
+        tracks: seeds(1, 2, 3, 2, 4),
+        startIndex: 1,
+        seed: 1,
+        shuffle: false,
+      })
+      before = run(before, { type: 'setRepeat', value: 'one' })
+      const rm = { type: 'removeFromQueue', entryId: before.queue[0]!.id } as const // track 3
+      const edited = run(before, rm)
+      const step = undoStepFor(rm, 'rm-dup', before, edited, 1000)!
+      let shuffled = run(edited, { type: 'setShuffle', value: true, seed: 7 })
+      shuffled = run(shuffled, { type: 'trackEnded', entryId: shuffled.current!.id })
+
+      // With history intact, repeat-one anchor resolves to the repeated current entry and preserves exact order.
+      const undone = applyUndo(shuffled, step, 2000, 'u-dup')
+      if (typeof undone === 'string') throw new Error(undone)
+      const back = run(undone, { type: 'setShuffle', value: false, seed: 0 })
+      expect(trackNumbers(back.playedInCycle)).toEqual([1])
+      expect(back.playedInCycle.map(entry => entry.skipped)).toEqual([true])
+      expect(trackNumbers(back.queue)).toEqual([3, 2, 4])
+
+      // After clearHistory drops the predecessor id from history, undo falls back to documented front insertion
+      // rather than guessing across the later duplicate copy of track 2.
+      const cleared = run(shuffled, { type: 'clearHistory' })
+      const undoneCleared = applyUndo(cleared, step, 2000, 'u-dup-cleared')
+      if (typeof undoneCleared === 'string') throw new Error(undoneCleared)
+      expect(undoneCleared.playOrder[0]).toBe(before.queue[0]!.id)
+      const backCleared = run(undoneCleared, { type: 'setShuffle', value: false, seed: 0 })
+      expect(trackNumbers(backCleared.playedInCycle)).toEqual([3, 1])
+      expect(backCleared.playedInCycle.map(entry => entry.skipped)).toEqual([true, true])
+      expect(trackNumbers(backCleared.queue)).toEqual([2, 4])
+    })
+
     it('conservatively avoids re-queuing ambiguous pre-upgrade playedInCycle entries without skipped', () => {
       // Simulate a pre-upgrade stored session whose playedInCycle entries have no `skipped` field and are not in history.
       const base = playing(6, { startIndex: 2 })

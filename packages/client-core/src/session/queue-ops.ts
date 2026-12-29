@@ -1,4 +1,4 @@
-import type { QueueEntry, QueueLengths, QueueListName, QueueOp, QueueOpItem, SessionQueue } from '@squirmy/contracts'
+import type { QueueEntry, QueueEntryRef, QueueLengths, QueueListName, QueueOp, QueueOpItem, SessionQueue } from '@squirmy/contracts'
 
 /**
  * Past any of these a queue change goes out whole (`session:queue`) rather than as
@@ -260,7 +260,7 @@ export function diffQueue(previous: SessionQueue, next: SessionQueue, limits: Qu
         const want = after[at] as QueueEntry
         const have = current[at] as QueueEntry
         if (have !== want && !sameEntry(have, want)) {
-          if (!push({ op: 'patch', list, at, entry: itemOf(want, entries) as QueueEntry | { ref: string } })) return null
+          if (!push({ op: 'patch', list, at, entry: itemOf(want, entries) as QueueEntry | QueueEntryRef })) return null
         }
       }
     }

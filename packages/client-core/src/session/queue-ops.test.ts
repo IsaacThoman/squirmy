@@ -172,6 +172,55 @@ describe('diffQueue and applyQueueOps', () => {
     })).toBe(false)
   })
 
+  it('diffs in-place skipped changes with a skipped ref patch and stays mixed-version compatible', () => {
+    const base = splitSession(run(createInitialSession(), { type: 'playTracks', tracks: seeds(4), startIndex: 2, seed: 1, shuffle: false }, 0)).queue
+    const clearedFirst = { ...base, playedInCycle: [{ ...base.playedInCycle[0]! }, base.playedInCycle[1]!] }
+    delete clearedFirst.playedInCycle[0]!.skipped
+    const ops = diffQueue(base, clearedFirst, QUEUE_OPS_LIMITS)
+    expect(ops).toEqual([{ op: 'patch', list: 'playedInCycle', at: 0, entry: { ref: base.playedInCycle[0]!.id, skipped: false } }])
+    const wire = JSON.parse(JSON.stringify({ version: 2, queueVersion: 2, baseQueueVersion: 1, scope: { type: 'shared' }, lengths: queueLengths(clearedFirst), ops }))
+    expect(isValidSessionQueueOps(wire)).toBe(true)
+    const parsed = SessionQueueOps.parse(wire)
+    expect(applyQueueOps(base, parsed.ops, parsed.lengths)).toEqual(clearedFirst)
+
+    // Old server -> new client: plain refs and entries without `skipped` validate and apply cleanly.
+    const legacyBase = {
+      ...base,
+      playedInCycle: base.playedInCycle.map(({ skipped: _skipped, ...rest }) => rest),
+    }
+    const oldServerOps: QueueOp[] = [
+      { op: 'splice', list: 'queue', at: 0, remove: 0, insert: [{ ref: legacyBase.playedInCycle[0]!.id }] },
+      { op: 'splice', list: 'playedInCycle', at: 0, remove: 1, insert: [] },
+    ]
+    const oldServerLengths = { ...queueLengths(legacyBase), queue: legacyBase.queue.length + 1, playedInCycle: legacyBase.playedInCycle.length - 1 }
+    const oldServerWire = { version: 2, queueVersion: 2, baseQueueVersion: 1, scope: { type: 'shared' }, lengths: oldServerLengths, ops: oldServerOps }
+    expect(isValidSessionQueueOps(oldServerWire)).toBe(true)
+    expect(applyQueueOps(legacyBase, oldServerOps, oldServerLengths)?.queue[0]?.skipped).toBeUndefined()
+
+    // New server -> old client: stripping `skipped` from QueueEntryRef (as an older client ignoring unknown keys does)
+    // still resolves refs and matches lengths, and any stale skipped marker left on `queue` is stripped if later played.
+    const started = run(createInitialSession(), { type: 'playTracks', tracks: seeds(6), startIndex: 2, seed: 1, shuffle: false }, 0)
+    const shuffled = run(started, { type: 'setShuffle', value: true, seed: 7 })
+    const shuffleOps = diffQueue(splitSession(started).queue, splitSession(shuffled).queue, QUEUE_OPS_LIMITS)!
+    const oldClientOps = shuffleOps.map((op): QueueOp => {
+      if (op.op === 'splice') {
+        return { ...op, insert: op.insert.map(item => (typeof item === 'object' && 'ref' in item ? { ref: item.ref } : item)) }
+      }
+      return op
+    })
+    const oldClientQueue = applyQueueOps(splitSession(started).queue, oldClientOps, queueLengths(splitSession(shuffled).queue))
+    expect(oldClientQueue).not.toBeNull()
+    expect(queueLengths(oldClientQueue!)).toEqual(queueLengths(splitSession(shuffled).queue))
+    // Even if an upgraded client resumes offline from that saved queue with a stale skipped flag on `queue`, playing clears it.
+    let resumed: Session = { ...shuffled, ...oldClientQueue! }
+    while (resumed.queue.length > 0) {
+      resumed = run(resumed, { type: 'next' })
+      expect(resumed.current?.skipped).toBeUndefined()
+      expect(resumed.history.every(entry => entry.skipped === undefined)).toBe(true)
+      expect(resumed.playedInCycle.every(entry => entry.skipped === undefined)).toBe(true)
+    }
+  })
+
   it('carries the songs queued by hand as their own list', () => {
     const session = run(createInitialSession(), { type: 'playTracks', tracks: seeds(10), seed: 1 }, 0)
     const added = run(session, { type: 'enqueue', tracks: seeds(2, 50), placement: 'last' })

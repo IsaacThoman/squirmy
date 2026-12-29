@@ -468,14 +468,18 @@ private func advance(_ s: Session, _ context: ReduceContext, _ reason: AdvanceRe
 
   if reason == .ended, s.repeat == .one, let current = s.current, current.isPlayable {
     // Under a fresh id, from the same list as before.
-    var again = clearSkipped(current)
+    let clean = clearSkipped(current)
+    var again = clean
     again.id = context.nextId()
     var next = s
     next.current = again
+    if let rank = s.playOrder.firstIndex(of: current.id) {
+      next.playOrder[rank] = again.id
+    }
     next.positionMs = 0
     next.anchorAt = now
     next.stalled = isPreparing(again)
-    next.queue.history.append(current)
+    next.queue.history.append(clean)
     if next.history.count > historyLimit { next.queue.history.removeFirst(next.history.count - historyLimit) }
     return next
   }
@@ -496,7 +500,6 @@ private func advance(_ s: Session, _ context: ReduceContext, _ reason: AdvanceRe
     return next
   }
   let queue: [QueueEntry] = []
-  let playOrder: [String] = []
 
   if s.repeat == .all {
     // The context comes round again; what was queued by hand is not part of it.
@@ -523,7 +526,7 @@ private func advance(_ s: Session, _ context: ReduceContext, _ reason: AdvanceRe
     var next = startEntry(s, s.autoplayQueue[suggested], now, playing: playing, fromManual: false)
     next.manual = manual
     next.upcoming = queue
-    next.playOrder = playOrder
+    next.playOrder = []
     next.autoplayQueue = Array(s.autoplayQueue[(suggested + 1)...])
     return next
   }
@@ -532,7 +535,7 @@ private func advance(_ s: Session, _ context: ReduceContext, _ reason: AdvanceRe
   var next = s
   next.manual = manual
   next.upcoming = queue
-  next.playOrder = playOrder
+  // Stopping in place keeps the context. Shuffle off still needs the last song's rank.
   next.playing = false
   if isPreparing(current) { return next }
   next.positionMs = reason == .failed ? 0 : (current.durationMs > 0 ? Double(current.durationMs) : positionAt(s, now))

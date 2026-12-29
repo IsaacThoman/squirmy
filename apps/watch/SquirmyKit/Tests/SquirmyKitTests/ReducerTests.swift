@@ -740,6 +740,51 @@ struct ReduceSessionTests {
       let encodedHeard = try String(decoding: JSONEncoder().encode(withSkipped.current!), as: UTF8.self)
       #expect(!encodedHeard.contains("\"skipped\""))
     }
+
+    @Test("repeat one keeps the current track's playOrder slot while shuffled")
+    func repeatOneKeepsPlayOrderSlot() {
+      var session = run(playing(6, shuffle: true, seed: 5), .setRepeat(.one))
+      session = run(session, .next)
+      session = run(session, .next)
+      let at = currentTrack(session)!
+      let beforeOrder = session.playOrder
+      let beforeRank = beforeOrder.firstIndex(of: session.current!.id)!
+
+      session = run(session, .trackEnded(entryId: session.current!.id))
+      session = run(session, .trackEnded(entryId: session.current!.id))
+      #expect(session.playOrder.count == beforeOrder.count)
+      #expect(session.playOrder[beforeRank] == session.current!.id)
+      #expect(session.current?.skipped == nil)
+      #expect(session.history.allSatisfy { $0.skipped == nil })
+
+      let unshuffled = run(session, .setShuffle(false, seed: 0))
+      #expect(currentTrack(unshuffled) == at)
+      #expect(trackNumbers(unshuffled.upcoming) == range(at + 1, 6))
+      #expect(trackNumbers(unshuffled.playedInCycle) == range(1, at - 1))
+    }
+
+    @Test("stopping at the end of a shuffled queue retains playOrder for shuffle off, while entering autoplay clears it")
+    func endOfShuffledQueueRetainsPlayOrderUntilAutoplay() {
+      var session = run(playing(4, shuffle: true, seed: 3), .setAutoplay(false))
+      while !session.upcoming.isEmpty {
+        session = run(session, .trackEnded(entryId: session.current!.id))
+      }
+      let lastTrack = currentTrack(session)!
+      let stopped = run(session, .trackEnded(entryId: session.current!.id))
+      #expect(!stopped.playing)
+      #expect(!stopped.playOrder.isEmpty)
+      let unshuffled = run(stopped, .setShuffle(false, seed: 0))
+      #expect(currentTrack(unshuffled) == lastTrack)
+      #expect(trackNumbers(unshuffled.upcoming) == range(lastTrack + 1, 4))
+      #expect(trackNumbers(unshuffled.playedInCycle) == range(1, lastTrack - 1))
+
+      // Entering autoplay clears playOrder.
+      var withAutoplay = run(session, .setAutoplay(true))
+      withAutoplay = run(withAutoplay, .setAutoplayQueue(seeds(50, 51)))
+      let enteredAutoplay = run(withAutoplay, .trackEnded(entryId: withAutoplay.current!.id))
+      #expect(currentTrack(enteredAutoplay) == 50)
+      #expect(enteredAutoplay.playOrder.isEmpty)
+    }
   }
 
   @Suite("updateTracks")
