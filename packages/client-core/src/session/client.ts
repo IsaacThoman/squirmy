@@ -576,7 +576,9 @@ export class SessionClient {
     if ((parsed.type === 'playTracks' || parsed.type === 'continueFrom') && parsed.context) {
       pending.settled = this.onCollectionPlay?.(parsed.context)
     }
-    this.recompute(parsed.type === 'seek', appended)
+    // A restart can look like an echo of the original zero anchor. Always seek on request.
+    const seek = parsed.type === 'seek' || (parsed.type === 'previous' && parsed.restart !== false)
+    this.recompute(seek, appended)
     this.flush()
     return commandId
   }

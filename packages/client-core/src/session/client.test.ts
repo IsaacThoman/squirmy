@@ -2308,6 +2308,18 @@ describe('SessionClient engine', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(trackOf(client.getSnapshot().session.current)).toBe(2)
     expect(client.getSnapshot().session.positionMs).toBe(0)
+    expect(engine.getStatus().positionMs).toBe(0)
+  })
+
+  it('restarts the first song from ⏮ even within the drift tolerance, unless restart is disabled', async () => {
+    const { client, engine } = await playingHere()
+    await vi.advanceTimersByTimeAsync(250)
+    client.dispatch({ type: 'previous', restart: false })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(engine.getStatus().positionMs).toBe(250)
+    client.dispatch({ type: 'previous' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(engine.getStatus().positionMs).toBe(0)
   })
 
   it('keeps the gain of what plays when descriptors are forgotten', async () => {
