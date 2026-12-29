@@ -256,6 +256,11 @@ class AudioEngineModule internal constructor(
         }
       }
     }
+    Function("clearPendingMediaResume") { requestId: String ->
+      val existing = attached ?: AndroidAudioEngine.existing() ?: return@Function Unit
+      main.post { existing.clearPendingResume(requestId) }
+      Unit
+    }
     Function("takeActivityResume") {
       val existing = AndroidAudioEngine.existing() ?: return@Function null
       if (!existing.hasPendingActivityResume()) return@Function null
