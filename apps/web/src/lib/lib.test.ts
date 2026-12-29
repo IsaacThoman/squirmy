@@ -120,6 +120,25 @@ describe('tab devices', () => {
     expect(claim).toMatchObject({ status: 'fulfilled', value: tab })
   })
 
+  it('stops looking for a free tab when the browser denies access to Web Locks', async () => {
+    const previous = Object.getOwnPropertyDescriptor(navigator, 'locks')
+    // Let the second request succeed so a regression fails without looping forever.
+    const request = vi.fn(async (name: string, _options: LockOptions, callback: (lock: Lock) => unknown) =>
+      callback({ name, mode: 'exclusive' })).mockRejectedValueOnce(new DOMException('Access denied', 'SecurityError'))
+    Object.defineProperty(navigator, 'locks', { value: { request }, configurable: true })
+    try {
+      vi.resetModules()
+      const { claimTabDevice: freshClaim, webDevice } = await import('./device')
+      const tab = await freshClaim()
+      expect(request).toHaveBeenCalledOnce()
+      expect(tab).toEqual({ device: webDevice(), slot: 1 })
+      expect(await freshClaim()).toBe(tab)
+    } finally {
+      if (previous) Object.defineProperty(navigator, 'locks', previous)
+      else Reflect.deleteProperty(navigator, 'locks')
+    }
+  })
+
   it('claims slot 2 immediately without waiting on new tabs, and only waits on reloads', async () => {
     const navSpy = vi.spyOn(performance, 'getEntriesByType')
     const seen: { name: string; options: LockOptions }[] = []

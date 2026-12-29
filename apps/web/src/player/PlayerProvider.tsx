@@ -87,11 +87,14 @@ function couldNotPlay(title: string | undefined, detail?: string): PlaybackNotic
 }
 
 /**
- * What happens when this tab cannot play the current song: the song the listener just picked
- * stays, paused, and the player says why (pressing Play tries again); any other is skipped,
- * as continuous playback goes on.
+ * Pause on a song the listener picked and skip failures during continuous playback.
+ * A load or decode can fail after another device paused the song. Leave it in place
+ * then, as Next would start playback again.
  */
-function failCurrent(client: SessionClient, status: StatusLine, picked: Picked, entryId: string, title: string | undefined, why?: string) {
+function failCurrent(client: SessionClient, status: StatusLine, picked: Picked, store: TrackStore, entryId: string, why?: string) {
+  const { session, isActiveDevice } = client.getSnapshot()
+  if (!isActiveDevice || !session.playing || session.current?.id !== entryId) return
+  const title = store.get(session.current.trackId, session.current.albumId)?.title
   if (picked.is(entryId)) {
     status.show({ ...couldNotPlay(title, why), tone: 'error', key: STOP_STATUS })
     client.dispatch({ type: 'pause' })
@@ -165,8 +168,8 @@ function createSession(api: ApiClient, socket: SquirmySocket | null, external: E
       // A failure that may pass is retried by the client. A track the server refused to stream
       // (gone, or not allowed) is told once and skipped, as one the browser cannot play.
       onLoadError: (entry, error, willRetry) => {
-        if (willRetry || client.getSnapshot().session.current?.id !== entry.id) return
-        failCurrent(client, status, picked, entry.id, store.get(entry.trackId, entry.albumId)?.title, error instanceof ApiError && error.code === 'offline_missing' ? error.message : undefined)
+        if (willRetry) return
+        failCurrent(client, status, picked, store, entry.id, error instanceof ApiError && error.code === 'offline_missing' ? error.message : undefined)
       },
     },
   })
@@ -603,11 +606,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         })
       },
       queueEntry: (entryId, track, placement) => {
-        const before = latest().queue.manual.length
-        const result = self.enqueue([track], placement)
-        // The song leaves its own list once it is in Next in queue, rather than playing twice.
-        if (latest().queue.manual.length > before) dispatch({ type: 'removeFromQueue', entryId })
-        return result
+        if (!playable(track)) return Promise.resolve(false)
+        const { manual, queue, autoplayQueue } = latest().queue
+        // Another device may have moved the entry while the menu was open.
+        const fromAutoplay = autoplayQueue.some(entry => entry.id === entryId)
+        if (!fromAutoplay && !queue.some(entry => entry.id === entryId)) return Promise.resolve(false)
+        if (fromAutoplay && !hasRoom(1)) return Promise.resolve(false)
+        const next = placement === 'next'
+        const message = next ? `“${track.title}” plays next` : `Added “${track.title}” to the queue`
+        undoable({ type: 'moveInQueue', entryId, toList: 'manual', toIndex: next ? 0 : manual.length }, message)
       },
       playEntry: entryId => {
         const { queue: lists } = latest()
@@ -873,13 +880,11 @@ function useFreshSummaries(client: SessionClient, store: TrackStore, socket: Squ
   }, [socket, store])
 }
 
-/** A track the browser cannot play (gone, or a format it refuses) is reported and skipped, unless it was just picked. */
+/** Handle decode failures the same way as a stream the server refused. */
 function useEngineErrors(engine: BrowserEngine, client: SessionClient, store: TrackStore, status: StatusLine, picked: Picked) {
   useEffect(() => engine.subscribe(event => {
     if (event.type !== 'error' || event.message === AUDIO_BLOCKED_MESSAGE) return
-    const { session, isActiveDevice } = client.getSnapshot()
-    if (!isActiveDevice || session.current?.id !== event.entryId) return
-    failCurrent(client, status, picked, session.current.id, store.get(session.current.trackId, session.current.albumId)?.title, event.message)
+    failCurrent(client, status, picked, store, event.entryId, event.message)
   }), [engine, client, store, status, picked])
 }
 
