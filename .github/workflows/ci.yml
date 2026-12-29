@@ -66,7 +66,7 @@ jobs:
             apps/web/dist
             adapters/*/dist
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
           compression-level: 1
 
   docs:
@@ -325,10 +325,16 @@ jobs:
           npm rebuild electron esbuild electron-winstaller
 
       - name: Download prebuilt shared packages
+        id: prebuilt_packages
+        continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: server-app-dist
           path: .
+
+      - name: Build shared packages (fallback)
+        if: steps.prebuilt_packages.outcome != 'success'
+        run: npm run build:packages
 
       - name: Validate release credentials
         if: matrix.platform == 'macOS'
@@ -412,7 +418,7 @@ jobs:
             echo "Semantic-release produced an invalid version: ${RELEASE_VERSION}" >&2
             exit 1
           fi
-          npm version "${RELEASE_VERSION}" --workspace @squirmy/desktop --no-git-tag-version
+          npm version "${RELEASE_VERSION}" --workspace @squirmy/desktop --no-git-tag-version --no-workspaces-update
           npm run make -w @squirmy/desktop -- --arch=${{ matrix.arch }}
 
       - name: Verify signed application
@@ -525,13 +531,6 @@ jobs:
           dotnet-version: '8.0.x'
           architecture: x64
 
-      - name: Cache Windows signing tools
-        if: matrix.platform == 'Windows'
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: C:\squirmy-artifact-signing
-          key: windows-signing-tools-${{ hashFiles('.github/scripts/setup-windows-signing.ps1') }}
-
       - name: Prepare Windows signing tools
         if: matrix.platform == 'Windows'
         timeout-minutes: 10
@@ -581,7 +580,7 @@ jobs:
           if ($env:RELEASE_VERSION -notmatch '^\d+\.\d+\.\d+$') {
             throw "Semantic-release produced an invalid version: $env:RELEASE_VERSION"
           }
-          npm version $env:RELEASE_VERSION --workspace @squirmy/desktop --no-git-tag-version
+          npm version $env:RELEASE_VERSION --workspace @squirmy/desktop --no-git-tag-version --no-workspaces-update
           npm run make -w @squirmy/desktop -- --platform=win32 --arch=${{ matrix.arch }}
 
       - name: Verify signed Windows application and installer

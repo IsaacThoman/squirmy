@@ -208,6 +208,13 @@ async function downloadCached(spec, cacheDir, cacheKey) {
   return destPath
 }
 
+export async function settleAllOrThrow(promises) {
+  const results = await Promise.allSettled(promises)
+  const rejected = results.find((result) => result.status === 'rejected')
+  if (rejected) throw rejected.reason
+  return results.map((result) => result.value)
+}
+
 function runAsync(cmd, args, options = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
@@ -846,13 +853,13 @@ async function stageBinaries({ target, targetInfo, versions, outDir, cacheDir, u
         copyExecutable(fpSrc, ffprobeOut, targetInfo.windows)
         return
       }
-      const [ffArchive, fpArchive] = await Promise.all([
+      const [ffArchive, fpArchive] = await settleAllOrThrow([
         downloadCached(spec.ffmpeg, cacheDir, `ffmpeg-${versions.ffmpeg.version}-${target}.zip`),
         downloadCached(spec.ffprobe, cacheDir, `ffprobe-${versions.ffmpeg.version}-${target}.zip`),
       ])
       const ffDir = path.join(workDir, 'ffmpeg-bin')
       const fpDir = path.join(workDir, 'ffprobe-bin')
-      await Promise.all([extractArchiveAsync(ffArchive, ffDir), extractArchiveAsync(fpArchive, fpDir)])
+      await settleAllOrThrow([extractArchiveAsync(ffArchive, ffDir), extractArchiveAsync(fpArchive, fpDir)])
       const ffSrc = findFileRecursive(ffDir, (_f, n) => n === exeName('ffmpeg', targetInfo.windows))
       const fpSrc = findFileRecursive(fpDir, (_f, n) => n === exeName('ffprobe', targetInfo.windows))
       if (!ffSrc || !fpSrc) throw new Error('Could not locate extracted ffmpeg or ffprobe binary')
@@ -891,17 +898,19 @@ async function stageBinaries({ target, targetInfo, versions, outDir, cacheDir, u
           })()
         : Promise.resolve(null)
 
-      const localPg = useLocal ? detectLocalPostgres() : null
-      if (localPg) {
-        console.log(`  [local] postgres <- ${localPg.binDir}`)
-        copyPostgresTree(path.dirname(localPg.binDir), pgOutDir, targetInfo, {
-          binDir: localPg.binDir,
-          libDir: localPg.libDir,
-          shareDir: localPg.shareDir,
-          dereference: true,
-        })
-        if (localPg.version) detectedPgVersion = localPg.version
-      } else {
+      const pgPromise = (async () => {
+        const localPg = useLocal ? detectLocalPostgres() : null
+        if (localPg) {
+          console.log(`  [local] postgres <- ${localPg.binDir}`)
+          copyPostgresTree(path.dirname(localPg.binDir), pgOutDir, targetInfo, {
+            binDir: localPg.binDir,
+            libDir: localPg.libDir,
+            shareDir: localPg.shareDir,
+            dereference: true,
+          })
+          if (localPg.version) detectedPgVersion = localPg.version
+          return
+        }
         const spec = versions.postgres.targets[target]
         const archivePath = await downloadCached(spec, cacheDir)
         const pgExtractDir = path.join(workDir, 'pg-root')
@@ -919,16 +928,18 @@ async function stageBinaries({ target, targetInfo, versions, outDir, cacheDir, u
         if (!initdbPath) throw new Error(`Could not locate ${initdbName} inside ${archivePath}`)
         const pgSrcRoot = path.dirname(path.dirname(initdbPath))
         copyPostgresTree(pgSrcRoot, pgOutDir, targetInfo)
-      }
+      })()
 
-      const vc = await vcPromise
+      // Wait for both Postgres and vcruntime to settle so failure in one never leaves
+      // the sibling extractor running during workDir cleanup or triggers unhandledRejection.
+      const [, vc] = await settleAllOrThrow([pgPromise, vcPromise])
       if (vc) {
         copyVcRuntimeDlls(vc.vcExtractDir, path.join(pgOutDir, 'bin'), vc.vcSpec)
         console.log(`  [vcruntime] staged ${vc.vcSpec.dlls.join(', ')} (${versions.vcruntime.version}) into postgres/bin`)
       }
     }
 
-    await Promise.all([stageNode(), stageFfmpeg(), stageFpcalc(), stagePostgresAndVcRuntime()])
+    await settleAllOrThrow([stageNode(), stageFfmpeg(), stageFpcalc(), stagePostgresAndVcRuntime()])
   } finally {
     rmSync(workDir, { recursive: true, force: true })
   }
