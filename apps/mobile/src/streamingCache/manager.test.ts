@@ -1137,7 +1137,8 @@ describe('StreamingCache with the native engine', () => {
     deferred2.resolve(track(2));
     await settle();
     expect(index.row(2)).toBeUndefined();
-    expect(files.audio()).toEqual([]);
+    // A cancelled summary must not start a cover download either.
+    expect(files.disk.size).toBe(0);
 
     // 3) An adoption paused on track metadata lookup is also cancelled by recheckAll().
     const deferred3 = Promise.withResolvers<TrackSummary>();
@@ -1149,7 +1150,7 @@ describe('StreamingCache with the native engine', () => {
     deferred3.resolve(track(3));
     await settle();
     expect(index.row(3)).toBeUndefined();
-    expect(files.audio()).toEqual([]);
+    expect(files.disk.size).toBe(0);
   });
 
   it('scopes native stream keys by account and clears the native cache on clear() and forgetAccount()', async () => {
