@@ -6,7 +6,7 @@
 //   node packaging/macos/verify-macho-arch.mjs --arch <arm64|x64|x86_64> <path> [more ...]
 
 import { execFileSync } from 'node:child_process'
-import { closeSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from 'node:fs'
+import { closeSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -18,14 +18,10 @@ const THIN_MACHO_MAGICS = new Set([
   0xcffaedfe, // MH_CIGAM_64
 ])
 
+// Universal Mach-O fat headers are always stored big-endian on disk (FAT_MAGIC / FAT_MAGIC_64).
 const FAT_MACHO_BE_MAGICS = new Set([
   0xcafebabe, // FAT_MAGIC (shares 4-byte prefix with Java .class files)
   0xcafebabf, // FAT_MAGIC_64
-])
-
-const FAT_MACHO_LE_MAGICS = new Set([
-  0xbebafeca, // FAT_CIGAM
-  0xbfbafeca, // FAT_CIGAM_64
 ])
 
 // Universal Mach-O binaries contain a small number of architecture slices, whereas
@@ -60,10 +56,6 @@ export function isMachOFile(filePath) {
       const nfatArch = buf.readUInt32BE(4)
       return nfatArch >= 1 && nfatArch <= MAX_FAT_ARCH_SLICES
     }
-    if (FAT_MACHO_LE_MAGICS.has(magic)) {
-      const nfatArch = buf.readUInt32LE(4)
-      return nfatArch >= 1 && nfatArch <= MAX_FAT_ARCH_SLICES
-    }
     return false
   } catch {
     return false
@@ -75,7 +67,7 @@ export function isMachOFile(filePath) {
 function collectMachOFiles(targetPath, out, isRoot) {
   let stat
   try {
-    stat = lstatSync(targetPath)
+    stat = isRoot ? statSync(targetPath) : lstatSync(targetPath)
   } catch (err) {
     if (err && typeof err === 'object' && err.code === 'ENOENT') {
       if (isRoot) throw new Error(`Path does not exist: ${targetPath}`, { cause: err })
@@ -83,7 +75,7 @@ function collectMachOFiles(targetPath, out, isRoot) {
     }
     throw err
   }
-  if (stat.isSymbolicLink()) return
+  if (!isRoot && stat.isSymbolicLink()) return
   if (stat.isFile()) {
     if (isMachOFile(targetPath)) out.push(targetPath)
     return
