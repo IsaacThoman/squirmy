@@ -20,7 +20,7 @@ import { startRealtime } from '../../realtime/index.js'
 import { body, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum } from '../../test/factories.js'
-import { attachFetchGate, cleanupAcquisitionWork, createFetchGate, flushSocket, type FetchGate } from '../../test/mock-sync.js'
+import { attachFetchGate, cleanupAcquisitionWork, flushSocket, type FetchGate } from '../../test/mock-sync.js'
 import { listenRealtime } from '../../test/realtime.js'
 import { OUTAGE_REASON } from '../acquisition/health.js'
 import { acquisitionModule } from '../acquisition/index.js'
@@ -90,19 +90,15 @@ describe('sessions with on-demand tracks', () => {
     Object.assign(mock.settings, { beforeFetch: undefined, has: () => true, fail: false, delayMs: 0, busyTimes: 0, rateLimitedTimes: 0 })
   }
 
-  afterEach(async (ctx) => {
+  afterEach(async () => {
     for (const device of devices.splice(0)) {
       device.client.dispose()
       device.socket.disconnect()
     }
     await sessionsModule.stop!()
-    // Clean up held fetch gates and any failed test's in-flight work before restoring settings
+    // Drain held gates and any in-flight prefetches or outage jobs before restoring settings
     // so neither newly-woken tone synthesis nor deferred retries leak into the next test.
-    if (gates.length > 0 || ctx.task.result?.state === 'fail') {
-      await cleanupAcquisitionWork({ mock, gates, restoreSettings: resetMockSettings })
-    } else {
-      resetMockSettings()
-    }
+    await cleanupAcquisitionWork({ mock, gates, restoreSettings: resetMockSettings })
     // Nor may the server still count it failing (acquisition/health.ts): each test starts
     // from a provider that delivers, as a test that fails it would otherwise depend on
     // whether the one before ended an outage.
@@ -436,7 +432,7 @@ describe('sessions with on-demand tracks', () => {
   it('fetches the current entry and the next five, in queue order', async () => {
     // Hold deliveries so nothing finishes and moves the queue while the jobs are counted.
     const album = await remoteAlbum(13, (index) => `Queued ${index + 1}`)
-    holdFetch((item) => item.kind === 'recording' && item.recording.title.startsWith('Queued '))
+    holdFetch()
     const phone = await device(await signIn({ canAcquire: true }))
     play(phone, album)
     await eventually(async () => expect((await jobsFor(album.ids)).map((job) => job.recordingId)).toEqual(album.ids.slice(0, 6)), 10_000)
@@ -446,7 +442,7 @@ describe('sessions with on-demand tracks', () => {
     expect(phone.client.getSnapshot().session.current).toMatchObject({ trackId: album.ids[0], state: 'preparing' })
   }, 30_000)
 
-  it('fetches ahead and pauses on an outage in a detached device\'s own session, telling that device alone', async () => {
+  it('fetches the current entry and the next five in a detached device\'s own session', async () => {
     const user = await signIn({ canAcquire: true })
     const laptop = await device(user)
     const phone = await device(user)
@@ -454,42 +450,24 @@ describe('sessions with on-demand tracks', () => {
 
     // Five ahead, as in the shared session.
     const ahead = await remoteAlbum(13, (index) => `Detached ${index + 1}`)
-    const isDetached = (item: Parameters<MockProvider['settings']['has']>[0]) =>
-      item.kind === 'recording' && item.recording.title.startsWith('Detached ')
-    const aheadGate = holdFetch(isDetached)
+    holdFetch()
     play(phone, ahead)
     await eventually(async () => expect((await jobsFor(ahead.ids)).map((job) => job.recordingId)).toEqual(ahead.ids.slice(0, 6)), 10_000)
     await backgroundSettled()
+    await flushSocket(phone.socket)
     expect((await jobsFor(ahead.ids)).map((job) => job.recordingId)).toEqual(ahead.ids.slice(0, 6))
+    expect(laptop.client.getSnapshot().session.current).toBeNull()
+  }, 30_000)
 
-    // Hold Phase 2's album while Phase 1's detached jobs are ended and drained so late
-    // `ahead` fetches cannot synthesize tones or contaminate Phase 2's provider outage count.
-    const album = await remoteAlbum(20, (index) => `Outage ${index + 1}`)
-    const albumGate = createFetchGate((item) => item.kind === 'recording' && item.recording.title.startsWith('Outage '))
-    gates.push(albumGate)
-    mock.settings.beforeFetch = (item, context) => {
-      if (isDetached(item)) return Promise.reject(new Error('Detached phase fetch discarded'))
-      return albumGate.beforeFetch(item, context)
-    }
-    play(phone, album)
-    await eventually(() => expect(phone.client.getSnapshot().session.current?.trackId).toBe(album.ids[0]), 5_000)
+  it('pauses on an outage in a detached device\'s own session, telling that device alone', async () => {
+    const user = await signIn({ canAcquire: true })
+    const laptop = await device(user)
+    const phone = await device(user)
+    expect(await phone.client.detach()).toEqual({ ok: true })
 
-    await cleanupAcquisitionWork({
-      mock,
-      gates: [aheadGate],
-      recordingIds: ahead.ids,
-      rejectMatch: isDetached,
-    })
-    const aheadIdx = gates.indexOf(aheadGate)
-    if (aheadIdx >= 0) gates.splice(aheadIdx, 1)
-    await db.update(acquisitionProviders).set({ failingSince: null, failingRecordings: [], lastError: null })
-
-    mock.settings.beforeFetch = (item) => {
-      if (isDetached(item)) return Promise.reject(new Error('Detached phase fetch discarded'))
-    }
     mock.settings.fail = true
-    albumGate.release()
-
+    const album = await remoteAlbum(20, (index) => `Outage ${index + 1}`)
+    play(phone, album)
     await eventually(() => expect(phone.client.getSnapshot().session).toMatchObject({ playing: false, current: { state: 'failed' } }))
     const current = phone.client.getSnapshot().session.current!
     await eventually(() => expect(phone.events.filter((event) => event.type === 'playback.unavailable')).toEqual([{ type: 'playback.unavailable', trackId: current.trackId, kind: 'outage', reason: OUTAGE_REASON }]))
@@ -500,7 +478,7 @@ describe('sessions with on-demand tracks', () => {
   it('re-requests a preparing track when play is pressed again after its file arrives without an outcome', async () => {
     // Hold the provider so the track stays in `preparing` while marked as already requested.
     const album = await remoteAlbum(1, () => 'Missed Outcome')
-    holdFetch((item) => item.kind === 'recording' && item.recording.title === 'Missed Outcome')
+    holdFetch()
     const phone = await device(await signIn({ canAcquire: true }))
     play(phone, album)
     await eventually(async () => expect((await jobsFor(album.ids)).length).toBe(1), 10_000)

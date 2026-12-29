@@ -9,7 +9,7 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { acquisitionJobs, acquisitionMisses, albumArtists, albums, artists, externalIds, imports, likes, mediaFiles, recordingArtists, recordings, releases, releaseTracks } from '../../database/schema.js'
+import { acquisitionJobs, acquisitionMisses, acquisitionProviders, albumArtists, albums, artists, externalIds, imports, likes, mediaFiles, recordingArtists, recordings, releases, releaseTracks } from '../../database/schema.js'
 import { drainJobs, jobs, startJobs, stopJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -17,7 +17,7 @@ import { creditKey, matchKey } from '../../lib/text.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
-import { attachFetchGate, cleanupAcquisitionWork, withFetchGate, type FetchGate } from '../../test/mock-sync.js'
+import { attachFetchGate, cleanupAcquisitionWork, type FetchGate } from '../../test/mock-sync.js'
 import { resolveOne } from '../catalog/redirects.js'
 import { importsModule } from '../imports/index.js'
 import { libraryModule } from '../library/index.js'
@@ -109,8 +109,12 @@ describe('acquired tracks and their album', () => {
     resetMockSettings()
   })
   afterEach(async (ctx) => {
-    if (gates.length > 0 || ctx.task.result?.state === 'fail') {
+    const failed = ctx.task.result?.state === 'fail'
+    if (gates.length > 0 || failed) {
       await cleanupAcquisitionWork({ mock, gates, restoreSettings: resetMockSettings })
+      if (failed) {
+        await db.update(acquisitionProviders).set({ failingSince: null, failingRecordings: [], lastError: null })
+      }
     } else {
       resetMockSettings()
     }
@@ -251,11 +255,10 @@ describe('acquired tracks and their album', () => {
       const album = await createAlbum({ title: `Side By Side ${newId()}`, tracks: [{ title: 'Left', durationMs: 3000 }, { title: 'Right', durationMs: 2000 }, { title: 'Middle', durationMs: 2000 }] })
       const ids = album.tracks.slice(0, 2).map((track) => track.recordingId)
       const gate = holdFetch()
-      await withFetchGate(gate, async () => {
-        await Promise.all(ids.map(async (id) => body(await app.inject({ method: 'POST', url: `/api/v1/tracks/${id}/acquire?albumId=${album.albumId}`, headers: fan.headers }), AcquireResponse, 202)))
-        // Hold both fetches until both have entered the provider so their deliveries overlap deterministically.
-        await gate.waitEntered(2)
-      })
+      await Promise.all(ids.map(async (id) => body(await app.inject({ method: 'POST', url: `/api/v1/tracks/${id}/acquire?albumId=${album.albumId}`, headers: fan.headers }), AcquireResponse, 202)))
+      // Hold both fetches until both have entered the provider so their deliveries overlap deterministically.
+      await gate.waitEntered(2)
+      gate.release()
       for (const id of ids) await settle(id)
       for (const id of ids) expect((await jobsFor(id)).at(-1)).toMatchObject({ status: 'completed', error: null })
       expect((await albumsWithFiles(album.artist.id)).map((item) => [item.id, item.trackCount, item.ownedTrackCount])).toEqual([[album.albumId, 3, 2]])
@@ -437,25 +440,19 @@ describe('acquired tracks and their album', () => {
         peak = Math.max(peak, row!.count)
         return row!.count
       }
-      let gatedFirst = false
-      const gate = holdFetch(() => {
-        if (gatedFirst) return false
-        gatedFirst = true
-        return true
-      })
+      const gate = holdFetch()
       const watch = setInterval(() => { void activeCount().catch(() => {}) }, 20)
       try {
-        await withFetchGate(gate, async () => {
-          await Promise.all(rest.map(async (id) => body(await app.inject({ method: 'POST', url: `/api/v1/tracks/${id}/acquire?albumId=${album.albumId}`, headers: fan.headers }), AcquireResponse, 202)))
-          await gate.waitEntered(1)
-          // Wait until the second request has chosen the provider and is queued behind the single slot.
-          await eventually(async () => {
-            const rows = await Promise.all(rest.map(async (id) => (await jobsFor(id))[0]))
-            expect(rows.some((row) => row?.status === 'queued' || row?.status === 'downloading')).toBe(true)
-            expect(rows.some((row) => row?.status === 'resolving' && row.offer !== null)).toBe(true)
-          }, 10_000)
-          expect(await activeCount()).toBe(1)
-        })
+        await Promise.all(rest.map(async (id) => body(await app.inject({ method: 'POST', url: `/api/v1/tracks/${id}/acquire?albumId=${album.albumId}`, headers: fan.headers }), AcquireResponse, 202)))
+        await gate.waitEntered(1)
+        // Wait until the second request has chosen the provider and is queued behind the single slot.
+        await eventually(async () => {
+          const rows = await Promise.all(rest.map(async (id) => (await jobsFor(id))[0]))
+          expect(rows.some((row) => row?.status === 'queued' || row?.status === 'downloading')).toBe(true)
+          expect(rows.some((row) => row?.status === 'resolving' && row.offer !== null)).toBe(true)
+        }, 10_000)
+        expect(await activeCount()).toBe(1)
+        gate.release()
         for (const id of rest) await settle(id)
       } finally {
         clearInterval(watch)
