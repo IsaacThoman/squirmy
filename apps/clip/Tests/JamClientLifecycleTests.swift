@@ -1011,15 +1011,21 @@ struct JamClientLifecycleTests {
     let laterServerNow = client.serverNow
     #expect(laterServerNow - firstServerNow >= 40)
 
-    // A held long-poll waiting 120ms must NOT add half of the long-poll wait to serverTime.
+    // A held poll must exclude the wait from its round-trip correction.
     try await eventually { LifecycleProtocol.held.withLock { $0.contains { $0.request.path == "/api/v1/jam/session" } } }
     try await Task.sleep(for: .milliseconds(120))
+    let releasedAt = ContinuousClock.now
     #expect(LifecycleProtocol.releaseFirst(
       matching: { $0.path == "/api/v1/jam/session" },
       with: .json(snapshotJSON(version: 12, serverTime: 20_000, includeQueue: false))
     ))
     try await eventually { client.serverNow >= 19_900 }
-    #expect(abs(client.serverNow - 20_000) < 40)
+    // The client clock advances while the test waits to run again. Only time since
+    // releasing the response can account for progress beyond the snapshot time.
+    let advanceMs = client.serverNow - 20_000
+    let elapsedMs = releasedAt.duration(to: .now) / .milliseconds(1)
+    #expect(advanceMs >= 0)
+    #expect(advanceMs <= elapsedMs)
   }
 
   @Test("hydration backs off exponentially, ignores scroll repeats for failing IDs, and resets on new IDs")

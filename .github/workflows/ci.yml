@@ -94,7 +94,10 @@ jobs:
           save-cache: ${{ github.event_name == 'push' }}
 
       - name: Typecheck
-        run: npm run typecheck
+        run: node scripts/run-workspaces.mjs typecheck
+
+      - name: Test workspace runner
+        run: node --test scripts/run-workspaces.test.mjs
 
   build:
     name: Build
@@ -115,7 +118,7 @@ jobs:
           save-cache: 'false'
 
       - name: Build
-        run: npm run build
+        run: node scripts/run-workspaces.mjs build
 
   docs:
     # VitePress fails on links to missing pages; docs:check catches missing #anchors.
@@ -151,22 +154,27 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2]
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_PASSWORD: squirmy
-        ports:
-          - 5432:5432
-        options: >-
-          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=2g
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
-      SQUIRMY_TEST_DATABASE_URL: postgres://postgres:squirmy@localhost:5432/postgres
+      SQUIRMY_TEST_DATABASE_URL: postgres://postgres:squirmy@127.0.0.1:5432/postgres
+      PG_CONTAINER_NAME: squirmy-ci-pg-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
     steps:
+      - name: Prefetch Postgres image
+        run: |
+          rm -f "$RUNNER_TEMP/postgres-pull.status" "$RUNNER_TEMP/postgres-pull.status.tmp" "$RUNNER_TEMP/postgres-pull.log" "$RUNNER_TEMP/postgres-prefetch.ms" "$RUNNER_TEMP/postgres-timing.ms"
+          now_ms=$(date +%s%3N 2>/dev/null || true)
+          [[ "$now_ms" =~ ^[0-9]+$ ]] || now_ms="$(date +%s)000"
+          printf '%s\n' "$now_ms" > "$RUNNER_TEMP/postgres-prefetch.ms"
+          (
+            set +e
+            status=1
+            for attempt in 1 2 3; do
+              if timeout --kill-after=5s 60s docker pull --quiet postgres:17; then status=0; break; else status=$?; fi
+              (( attempt < 3 )) && sleep $(( attempt * 3 ))
+            done
+            printf '%s\n' "$status" > "$RUNNER_TEMP/postgres-pull.status.tmp"
+            mv "$RUNNER_TEMP/postgres-pull.status.tmp" "$RUNNER_TEMP/postgres-pull.status"
+          ) > "$RUNNER_TEMP/postgres-pull.log" 2>&1 < /dev/null &
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -194,19 +202,6 @@ jobs:
             printf '%s\n' "$status" > "$RUNNER_TEMP/audio-tools.status.tmp"
             mv "$RUNNER_TEMP/audio-tools.status.tmp" "$RUNNER_TEMP/audio-tools.status"
           ) > "$RUNNER_TEMP/audio-tools.log" 2>&1 < /dev/null &
-
-      - name: Tune disposable Postgres for tests
-        run: |
-          psql_bin=$(command -v psql || find /usr/lib/postgresql -name psql -type f -print -quit)
-          test -n "$psql_bin"
-          "$psql_bin" "$SQUIRMY_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
-          ALTER SYSTEM SET fsync = off;
-          ALTER SYSTEM SET synchronous_commit = off;
-          ALTER SYSTEM SET full_page_writes = off;
-          ALTER SYSTEM SET checkpoint_timeout = '1h';
-          ALTER SYSTEM SET work_mem = '32MB';
-          SELECT pg_reload_conf();
-          SQL
 
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
@@ -236,8 +231,93 @@ jobs:
           path: ${{ runner.temp }}/audio-tools-debs
           key: ${{ steps.audio_tools_cache.outputs.cache-primary-key }}
 
+      - name: Start disposable Postgres
+        timeout-minutes: 7
+        run: |
+          set -euo pipefail
+          now_ms() { local t; t=$(date +%s%3N 2>/dev/null || true); [[ "$t" =~ ^[0-9]+$ ]] && printf '%s' "$t" || printf '%s000' "$(date +%s)"; }
+          start_ms=$(now_ms)
+          rm -f "$RUNNER_TEMP/postgres-timing.ms"
+          for _ in $(seq 240); do test -s "$RUNNER_TEMP/postgres-pull.status" && break; sleep 1; done
+          pull_status=$(tr -d '[:space:]' < "$RUNNER_TEMP/postgres-pull.status" 2>/dev/null || true)
+          if [[ "$pull_status" != "0" ]]; then
+            echo "::error::postgres:17 prefetch failed (status=${pull_status:-timeout})"
+            cat "$RUNNER_TEMP/postgres-pull.log" 2>/dev/null || true
+            exit 1
+          fi
+
+          psql_bin=$(command -v psql || find /usr/lib/postgresql -name psql -type f -print -quit 2>/dev/null || true)
+          if [[ -z "$psql_bin" ]]; then
+            echo "::error::psql client not found on PATH or under /usr/lib/postgresql"
+            exit 1
+          fi
+
+          timeout --kill-after=5s 30s docker run -d --pull=never \
+            --name "$PG_CONTAINER_NAME" -p 127.0.0.1:5432:5432 \
+            --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=2g \
+            -e POSTGRES_USER=postgres -e POSTGRES_DB=postgres -e POSTGRES_PASSWORD=squirmy \
+            postgres:17 \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+            -c checkpoint_timeout=1h -c work_mem=32MB >/dev/null
+
+          ready_sql="SELECT 1 WHERE current_database() = 'postgres' AND current_user = 'postgres' AND current_setting('server_version_num')::int BETWEEN 170000 AND 179999 AND NOT pg_is_in_recovery();"
+          ready_deadline=$(( SECONDS + 60 ))
+          for _ in $(seq 120); do
+            (( SECONDS >= ready_deadline )) && break
+            if state=$(timeout --kill-after=2s 5s docker inspect --format '{{.State.Status}}' "$PG_CONTAINER_NAME" 2>"$RUNNER_TEMP/postgres-inspect.err"); then
+              case "$state" in
+                exited|dead|paused|removing)
+                  echo "::error::Disposable Postgres container ${PG_CONTAINER_NAME} stopped (state=${state})"
+                  timeout --kill-after=2s 5s docker inspect --format 'Status={{.State.Status}} ExitCode={{.State.ExitCode}} Error={{.State.Error}}' "$PG_CONTAINER_NAME" 2>&1 || true
+                  timeout --kill-after=5s 10s docker logs --tail 200 "$PG_CONTAINER_NAME" 2>&1 || true
+                  exit 1
+                  ;;
+              esac
+              if [[ "$state" == "running" ]]; then
+                if ready_out=$(PGCONNECT_TIMEOUT=3 timeout --kill-after=2s 5s "$psql_bin" "$SQUIRMY_TEST_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "$ready_sql" 2>"$RUNNER_TEMP/postgres-ready.err"); then
+                  (( SECONDS >= ready_deadline )) && break
+                  if [[ "$ready_out" == "1" ]]; then
+                    ready_ms=$(now_ms)
+                    blocking_ms=$(( ready_ms >= start_ms ? ready_ms - start_ms : 0 ))
+                    prefetch_ms=$(tr -d '[:space:]' < "$RUNNER_TEMP/postgres-prefetch.ms" 2>/dev/null || true)
+                    if [[ "$prefetch_ms" =~ ^[0-9]+$ ]] && (( ready_ms >= prefetch_ms )); then
+                      total_ms=$(( ready_ms - prefetch_ms ))
+                    else
+                      total_ms=na
+                    fi
+                    printf '%s %s\n' "$blocking_ms" "$total_ms" > "$RUNNER_TEMP/postgres-timing.ms"
+                    echo "Disposable Postgres ready (${PG_CONTAINER_NAME}, start_ms=${blocking_ms}, total_ms=${total_ms})."
+                    exit 0
+                  fi
+                  echo "::error::Disposable Postgres readiness query returned unexpected result (${ready_out:-empty})"
+                  timeout --kill-after=5s 10s docker logs --tail 200 "$PG_CONTAINER_NAME" 2>&1 || true
+                  exit 1
+                fi
+              fi
+            fi
+            (( SECONDS >= ready_deadline )) && break
+            sleep 0.5
+          done
+          echo "::error::Disposable Postgres did not become ready over TCP within 60s (max 120 attempts)"
+          cat "$RUNNER_TEMP/postgres-inspect.err" 2>/dev/null || true
+          cat "$RUNNER_TEMP/postgres-ready.err" 2>/dev/null || true
+          timeout --kill-after=5s 10s docker logs --tail 200 "$PG_CONTAINER_NAME" 2>&1 || true
+          exit 1
+
       - name: Test server shard ${{ matrix.shard }}/2
         run: node scripts/ci-test-lanes.mjs server --shard ${{ matrix.shard }}/2
+
+      - name: Clean up disposable Postgres
+        if: always()
+        timeout-minutes: 2
+        run: |
+          timeout --kill-after=5s 15s docker rm -f "$PG_CONTAINER_NAME" >/dev/null 2>&1 || true
+          if [[ -n "${RUNNER_TEMP:-}" && -s "$RUNNER_TEMP/postgres-timing.ms" ]]; then
+            read -r start_ms total_ms extra < "$RUNNER_TEMP/postgres-timing.ms" 2>/dev/null || true
+            if [[ "${start_ms:-}" =~ ^[0-9]+$ && "${total_ms:-}" =~ ^([0-9]+|na)$ && -z "${extra:-}" ]]; then
+              echo "Disposable Postgres timing: start_ms=${start_ms} total_ms=${total_ms}"
+            fi
+          fi
 
   test-web:
     name: Tests (web)
@@ -279,7 +359,7 @@ jobs:
           save-cache: 'false'
 
       - name: Verify test lane coverage and CI scripts
-        run: node --test scripts/ci-test-lanes.test.mjs scripts/ci-changes.test.mjs scripts/ci-node-modules-key.test.mjs scripts/setup-audio-tools.test.mjs
+        run: node --test scripts/ci-test-lanes.test.mjs scripts/ci-changes.test.mjs scripts/ci-node-modules-key.test.mjs scripts/ci-test-postgres.test.mjs scripts/setup-audio-tools.test.mjs
 
       - name: Test mobile and packages
         run: node scripts/ci-test-lanes.mjs client
