@@ -29,7 +29,7 @@ final class InstalledRemote {
   ) -> Bool {
     guard let url,
           let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-          let host = parts.host?.lowercased() else { return false }
+          let host = parts.encodedHost?.lowercased() else { return false }
     let scheme = parts.scheme?.lowercased()
     var allowedHost = scheme == "https" && domains.contains { $0.lowercased() == host }
     #if targetEnvironment(simulator)

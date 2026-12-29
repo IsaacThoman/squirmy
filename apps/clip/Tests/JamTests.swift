@@ -88,6 +88,21 @@ struct InvocationTests {
     #expect(punycode.serverLabel == "music.xn--p1ai")
   }
 
+  @Test("associated domains use the ASCII spelling for direct and bridged invitations", arguments: [
+    "music.xn--p1ai", "music.рф",
+  ])
+  func internationalLaunchHost(_ host: String) {
+    let domains = ["music.xn--p1ai"]
+    let direct = JamInvitation(URL(string: "https://\(host)/jam/\(code)"), domains: domains)
+    #expect(direct?.url.absoluteString == "https://music.xn--p1ai/jam/\(code)")
+    #expect(direct?.serverLabel == "music.xn--p1ai")
+
+    let bridged = JamInvitation(URL(string: "https://\(host)/s/music.example.test/\(code)"), domains: domains)
+    #expect(bridged?.invocationURL.absoluteString == "https://music.xn--p1ai/s/music.example.test/\(code)")
+    #expect(bridged?.url.absoluteString == link)
+    #expect(JamInvitation(URL(string: "https://other.\(host)/jam/\(code)"), domains: domains) == nil)
+  }
+
   @Test("isPublicHostname rejects hex and octal IPv4 literals while allowing standard and punycode TLDs")
   func publicHostnameValidation() {
     for valid in [

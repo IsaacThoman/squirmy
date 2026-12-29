@@ -97,7 +97,7 @@ struct JamInvitation: Equatable, Sendable {
 
   init?(_ url: URL?, domains: [String] = Bundle.main.object(forInfoDictionaryKey: "SquirmyClipDomains") as? [String] ?? []) {
     guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-          let host = parts.host?.lowercased(), parts.user == nil, parts.password == nil else { return nil }
+          let host = parts.encodedHost?.lowercased(), parts.user == nil, parts.password == nil else { return nil }
     let associated = parts.scheme?.lowercased() == "https" && (parts.port == nil || parts.port == 443) && domains.contains(host)
     var allowedDirect = associated
     #if targetEnvironment(simulator)
