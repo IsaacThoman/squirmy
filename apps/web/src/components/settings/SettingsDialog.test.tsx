@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { accountSecurity, appPasswords, authSessions, currentUser, historyImport, shareLinks, userSettings, users } from '@/fixtures/server'
-import { APPEARANCE_STORAGE_KEY, setAppearanceMode, setColorTheme } from '@/lib/appearance'
+import { APPEARANCE_STORAGE_KEY, setAppearanceMode, setColorTheme, setOverrideBackdrop } from '@/lib/appearance'
 import { colorThemeStylesheet, findColorTheme } from '@/lib/color-themes'
 import { modKey } from '@/lib/platform'
 import { AUDIO_STORAGE_KEY, readOutputKey, reloadAudioSettings, type AudioSettings } from '@/player/audio-settings'
@@ -99,6 +99,7 @@ const panelTitles = () => within(settings()).getAllByRole('heading', { level: 2 
 afterEach(() => {
   setAppearanceMode('system')
   setColorTheme('pulpo')
+  setOverrideBackdrop(false)
   localStorage.clear()
   reloadAudioSettings()
 })
@@ -505,6 +506,15 @@ describe('SettingsDialog', () => {
       expect(root).toHaveClass('dark')
       expect(theme('Ember')).toHaveAttribute('aria-pressed', 'true')
       expect(saved()).toMatchObject({ mode: 'dark', theme: 'ember' })
+    })
+
+    it('toggles solid backgrounds', async () => {
+      renderSettings({ section: 'appearance' })
+      const override = screen.getByRole('switch', { name: 'Use solid backgrounds' })
+      expect(override).not.toBeChecked()
+      await userEvent.click(override)
+      expect(override).toBeChecked()
+      expect(saved()).toMatchObject({ overrideBackdrop: true })
     })
   })
 

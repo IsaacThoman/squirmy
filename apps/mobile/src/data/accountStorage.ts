@@ -11,6 +11,7 @@ type ItemName = 'likes' | 'session' | 'sessionQueue' | 'downloadCap' | 'cacheLim
   | 'mediaSuggestions'
   | 'backdropStyle'
   | 'accentColor'
+  | 'backgroundColor'
   | 'visualizer'
   | 'tvNowPlayingView'
   | 'tvGuestCode'

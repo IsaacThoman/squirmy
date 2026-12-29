@@ -1,4 +1,5 @@
 import { artworkText } from '@squirmy/client-core';
+import { fadedColors } from '../backgroundShades';
 import { fadedText } from '../faded';
 import type { Palette } from '../theme';
 import { withAlpha, type M3Colors } from './scheme';
@@ -9,6 +10,7 @@ import { withAlpha, type M3Colors } from './scheme';
  * or a cover's. New Android code reads the roles themselves (`useM3Colors()`).
  */
 export function appPalette(m3: M3Colors, dark: boolean): Palette {
+  const faded = dark ? fadedText.dark : fadedText.light;
   return {
     background: m3.surface,
     surface: m3.surfaceContainerHigh,
@@ -30,8 +32,7 @@ export function appPalette(m3: M3Colors, dark: boolean): Palette {
     draggedRow: m3.surfaceContainerHighest,
     floating: m3.surfaceContainer,
     albumTint: dark ? 0.38 : 0.13,
-    fadedTitle: dark ? fadedText.dark.title : fadedText.light.title,
-    fadedCredit: dark ? fadedText.dark.credit : fadedText.light.credit,
+    ...fadedColors(faded.title, faded.credit, m3.onSurface, [m3.surface, m3.surfaceContainerHigh, m3.secondaryContainer]),
     // White glyphs sit on the swipe actions in both appearances: the containers keep their tone.
     swipeNext: dark ? m3.onPrimaryFixedVariant : m3.primary,
     swipeQueue: dark ? m3.onTertiaryFixedVariant : m3.tertiary,
