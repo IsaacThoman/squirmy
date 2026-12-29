@@ -91,7 +91,9 @@ log_timing() {
   if [[ -n "$export_sec" ]]; then
     line="$line export=${export_sec}s"
   fi
-  echo "$line total=${total_sec}s"
+  line="$line total=${total_sec}s"
+  echo "$line"
+  echo "::notice::$line"
 }
 
 archive() {

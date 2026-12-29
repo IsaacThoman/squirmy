@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, it } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const ciWorkflow = readFileSync(path.join(repoRoot, '.github/workflows/ci.yml'), 'utf8')
@@ -102,6 +104,177 @@ describe('ci.yml release and publishing gate contracts', () => {
     assert.match(testflight, /environment: testflight/)
 
     assert.match(extractJobBlock(ciWorkflow, 'test-client'), /scripts\/ci-release-gates\.test\.mjs/)
+  })
+
+  it('keeps release dependencies self-contained in root devDependencies with no install scripts or workspace links', async () => {
+    const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
+    const lock = JSON.parse(readFileSync(path.join(repoRoot, 'package-lock.json'), 'utf8'))
+    const releaseConfig = (await import(pathToFileURL(path.join(repoRoot, 'release.config.mjs')).href)).default
+
+    const configuredPlugins = releaseConfig.plugins.map(entry => (Array.isArray(entry) ? entry[0] : entry))
+    const requiredPackages = ['semantic-release', ...configuredPlugins]
+    const rootDeps = { ...rootPkg.dependencies, ...rootPkg.devDependencies }
+
+    for (const pkgName of requiredPackages) {
+      assert.ok(pkgName in rootDeps, `Expected "${pkgName}" to be declared in root package.json`)
+    }
+
+    const resolveDep = (fromKey, depName) => {
+      let dir = fromKey
+      while (true) {
+        const candidate = dir ? `${dir}/node_modules/${depName}` : `node_modules/${depName}`
+        if (lock.packages[candidate]) return candidate
+        if (!dir) break
+        const idx = dir.lastIndexOf('/node_modules/')
+        dir = idx >= 0 ? dir.slice(0, idx) : ''
+      }
+      return null
+    }
+
+    const visited = new Set()
+    const missing = []
+    const workspaceLinks = []
+    const installScripts = []
+
+    const walk = pkgKey => {
+      if (visited.has(pkgKey)) return
+      visited.add(pkgKey)
+      const pkg = lock.packages[pkgKey]
+      assert.ok(pkg, `Missing lockfile entry ${pkgKey}`)
+      if (pkg.link) workspaceLinks.push(pkgKey)
+      if (pkg.hasInstallScript) installScripts.push(pkgKey)
+      const optionalDeps = pkg.optionalDependencies ?? {}
+      for (const depName of Object.keys({ ...pkg.dependencies, ...optionalDeps })) {
+        const resolved = resolveDep(pkgKey, depName)
+        if (!resolved) {
+          if (!(depName in optionalDeps)) missing.push(`${pkgKey} -> ${depName}`)
+        } else {
+          walk(resolved)
+        }
+      }
+    }
+
+    for (const pkgName of requiredPackages) {
+      const rootKey = resolveDep('', pkgName)
+      assert.ok(rootKey, `Expected root lockfile entry for "${pkgName}"`)
+      walk(rootKey)
+    }
+
+    assert.deepEqual(missing, [])
+    assert.deepEqual(workspaceLinks, [])
+    assert.deepEqual(installScripts, [])
+  })
+
+  it('installs root-only release dependencies without cross-job caches and preserves deterministic fallback', () => {
+    const release = extractJobBlock(ciWorkflow, 'release')
+    assert.match(release, /- name: Set up Node\.js\n\s+uses: \.\/\.github\/actions\/setup-node\n\s+with:\n\s+install: 'false'/)
+    assert.doesNotMatch(release, /cache-node-modules/)
+    assert.doesNotMatch(release, /working-directory:/)
+    assert.match(release, /npm clean-install --include=dev --workspaces=false --ignore-scripts --no-audit --no-fund/)
+    assert.match(release, /test -x node_modules\/\.bin\/semantic-release/)
+    assert.match(release, /npm clean-install --ignore-scripts/)
+
+    const stepMatch =
+      /- name: Install release dependencies\n\s+run: \|\n((?:          .*\n?)+)/.exec(release)
+    assert.ok(stepMatch, 'Could not extract Install release dependencies shell step')
+    const installScript = stepMatch[1].replace(/^          /gm, '')
+
+    if (process.platform === 'win32') return
+
+    const searchDirs = [...(process.env.PATH ?? '').split(path.delimiter).filter(Boolean), '/usr/bin', '/bin']
+    const findHostTool = name => {
+      for (const dir of searchDirs) {
+        const candidate = path.join(dir, name)
+        if (existsSync(candidate)) return candidate
+      }
+      throw new Error(`Missing host tool: ${name}`)
+    }
+
+    const runScenario = mode => {
+      const tmp = mkdtempSync(path.join(tmpdir(), 'squirmy-release-install-test-'))
+      try {
+        const workDir = path.join(tmp, 'work')
+        const binDir = path.join(tmp, 'bin')
+        const logPath = path.join(tmp, 'npm.log')
+        mkdirSync(workDir, { recursive: true })
+        mkdirSync(binDir, { recursive: true })
+        for (const tool of ['bash', 'chmod', 'mkdir']) {
+          symlinkSync(findHostTool(tool), path.join(binDir, tool))
+        }
+        const bashPath = path.join(binDir, 'bash')
+        const npmStub = path.join(binDir, 'npm')
+        writeFileSync(
+          npmStub,
+          `#!${bashPath}
+set -euo pipefail
+printf '%s\\n' "$*" >> ${JSON.stringify(logPath)}
+if [[ "$*" == *"--workspaces=false"* ]]; then
+  case ${JSON.stringify(mode)} in
+    fast-ok)
+      mkdir -p node_modules/.bin
+      printf '#!%s\\nexit 0\\n' ${JSON.stringify(bashPath)} > node_modules/.bin/semantic-release
+      chmod +x node_modules/.bin/semantic-release
+      exit 0
+      ;;
+    root-fails|both-fail)
+      exit 1
+      ;;
+    missing-bin)
+      exit 0
+      ;;
+  esac
+fi
+if [[ ${JSON.stringify(mode)} == "both-fail" ]]; then
+  exit 1
+fi
+mkdir -p node_modules/.bin
+printf '#!%s\\nexit 0\\n' ${JSON.stringify(bashPath)} > node_modules/.bin/semantic-release
+chmod +x node_modules/.bin/semantic-release
+exit 0
+`,
+          'utf8',
+        )
+        chmodSync(npmStub, 0o755)
+
+        const res = spawnSync(bashPath, ['--noprofile', '--norc', '-c', installScript], {
+          cwd: workDir,
+          env: { PATH: binDir },
+          encoding: 'utf8',
+        })
+        const calls = existsSync(logPath) ? readFileSync(logPath, 'utf8').trim().split('\n') : []
+        return { status: res.status, stdout: res.stdout, stderr: res.stderr, calls }
+      } finally {
+        rmSync(tmp, { recursive: true, force: true })
+      }
+    }
+
+    const fast = runScenario('fast-ok')
+    assert.equal(fast.status, 0, fast.stderr)
+    assert.deepEqual(fast.calls, ['clean-install --include=dev --workspaces=false --ignore-scripts --no-audit --no-fund'])
+    assert.doesNotMatch(fast.stdout, /::warning::/)
+
+    const fallbackOnError = runScenario('root-fails')
+    assert.equal(fallbackOnError.status, 0, fallbackOnError.stderr)
+    assert.deepEqual(fallbackOnError.calls, [
+      'clean-install --include=dev --workspaces=false --ignore-scripts --no-audit --no-fund',
+      'clean-install --ignore-scripts',
+    ])
+    assert.match(fallbackOnError.stdout, /::warning::Root-only release install failed; falling back to full locked install\./)
+
+    const fallbackOnMissingBin = runScenario('missing-bin')
+    assert.equal(fallbackOnMissingBin.status, 0, fallbackOnMissingBin.stderr)
+    assert.deepEqual(fallbackOnMissingBin.calls, [
+      'clean-install --include=dev --workspaces=false --ignore-scripts --no-audit --no-fund',
+      'clean-install --ignore-scripts',
+    ])
+    assert.match(fallbackOnMissingBin.stdout, /::warning::Root-only release install failed; falling back to full locked install\./)
+
+    const bothFail = runScenario('both-fail')
+    assert.equal(bothFail.status, 1)
+    assert.deepEqual(bothFail.calls, [
+      'clean-install --include=dev --workspaces=false --ignore-scripts --no-audit --no-fund',
+      'clean-install --ignore-scripts',
+    ])
   })
 })
 

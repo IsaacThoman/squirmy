@@ -588,8 +588,14 @@ jobs:
         with:
           install: 'false'
 
+      # semantic-release and all configured plugins live in root devDependencies with no install scripts.
       - name: Install release dependencies
-        run: npm clean-install --ignore-scripts
+        run: |
+          set -euo pipefail
+          if ! (npm clean-install --include=dev --workspaces=false --ignore-scripts --no-audit --no-fund && test -x node_modules/.bin/semantic-release); then
+            echo "::warning::Root-only release install failed; falling back to full locked install."
+            npm clean-install --ignore-scripts
+          fi
 
       - name: Release
         id: release
@@ -1163,7 +1169,11 @@ jobs:
           set -euo pipefail
           start=$SECONDS
           npx expo prebuild --platform ios --clean
-          echo "TestFlight prebuild timing (${{ matrix.name }}): prebuild=$((SECONDS - start))s pods_cache_hit=${{ steps.pods_cache.outputs.cache-hit || 'false' }}"
+          prebuild_sec=$((SECONDS - start))
+          pods_cache_hit="${{ steps.pods_cache.outputs.cache-hit == 'true' && 'true' || 'false' }}"
+          timing_line="TestFlight prebuild timing (${{ matrix.name }}): prebuild=${prebuild_sec}s pods_cache_hit=${pods_cache_hit}"
+          echo "$timing_line"
+          echo "::notice::${timing_line}"
 
       # Save immediately after successful prebuild (before signing secrets enter the job),
       # using iOS as single writer to avoid duplicate saves across the matrix.
