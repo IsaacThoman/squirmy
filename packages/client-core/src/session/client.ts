@@ -1085,14 +1085,21 @@ export class SessionClient {
    */
   private reclaim(wasPlaying: boolean): boolean {
     if (!this.player) return false
-    const ended = this.pending.find(pending => pending.command.type === 'trackEnded')
-    if (!wasPlaying && !ended) return false
-    // A choice replayed before the end may already have claimed the output. A
-    // different song left unclaimed by another device is not ours to start.
-    const { current, activeDeviceId } = this.rebase(ended)
-    const expected = ended?.command.type === 'trackEnded' ? ended.command.entryId : this.local.current?.id
-    if (activeDeviceId !== null || !current || current.id !== expected || (!ended && current.trackId !== this.local.current?.trackId)) return false
-    this.pending.splice(ended ? this.pending.indexOf(ended) : this.pending.length, 0, {
+    // An end whose acknowledgement was lost may already be in the snapshot.
+    // Reclaim before the first end that still applies, after any earlier choice.
+    let projected = this.server!.session
+    let index = 0
+    for (const pending of this.pending) {
+      if (pending.command.type === 'trackEnded' && pending.command.entryId === projected.current?.id) break
+      projected = this.replay(projected, pending)
+      index += 1
+    }
+    const { current, activeDeviceId } = projected
+    if (activeDeviceId !== null || !current) return false
+    const ended = this.pending[index]
+    // A different song left unclaimed by another device is not ours to start.
+    if (!ended && (!wasPlaying || current.id !== this.local.current?.id || current.trackId !== this.local.current.trackId)) return false
+    this.pending.splice(index, 0, {
       commandId: this.newCommandId(),
       command: { type: 'transfer', deviceId: this.device.id, play: true },
       engineEntry: { id: current.id, trackId: current.trackId },
@@ -1393,12 +1400,9 @@ export class SessionClient {
       && (selected || current.id === entry.id) && (pending.command.type === 'pause' || current.trackId === entry.trackId)
   }
 
-  private rebase(until?: Pending): Session {
+  private rebase(): Session {
     let session = this.server?.session ?? createInitialSession()
-    for (const pending of this.pending) {
-      if (pending === until) return session
-      session = this.replay(session, pending)
-    }
+    for (const pending of this.pending) session = this.replay(session, pending)
     this.rebaseNeeded = false
     return session
   }

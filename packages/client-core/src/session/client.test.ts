@@ -1549,6 +1549,26 @@ describe('SessionClient engine', () => {
     expect(client.save().pending).toEqual([])
   })
 
+  it.each([false, true])('resumes after a lost track-end acknowledgement (another end offline: %s)', async again => {
+    const { server, client, transport, engine, settle } = await playingHere(4)
+    engine.finish()
+    transport.flushToServer() // The first end arrived, but its acknowledgement did not.
+    transport.disconnect()
+    await vi.advanceTimersByTimeAsync(25_000)
+    server.apply({ type: 'deviceLost', deviceId: PHONE })
+    if (again) {
+      engine.finish()
+      await settle()
+    }
+    await vi.advanceTimersByTimeAsync(10_000)
+    transport.connect()
+    await settle()
+    expect(server.session).toMatchObject({ activeDeviceId: PHONE, playing: true, current: { trackId: track(again ? 3 : 2) } })
+    expect(positionAt(server.session, server.now())).toBe(again ? 10_000 : 35_000)
+    expect(engine.getStatus().state).toBe('playing')
+    expect(client.save().pending).toEqual([])
+  })
+
   it('does not start a different unclaimed selection after the original output played on offline', async () => {
     const { server, transport, engine, settle } = await playingHere()
     transport.disconnect()
