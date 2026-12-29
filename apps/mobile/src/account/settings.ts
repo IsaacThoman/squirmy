@@ -233,21 +233,35 @@ export function useSettingsScreen() {
   const settings = useUserSettings();
   const scrobbling = useScrobbling();
   const update = useUpdateSettings();
-  const setStatus = (status: ScrobblingStatus) => queryClient.setQueryData(queryKeys.scrobbling(), status);
-  const refreshStatus = () => queryClient.invalidateQueries({ queryKey: queryKeys.scrobbling() });
+  // A connection response includes usernames for every service. Keep the original
+  // query through navigation, but discard the result once a profile switch clears it.
+  const cache = queryClient.getQueryCache();
+  const statusKey = queryKeys.scrobbling();
+  const query = cache.find({ queryKey: statusKey });
+  const isCurrent = () => query !== undefined && cache.get(query.queryHash) === query;
+  const begin = (target: ScrobbleService['target']) => {
+    setError(target, null);
+    return isCurrent;
+  };
+  const setStatus = (status: ScrobblingStatus, _input: string, current: () => boolean) => {
+    if (current()) queryClient.setQueryData(statusKey, status);
+  };
+  const refreshStatus = () => {
+    if (isCurrent()) return queryClient.invalidateQueries({ queryKey: statusKey });
+  };
   const service = (target: ScrobbleService['target']) => scrobbling.data?.services.find(item => item.target === target);
 
   const connectListenBrainz = useMutation({
     mutationFn: (token: string) => api!.scrobble.connectListenBrainz({ token }),
-    onMutate: () => setError('listenbrainz', null),
+    onMutate: () => begin('listenbrainz'),
     onSuccess: setStatus,
-    onError: () => setError('listenbrainz', scrobbleFailures.token),
+    onError: (_error, _token, current) => { if (current?.()) setError('listenbrainz', scrobbleFailures.token); },
   });
   const disconnect = useMutation({
     mutationFn: (target: ScrobbleService['target']) => target === 'listenbrainz' ? api!.scrobble.disconnectListenBrainz() : api!.scrobble.disconnectLastFm(),
-    onMutate: target => setError(target, null),
+    onMutate: begin,
     onSuccess: setStatus,
-    onError: (_error, target) => setError(target, scrobbleFailures.disconnect),
+    onError: (_error, target, current) => { if (current?.()) setError(target, scrobbleFailures.disconnect); },
   });
   const connectLastFm = useMutation({
     mutationFn: async () => {
@@ -264,10 +278,10 @@ export function useSettingsScreen() {
       const result = await WebBrowser.openAuthSessionAsync(url, returnTo);
       return result.type === 'success' ? lastFmReturnFailure(result.url) : null;
     },
-    onMutate: () => setError('lastfm', null),
-    onSuccess: failure => { if (failure) setError('lastfm', failure); },
-    onError: () => setError('lastfm', scrobbleFailures.lastFm),
-    onSettled: refreshStatus,
+    onMutate: () => begin('lastfm'),
+    onSuccess: (failure, _input, current) => { if (failure && current()) setError('lastfm', failure); },
+    onError: (_error, _input, current) => { if (current?.()) setError('lastfm', scrobbleFailures.lastFm); },
+    onSettled: (_result, _error, _input, current) => { if (current?.()) return refreshStatus(); },
   });
 
   /**
