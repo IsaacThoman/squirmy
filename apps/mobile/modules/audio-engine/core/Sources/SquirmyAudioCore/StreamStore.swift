@@ -138,7 +138,13 @@ final class StreamStore: SourceFactory {
       guard let self, let stream else { return }
       self.finished(stream, outcome)
     }
-    streams[key] = stream
+    if let failed = streams.updateValue(stream, forKey: key) {
+      // A failed download can be replaced before its finish callback takes the
+      // store lock. That callback will see a different stream and do nothing.
+      // Retire the old prefetch here, leaving any readers to discard it as usual.
+      failed.prefetched = false
+      if failed.readers == 0 { failed.cache?.discard() }
+    }
     log("downloading \(key)")
     return stream
   }

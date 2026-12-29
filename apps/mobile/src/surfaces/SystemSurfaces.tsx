@@ -57,36 +57,43 @@ export function SystemSurfaces() {
   const { state } = useAccount();
   const [incomingLink, setIncomingLink] = useState<{ link: WidgetLink; seq: number } | null>(null);
   const seq = useRef(0);
+  const sawLiveUrl = useRef(false);
+  const navigation = useRootNavigationState();
+  const ready = Boolean(navigation?.key) && state.status !== 'restoring';
+  const take = (url: string | null | undefined) => {
+    const link = url && widgetLink(url);
+    if (!link) return false;
+    seq.current += 1;
+    setIncomingLink({ link, seq: seq.current });
+    return true;
+  };
 
   useEffect(() => {
     if (!AppIntents) return;
-    let cancelled = false;
-    let sawLiveUrl = false;
-    const take = (url: string | null | undefined, live: boolean) => {
-      if (cancelled || !url) return false;
-      const link = widgetLink(url);
-      if (!link) return false;
-      if (live) sawLiveUrl = true;
-      seq.current += 1;
-      setIncomingLink({ link, seq: seq.current });
-      return true;
-    };
-    const subscription = Linking.addEventListener('url', ({ url }) => { take(url, true); });
+    const subscription = Linking.addEventListener('url', ({ url }) => {
+      sawLiveUrl.current = true;
+      take(url);
+    });
+    return () => subscription.remove();
+  }, []);
+
+  // The native drain also releases queued URL contexts and universal links to Expo.
+  // The car can start this component long before a phone navigator exists.
+  const drained = useRef(false);
+  useEffect(() => {
+    if (!AppIntents || !ready || drained.current) return;
+    drained.current = true;
     void Promise.all([
       AppIntents.takePendingURLs?.().catch(() => [] as string[]) ?? Promise.resolve([] as string[]),
       Linking.getInitialURL().catch(() => null),
     ]).then(([pendingUrls, initialUrl]) => {
-      if (cancelled || sawLiveUrl) return;
+      if (sawLiveUrl.current) return;
       for (let i = pendingUrls.length - 1; i >= 0; i -= 1) {
-        if (take(pendingUrls[i], false)) return;
+        if (take(pendingUrls[i])) return;
       }
-      take(initialUrl, false);
+      take(initialUrl);
     });
-    return () => {
-      cancelled = true;
-      subscription.remove();
-    };
-  }, []);
+  }, [ready]);
 
   if (!AppIntents || state.status === 'restoring') return null;
   return (

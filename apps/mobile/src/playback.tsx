@@ -16,6 +16,7 @@ import {
 } from 'react';
 import { AppState, Platform } from 'react-native';
 import { useAccount, useAccountKey, useServerUrl, useSignedInApi, type Api } from './account/AccountProvider';
+import { PhoneSceneActive } from './phoneScene';
 import { cancelPendingPlay } from './library/pending';
 import { clientDevice } from './account/storage';
 import { atmosCapable, audioFormatsKey } from './audioFormats';
@@ -1247,7 +1248,9 @@ const getAppActive = () => appActive;
 
 /** Whether the app is on screen (not in the background or the app switcher). */
 export function useAppActive(): boolean {
-  return useSyncExternalStore(subscribeAppActive, getAppActive, getAppActive);
+  const phone = useContext(PhoneSceneActive);
+  const app = useSyncExternalStore(subscribeAppActive, getAppActive, getAppActive);
+  return phone ?? app;
 }
 
 /**

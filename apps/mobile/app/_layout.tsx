@@ -1,9 +1,11 @@
 import { QueryClientProvider } from '@tanstack/react-query';
+import { requireOptionalNativeModule } from 'expo';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useEffect, useMemo, useState, type ComponentType } from 'react';
 import { DynamicColorIOS, Platform, PlatformColor } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { AccountProvider, createQueryClient, useAccount } from '../src/account/AccountProvider';
 import { CarPlayController } from '../src/carplay/CarPlayController';
@@ -19,6 +21,8 @@ import { MaterialThemeProvider } from '../src/material/MaterialTheme';
 import { ShareLinkDialogHost } from '../src/library/ShareLinkDialog';
 import { PlayerErrorBoundary } from '../src/player/PlayerError';
 import { PlayerTransitionProvider } from '../src/player/transition';
+import { usePhoneScene, PhoneSceneActive, type PhoneScene } from '../src/phoneScene';
+import { TabWindowInsets } from '../src/tabChrome';
 import { PlaybackProvider } from '../src/playback';
 import { noScrollEdgeEffects } from '../src/scrollEdgeEffects';
 import { StreamingCacheProvider } from '../src/streamingCache/StreamingCacheProvider';
@@ -36,6 +40,8 @@ export { AppError as ErrorBoundary } from '../src/ScreenError';
 
 // Held until the stored session and the saved lists are read, so launch never flashes the wrong screen.
 void SplashScreen.preventAutoHideAsync();
+
+const phoneScene = requireOptionalNativeModule<PhoneScene>('SquirmyPhoneScene');
 
 const AppPlaybackProvider = Platform.OS === 'android'
   ? (require('../src/player/MediaResumeRoot.android') as typeof import('../src/player/MediaResumeRoot.android')).ActivityResume
@@ -86,8 +92,7 @@ function Root() {
                             <SystemSurfaces />
                             <WatchCompanion />
                             {BenchRunner && <BenchRunner />}
-                            <Routes />
-                            <DialogHost />
+                            <PhoneWindow />
                           </AppPlaybackProvider>
                         </KeptArtworkProvider>
                       </StreamingCacheProvider>
@@ -100,6 +105,20 @@ function Root() {
         </QueryClientProvider>
       </ThemeProvider>
     </GestureHandlerRootView>
+  );
+}
+
+function PhoneWindow() {
+  const { mounted, active } = usePhoneScene(phoneScene, initialWindowMetrics != null);
+  const insets = useSafeAreaInsets();
+  if (!mounted) return null;
+  return (
+    <PhoneSceneActive.Provider value={active}>
+      <TabWindowInsets.Provider value={insets}>
+        <Routes />
+        <DialogHost />
+      </TabWindowInsets.Provider>
+    </PhoneSceneActive.Provider>
   );
 }
 
