@@ -520,8 +520,9 @@ export class SessionClient {
     return this.failures.get(trackId)
   }
 
-  /** Subscribes to the transport and the engine, and says hello if already connected. Call once. */
+  /** Subscribes to the transport and the engine. Dispose before starting the client again. */
   start(): void {
+    this.disposed = false
     const { transport, player } = this
     this.cleanup.push(
       transport.onConnectionChange(connected => (connected ? this.connect() : this.disconnected())),
@@ -585,7 +586,7 @@ export class SessionClient {
     this.notifyCommandSettled()
   }
 
-  /** Whether `dispose()` has been called on this client. */
+  /** True between disposal and the next start. */
   isDisposed(): boolean {
     return this.disposed
   }
