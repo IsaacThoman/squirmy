@@ -412,6 +412,76 @@ describe('Siri media runner', () => {
         await Promise.resolve();
       });
       expect(fake.complete).toHaveBeenLastCalledWith('repeat-ok', true, undefined);
+
+      // 5. Multi-command local refusal (playHere dispatches, setRepeat dispatches nothing) fails.
+      const origSetRepeat = fake.realSession!.actions.setRepeat;
+      fake.realSession!.actions.setRepeat = () => null;
+      fake.find.mockResolvedValueOnce(answer);
+      await start({ id: 'repeat-local-refusal', query: song.title, repeatMode: 'one' });
+      expect(fake.complete).toHaveBeenLastCalledWith('repeat-local-refusal', false, undefined);
+      // Drain the playTracks request from step 5 so queue stays clean.
+      await act(async () => { ackNext(true); await Promise.resolve(); });
+      fake.realSession!.actions.setRepeat = origSetRepeat;
+
+      // 6. Runtime change between playHere and setRepeat refuses without switching trackers.
+      const originalSession = fake.realSession!;
+      const secondTrackSpy = vi.fn(() => client.trackCommands());
+      const secondSetRepeatSpy = vi.fn(() => 'should-not-run');
+      let triggerMidDispatchRerender: (() => void) | undefined;
+      originalSession.actions.playHere = tracks => {
+        const ok = Boolean(client.dispatch({
+          type: 'playTracks',
+          tracks: tracks.map(item => ({ trackId: item.id, albumId: item.album?.id ?? null, durationMs: item.durationMs })),
+          seed: 1,
+          playHere: true,
+        }));
+        fake.realSession = {
+          ...originalSession,
+          trackCommands: secondTrackSpy,
+          actions: { ...originalSession.actions, setRepeat: secondSetRepeatSpy },
+        };
+        triggerMidDispatchRerender?.();
+        return ok;
+      };
+      const midView = await act(async () => render(<CarPlayController />));
+      triggerMidDispatchRerender = () => { act(() => midView.rerender(<CarPlayController />)); };
+      fake.find.mockResolvedValueOnce(answer);
+      await act(async () => {
+        fake.receive?.({ id: 'runtime-mid-dispatch', expiresAt: Date.now() + 8000, resolve: false, mediaType: 'track', query: song.title, repeatMode: 'one' });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(secondTrackSpy).not.toHaveBeenCalled();
+      expect(secondSetRepeatSpy).not.toHaveBeenCalled();
+      expect(fake.complete).toHaveBeenLastCalledWith('runtime-mid-dispatch', false, undefined);
+      await act(async () => { ackNext(true); await Promise.resolve(); });
+
+      // 7. Runtime change after settled() resolves rejects the intent.
+      let resolveSettled!: (ok: boolean) => void;
+      const settledSession = {
+        ...originalSession,
+        actions: {
+          ...originalSession.actions,
+          playHere: (tracks: readonly TrackSummary[]) => Boolean(client.dispatch({
+            type: 'playTracks',
+            tracks: tracks.map(item => ({ trackId: item.id, albumId: item.album?.id ?? null, durationMs: item.durationMs })),
+            seed: 1,
+            playHere: true,
+          })),
+        },
+        settled: vi.fn(() => new Promise<boolean>(resolve => { resolveSettled = resolve; })),
+      };
+      fake.realSession = settledSession;
+      await act(async () => midView.rerender(<CarPlayController />));
+      fake.find.mockResolvedValueOnce(answer);
+      await act(async () => {
+        fake.receive?.({ id: 'runtime-post-settled', expiresAt: Date.now() + 8000, resolve: false, mediaType: 'track', query: song.title });
+      });
+      fake.realSession = { ...settledSession };
+      await act(async () => midView.rerender(<CarPlayController />));
+      await act(async () => { resolveSettled(true); await Promise.resolve(); });
+      expect(fake.complete).toHaveBeenLastCalledWith('runtime-post-settled', false, undefined);
+      act(() => midView.unmount());
     } finally {
       client.dispose();
     }

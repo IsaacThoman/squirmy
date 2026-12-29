@@ -168,6 +168,27 @@ describe('settled()', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('fails fast when engine status is already error for the current entry unless a retry load is in flight', async () => {
+    const errored = makeRuntime({ playing: true, entryId: 'e2', engineEntryId: 'e2', engineState: 'error' });
+    await expect(settled(errored.runtime, 'playback', 12_000)).resolves.toBe(false);
+
+    // While a retry load is in flight for e2, settled must wait rather than aborting on the stale error status.
+    vi.useFakeTimers();
+    let loading = true;
+    const retrying = makeRuntime({ playing: true, entryId: 'e2', engineEntryId: 'e2', engineState: 'error' });
+    retrying.runtime.client.isLoadingEntry = entryId => loading && entryId === 'e2';
+    const promise = settled(retrying.runtime, 'playback', 12_000);
+    let resolved = false;
+    void promise.then(() => { resolved = true; });
+    await Promise.resolve();
+    expect(resolved).toBe(false);
+
+    loading = false;
+    retrying.update({ engineEntryId: 'e2', engineState: 'playing' });
+    retrying.emitEngine({ type: 'status', status: { state: 'playing', entryId: 'e2', positionMs: 0 } as EngineStatus });
+    await expect(promise).resolves.toBe(true);
+  });
+
   it('ends the engine wait when Siri cancels the intent', async () => {
     vi.useFakeTimers();
     const controller = new AbortController();
@@ -776,6 +797,61 @@ describe('settled() with real SessionClient', () => {
     } finally {
       cSlow.dispose();
       slow.client.dispose();
+    }
+  });
+
+  it('refuses idle trackers and local dispatch refusals while preserving retry of an errored entry', async () => {
+    const harness = await createRealHarness();
+    const idle = harness.client.trackCommands();
+    const localRefusal = harness.client.trackCommands();
+    try {
+      // Idle tracker (0 commands captured) must fail instead of falling through.
+      await expect(settled(harness.runtime, 'command', 6000, { commands: idle })).resolves.toBe(false);
+
+      // Multi-command with local dispatch refusal (setRate != 1 on AirPlay) fails even if first command acks.
+      harness.setEngineStatus({ ...harness.engine.getStatus(), airPlay: true });
+      localRefusal.capture(() => {
+        harness.client.dispatch({ type: 'setRepeat', value: 'all' });
+        expect(harness.client.dispatch({ type: 'setRate', rate: 1.5 })).toBeNull();
+      });
+      const refusedWait = settled(harness.runtime, 'command', 6000, { commands: localRefusal });
+      harness.ackNext(true);
+      await expect(refusedWait).resolves.toBe(false);
+
+      // Pre-existing engine error for the current entry fails fast before settled() subscribes when no load is in flight.
+      harness.setEngineStatus({ state: 'idle', entryId: null, positionMs: 0 });
+      harness.applyServer({
+        type: 'playTracks',
+        tracks: [{ trackId: trackA, albumId: null, durationMs: 120_000 }],
+        seed: 1,
+        playHere: true,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      const entryId = harness.client.getSnapshot().session.current!.id;
+      harness.setEngineStatus({ state: 'error', entryId, positionMs: 0 });
+      expect(harness.client.isLoadingEntry(entryId)).toBe(false);
+      await expect(settled(harness.runtime, 'playback', 6000, { requireLocal: true })).resolves.toBe(false);
+
+      // Retry of a previously errored paused entry succeeds once fresh resolvePlayback completes.
+      harness.applyServer({ type: 'pause' });
+      harness.setEngineStatus({ state: 'error', entryId, positionMs: 0 });
+      const retryCommands = harness.client.trackCommands();
+      try {
+        retryCommands.capture(() => {
+          harness.client.dispatch({ type: 'play', playHere: true });
+        });
+        expect(harness.client.isLoadingEntry(entryId)).toBe(true);
+        const retryWait = settled(harness.runtime, 'playback', 6000, { requireLocal: true, commands: retryCommands });
+        harness.ackNext(true);
+        await expect(retryWait).resolves.toBe(true);
+      } finally {
+        retryCommands.dispose();
+      }
+    } finally {
+      idle.dispose();
+      localRefusal.dispose();
+      harness.client.dispose();
     }
   });
 });
