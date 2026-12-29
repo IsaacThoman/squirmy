@@ -1317,12 +1317,12 @@ final class JamClient: ObservableObject {
     if live?.state.current?.id == ifEntryId { send(.seek(positionMs: value)) }
   }
 
-  /// A swipe previews a particular transition. A command queued ahead of
-  /// it can take longer than the animation, so check again at dispatch.
-  /// True once the session here plays the previewed song, which a swipe then lands on.
+  /// Keep the preview from finger-up through landing and command dispatch.
+  /// Return nil to slide back if the queue changed, or whether the preview is already playing.
   @discardableResult
-  func skip(_ target: JamSkipEntries.Target, previous: Bool = false) -> Bool {
-    guard let current = target.current, previous ? target.previous != nil : target.canAdvance else { return false }
+  func skip(_ target: JamSkipEntries.Target, previous: Bool = false) -> Bool? {
+    guard connected, let snapshot = live, JamSkipEntries(snapshot).target == target,
+          let current = target.current, previous ? target.previous != nil : target.canAdvance else { return nil }
     submit(.session(previous ? .previous(restart: false) : .next), ifEntryId: current, preview: target)
     guard let now = live?.state.current?.id else { return false }
     return now == (previous ? target.previous : target.next)

@@ -532,6 +532,29 @@ struct JamHTTPTests {
     }
   }
 
+  @Test("a reorder between releasing a swipe and landing cannot play a replacement entry", arguments: [false, true])
+  func reorderedDuringSwipe(previous: Bool) async throws {
+    try await withGuest { client in
+      func entry(_ id: String) -> QueueEntry { QueueEntry(id: id, trackId: "same", durationMs: 16_000) }
+      func room(_ version: Int, _ next: String, _ previous: String) -> JamSnapshot {
+        JamSnapshot(version: version, queueVersion: version, libraryVersion: 8, serverTime: 0,
+                    hostName: "Host", members: [], deviceName: "Room", volume: 1,
+                    state: SessionState(current: entry("a")),
+                    queue: SessionQueue(queue: [entry(next)], playedInCycle: [entry(previous)]))
+      }
+      let initial = room(13, "b", "p")
+      try client.accept(initial, received: Date())
+      let release = JamSkipEntries(initial).target
+      let updated = previous ? room(14, "b", "q") : room(14, "c", "p")
+      try client.accept(updated, received: Date())
+      #expect(client.skip(release, previous: previous) == nil)
+      #expect(client.live?.state.current?.id == "a")
+      client.send(.pause)
+      try await eventually { (commands().last?["command"] as? [String: Any])?["type"] as? String == "pause" }
+      #expect(commands().compactMap { ($0["command"] as? [String: Any])?["type"] as? String } == ["pause"])
+    }
+  }
+
   @Test("a swipe waiting behind another command rechecks both entries and binds the host request")
   func queuedSwipe() async throws {
     try await withGuest { client in
@@ -547,7 +570,7 @@ struct JamHTTPTests {
       let first = try change(13, "a", "b")
       client.send(.pause)
       // Shown at once, so the swipe lands on the song that plays.
-      #expect(client.skip(first))
+      #expect(client.skip(first) == true)
       let reordered = try change(14, "a", "c")
       // Yield with the original song still current. Only the destination changed.
       client.send(.pause)
@@ -558,8 +581,8 @@ struct JamHTTPTests {
       client.skip(replacement)
       let ahead = try #require(client.live.map { JamSkipEntries($0) })
       #expect(ahead.target == .init(current: "c", previous: "b", next: nil, canAdvance: false))
-      #expect(!client.skip(ahead.target))
-      #expect(client.skip(ahead.target, previous: true))
+      #expect(client.skip(ahead.target) == nil)
+      #expect(client.skip(ahead.target, previous: true) == true)
       #expect(client.live?.state.current?.id == "b")
       client.send(.pause)
       try await eventually { RoomProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/command") }.count >= 5 } }
