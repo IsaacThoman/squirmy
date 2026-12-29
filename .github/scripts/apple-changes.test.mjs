@@ -10,6 +10,7 @@ import {
   classifyChanges,
   classifyPath,
   parseNameStatusZ,
+  resolveSimulatorCompileProfile,
 } from './apple-changes.mjs';
 
 const ROUTER_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'apple-changes.mjs');
@@ -391,7 +392,87 @@ test('CLI handles modified rename on a blob:none depth-2 sparse clone without fe
     assert.equal(out.audio_engine, 'false');
     assert.equal(out.watch_kit, 'false');
     assert.equal(out.simulator, 'true');
+    assert.equal(out.simulator_fast_compile, 'false');
+
+    // Re-run with pull_request targeting dev -> fast compile enabled.
+    const devOutputFile = path.join(work, 'github_output_dev.txt');
+    execFileSync('node', [ROUTER_SCRIPT], {
+      cwd: cloneDir,
+      env: {
+        ...process.env,
+        GITHUB_EVENT_NAME: 'pull_request',
+        GITHUB_BASE_REF: 'dev',
+        GITHUB_OUTPUT: devOutputFile,
+      },
+      stdio: 'pipe',
+    });
+    const devOut = Object.fromEntries(
+      readFileSync(devOutputFile, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => {
+          const idx = line.indexOf('=');
+          return [line.slice(0, idx), line.slice(idx + 1)];
+        }),
+    );
+    assert.equal(devOut.simulator_fast_compile, 'true');
+
+    // Re-run with dev -> main promotion PR -> normal optimized Release retained.
+    const mainOutputFile = path.join(work, 'github_output_main.txt');
+    execFileSync('node', [ROUTER_SCRIPT], {
+      cwd: cloneDir,
+      env: {
+        ...process.env,
+        GITHUB_EVENT_NAME: 'pull_request',
+        GITHUB_BASE_REF: 'main',
+        GITHUB_OUTPUT: mainOutputFile,
+      },
+      stdio: 'pipe',
+    });
+    const mainOut = Object.fromEntries(
+      readFileSync(mainOutputFile, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => {
+          const idx = line.indexOf('=');
+          return [line.slice(0, idx), line.slice(idx + 1)];
+        }),
+    );
+    assert.equal(mainOut.simulator_fast_compile, 'false');
   } finally {
     rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('resolveSimulatorCompileProfile enables fast compile only for pull_request targeting dev', () => {
+  assert.deepEqual(
+    resolveSimulatorCompileProfile({ eventName: 'pull_request', baseRef: 'dev' }),
+    {
+      simulator_fast_compile: true,
+      compile_profile: 'dev-pr-fast',
+      reason: 'pull_request-targeting-dev',
+    },
+  );
+
+  const fallbackCases = [
+    { eventName: 'pull_request', baseRef: 'main' },
+    { eventName: 'pull_request', baseRef: 'feat-stacked' },
+    { eventName: 'pull_request', baseRef: '' },
+    { eventName: 'workflow_dispatch', baseRef: '' },
+    { eventName: 'workflow_dispatch', baseRef: 'dev' },
+    { eventName: 'push', baseRef: 'dev' },
+    { eventName: 'merge_group', baseRef: 'dev' },
+    { eventName: '', baseRef: 'dev' },
+    {},
+  ];
+
+  for (const input of fallbackCases) {
+    const res = resolveSimulatorCompileProfile(input);
+    assert.equal(
+      res.simulator_fast_compile,
+      false,
+      `expected optimized Release fallback for ${JSON.stringify(input)}`,
+    );
+    assert.equal(res.compile_profile, 'release-optimized');
   }
 });
