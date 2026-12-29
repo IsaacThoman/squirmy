@@ -1,6 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -8,7 +8,7 @@ import { PassThrough } from 'node:stream'
 import type { ProviderHolding } from '@squirmy/contracts'
 import {
   adapterEnvironment, checkSettings, createProviderServer, deliver, HoldingsLedger, LISTING_EXPIRED, ListingExpiredError, ProviderBusyError, ProviderSettingsError,
-  stopOnShutdown, textKey, titleKey, watchShutdown,
+  reportFailure, stopOnShutdown, textKey, titleKey, watchShutdown,
   type HoldingsPage, type ProviderServer, type SettingValues,
 } from './index.js'
 
@@ -497,6 +497,147 @@ describe('provider kit', () => {
       sink.closeAllConnections()
       await new Promise((resolve) => sink.close(resolve))
       await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('aborts an in-flight failure callback when closing without reporting shutdown as an error', async () => {
+    const held: ServerResponse[] = []
+    let released = false
+    let markReceived: ((body: unknown) => void) | undefined
+    const received = new Promise<unknown>((resolve) => { markReceived = resolve })
+    const callback = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (chunk: Buffer) => chunks.push(chunk))
+      req.on('end', () => {
+        held.push(res)
+        markReceived?.(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+        markReceived = undefined
+      })
+    })
+    await new Promise<void>((resolve) => callback.listen(0, '127.0.0.1', resolve))
+    const callbackUrl = `http://127.0.0.1:${(callback.address() as AddressInfo).port}`
+
+    const errors: unknown[] = []
+    const failing = createProviderServer({
+      secret: 'kit-secret-value',
+      capabilities: { name: 'Failing', coverage: 'must_resolve', kinds: ['recording'], formats: [], maxConcurrent: 1 },
+      resolve: () => [],
+      fetch: async () => {
+        throw new Error('fetch failed')
+      },
+      onError: (error) => errors.push(error),
+    })
+    const url = await failing.listen()
+    let cleaned = false
+    const cleanup = async () => {
+      if (cleaned) return
+      cleaned = true
+      released = true
+      for (const res of held.splice(0)) {
+        if (!res.writableEnded) res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}')
+      }
+      callback.closeAllConnections()
+      await new Promise<void>((resolve) => callback.close(() => resolve()))
+      await failing.close()
+    }
+    onTestFinished(cleanup)
+
+    try {
+      const jobId = '01937f0e-0000-7000-8000-000000000501'
+      const acquire = await fetch(`${url}/acquire`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer kit-secret-value' },
+        body: JSON.stringify({
+          jobId,
+          offerId: 'x',
+          delivery: { uploadUrl: `${callbackUrl}/files`, completeUrl: `${callbackUrl}/complete`, token: 'tok' },
+        }),
+      })
+      expect(acquire.status).toBe(200)
+      expect(await received).toEqual({ status: 'failed', error: 'fetch failed' })
+
+      await failing.close()
+      expect(released).toBe(false)
+      expect(errors).toEqual([])
+      expect(failing.jobs.get(jobId)?.status).toBe('failed')
+    } finally {
+      await cleanup()
+    }
+  })
+
+  it('honors an AbortSignal passed to reportFailure and still reports normal callback errors via onError', async () => {
+    const held: ServerResponse[] = []
+    let mode: 'hold' | 'fail' = 'hold'
+    let markReceived: (() => void) | undefined
+    const received = new Promise<void>((resolve) => { markReceived = resolve })
+    const callback = createServer((req, res) => {
+      req.resume()
+      req.on('end', () => {
+        if (mode === 'hold') {
+          held.push(res)
+          markReceived?.()
+          markReceived = undefined
+          return
+        }
+        res.writeHead(500, { 'content-type': 'text/plain' }).end('callback down')
+      })
+    })
+    await new Promise<void>((resolve) => callback.listen(0, '127.0.0.1', resolve))
+    const callbackUrl = `http://127.0.0.1:${(callback.address() as AddressInfo).port}`
+
+    const errors: unknown[] = []
+    const failing = createProviderServer({
+      secret: 'kit-secret-value',
+      capabilities: { name: 'NormalError', coverage: 'must_resolve', kinds: ['recording'], formats: [], maxConcurrent: 1 },
+      resolve: () => [],
+      fetch: async () => {
+        throw new Error('source unavailable')
+      },
+      onError: (error) => errors.push(error),
+    })
+    const url = await failing.listen()
+    let cleaned = false
+    const cleanup = async () => {
+      if (cleaned) return
+      cleaned = true
+      for (const res of held.splice(0)) {
+        if (!res.writableEnded) res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}')
+      }
+      callback.closeAllConnections()
+      await new Promise<void>((resolve) => callback.close(() => resolve()))
+      await failing.close()
+    }
+    onTestFinished(cleanup)
+
+    try {
+      const controller = new AbortController()
+      const pending = reportFailure(
+        { delivery: { uploadUrl: `${callbackUrl}/files`, completeUrl: `${callbackUrl}/complete`, token: 'tok' } },
+        'fetch failed',
+        undefined,
+        { signal: controller.signal },
+      )
+      await received
+      controller.abort(new Error('cancelled'))
+      await expect(pending).rejects.toThrow(/cancelled/)
+
+      mode = 'fail'
+      const jobId = '01937f0e-0000-7000-8000-000000000502'
+      const acquire = await fetch(`${url}/acquire`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer kit-secret-value' },
+        body: JSON.stringify({
+          jobId,
+          offerId: 'x',
+          delivery: { uploadUrl: `${callbackUrl}/files`, completeUrl: `${callbackUrl}/complete`, token: 'tok' },
+        }),
+      })
+      expect(acquire.status).toBe(200)
+      await failing.jobs.get(jobId)!.done
+      expect(errors).toHaveLength(1)
+      expect(String(errors[0])).toContain('500')
+    } finally {
+      await cleanup()
     }
   })
 })
