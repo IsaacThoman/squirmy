@@ -60,6 +60,12 @@ export class NativeEngine implements PlayerEngine {
   private cacheEventStatus = false;
   private emitToken: object | null = null;
   readonly androidNowPlaying?: AndroidNowPlaying;
+  private mediaItemVersion = 0;
+
+  /** Each explicit load replaces the Media3 item, even when retrying the same entry. */
+  get androidMediaItemVersion(): number {
+    return this.mediaItemVersion;
+  }
 
   constructor(private readonly options: NativeEngineOptions) {
     this.native = options.native;
@@ -112,6 +118,7 @@ export class NativeEngine implements PlayerEngine {
     this.invalidateEventStatus();
     const startMs = Math.max(0, request.startMs);
     this.native.load({ ...item(request), startMs, autoplay: request.autoplay });
+    if (this.androidNowPlaying) this.mediaItemVersion += 1;
     this.last = {
       entryId: request.entryId,
       state: 'loading',
