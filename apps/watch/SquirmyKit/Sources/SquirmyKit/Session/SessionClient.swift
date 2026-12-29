@@ -371,6 +371,9 @@ public final class SessionClient {
     for item in cleanup { item.cancel() }
     cleanup = []
     attempt += 1
+    // Disconnecting can synchronously settle outstanding requests. Invalidate
+    // them so a late command or sync callback cannot reload the engine or retry.
+    epoch += 1
     cancelPeriodicTimers()
     flushTimer?.cancel()
     flushTimer = nil
@@ -796,6 +799,7 @@ public final class SessionClient {
     transport.request("session:sync", EmptyPayload(), timeoutMs: options.requestTimeoutMs) { [weak self] result in
       guard let self, epoch == self.epoch else { return }
       self.syncing = false
+      if case .failure(.disconnected) = result { return }
       guard self.outOfSync else { return }
       if case .success(let args) = result, case .ok(let snapshot) = try? args.decode(SessionSyncAck.self), self.adoptSync(snapshot) { return }
       self.scheduler.after(self.options.retryMs) { [weak self] in

@@ -1024,4 +1024,126 @@ struct SessionClientEngineTests {
     c.client.dispose()
     #expect(c.engine.status.state == .idle)
   }
+
+  @Test("stays stopped when a command is rejected, acknowledged, or timed out after disposal", arguments: ["rejected", "acknowledged", "timed out"])
+  func staysStoppedAfterLateCommandReply(result: String) async {
+    let c = await playingHere()
+    c.server.rejecting = result == "rejected"
+    if result == "acknowledged" {
+      c.client.dispatch(.setRepeat(.off))
+    } else {
+      c.client.dispatch(.pause)
+    }
+    if result != "timed out" { c.transport.flushToServer() }
+    let loads = c.loads.count
+    c.client.dispose()
+    if result == "timed out" { await c.advance(11_000) }
+    await c.settle()
+    #expect(c.engine.status.state == .idle)
+    #expect(c.loads.count == loads)
+  }
+
+  @Test("stays stopped when a late sync reply arrives after disposal")
+  func staysStoppedAfterLateSyncReply() async {
+    let c = await playingHere()
+    c.server.sendsOps = true
+    c.server.loseOps = 1
+    c.server.apply(.enqueue(tracks: seeds(8), placement: .last), webId)
+    c.server.apply(.enqueue(tracks: seeds(9), placement: .last), webId)
+    c.transport.deliverOne()
+    c.transport.deliverOne()
+    c.transport.flushToServer()
+    let loads = c.loads.count
+    c.client.dispose()
+    await c.settle()
+    #expect(c.engine.status.state == .idle)
+    #expect(c.loads.count == loads)
+  }
+
+  @Test("ignores a late trackEnded refusal after disposal")
+  func staysStoppedAfterLateTrackEndedRefusal() async {
+    let c = await playingHere(2)
+    c.engine.finish()
+    c.server.apply(.transfer(deviceId: webId), webId)
+    c.transport.flushToServer()
+    let loads = c.loads.count
+    c.client.dispose()
+    await c.settle()
+    #expect(c.engine.status.state == .idle)
+    #expect(c.loads.count == loads)
+  }
+
+  @Test("discards a takeover on disposal", arguments: [true, false])
+  func discardsTakeoverOnDispose(buffered: Bool) async {
+    let c = setup()
+    c.server.apply(.playTracks(tracks: seeds(1), seed: 1), webId)
+    await c.settle()
+    c.client.prepareTakeover()
+    if buffered {
+      await c.settle()
+      #expect(c.engine.preloaded != nil)
+    }
+    c.client.dispose()
+    await c.settle()
+    #expect(c.engine.preloaded == nil)
+  }
+
+  @Test("accepts new replies after restarting on a connected transport")
+  func acceptsRepliesAfterRestart() async {
+    let c = await playingHere()
+    c.client.dispose()
+    c.client.start()
+    await c.settle()
+    c.client.dispatch(.next)
+    await c.settle()
+    #expect(c.server.session.current?.trackId == track(2))
+    #expect(c.engine.status.entryId == c.server.session.current?.id)
+    #expect(c.engine.status.state == .playing)
+    #expect(c.client.save().pending.isEmpty)
+  }
+
+  @Test("a disposed session cannot reload or stop a shared player owned by a newer session", arguments: [true, false])
+  func sharedPlayerTeardownIsolation(reloadCase: Bool) async {
+    let serverA = FakeServer()
+    let sharedEngine = ClockEngine(now: { serverA.clock.now() })
+    sharedEngine.durationMs = 200_000
+    let first = setup(server: serverA, id: phoneId, engine: sharedEngine)
+    await first.settle()
+    first.client.dispatch(.playTracks(tracks: seeds(1, 2), seed: 1))
+    await first.settle()
+
+    if reloadCase {
+      serverA.rejecting = true
+      first.client.dispatch(.pause)
+      first.transport.flushToServer()
+    } else {
+      serverA.sendsOps = true
+      serverA.loseOps = 1
+      serverA.apply(.enqueue(tracks: seeds(8), placement: .last), webId)
+      serverA.apply(.transfer(deviceId: webId), webId)
+      serverA.apply(.enqueue(tracks: seeds(9), placement: .last), webId)
+      first.transport.deliverOne()
+      first.transport.deliverOne()
+      first.transport.deliverOne()
+      first.transport.flushToServer()
+    }
+
+    first.client.dispose()
+    #expect(sharedEngine.status.state == .idle)
+
+    let serverB = FakeServer()
+    let second = setup(server: serverB, id: phoneId, engine: sharedEngine)
+    await second.settle()
+    second.client.dispatch(.playTracks(tracks: seeds(10, 11), seed: 1))
+    await second.settle()
+    let secondEntry = second.snapshot.session.current!.id
+    let loadsBeforeLateReply = sharedEngine.calls.filter { $0.name == "load" }.count
+    let stopsBeforeLateReply = sharedEngine.calls.filter { $0.name == "stop" }.count
+
+    await first.settle()
+    #expect(sharedEngine.status.entryId == secondEntry)
+    #expect(sharedEngine.status.state == .playing)
+    #expect(sharedEngine.calls.filter { $0.name == "load" }.count == loadsBeforeLateReply)
+    #expect(sharedEngine.calls.filter { $0.name == "stop" }.count == stopsBeforeLateReply)
+  }
 }
