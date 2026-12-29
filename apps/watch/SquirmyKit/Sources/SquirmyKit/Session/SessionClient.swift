@@ -1414,6 +1414,8 @@ public final class SessionClient {
       guard isActive(), entryId == local.current?.id else { return }
       let start = pending.count
       enqueue(.trackEnded(entryId: entryId), endCommandId(entryId))
+      // The enqueued command keeps its ID for retries. Play can restart this same entry.
+      endCommand = nil
       followStart(entryId)
       recompute(appendingFrom: start)
       flush()

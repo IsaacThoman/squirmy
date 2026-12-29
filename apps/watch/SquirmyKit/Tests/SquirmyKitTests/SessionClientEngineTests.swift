@@ -358,6 +358,27 @@ struct SessionClientEngineTests {
     #expect(c.engine.status.positionMs == 0)
   }
 
+  @Test("finishing a replay of the last entry is a new command", arguments: [false, true])
+  func finishesReplay(queueAnother: Bool) async {
+    let c = await playingHere(1)
+    c.client.dispatch(.setAutoplay(false))
+    await c.settle()
+    c.engine.finish()
+    await c.settle()
+    #expect(!c.server.session.playing)
+    c.client.dispatch(.play())
+    if queueAnother { c.client.dispatch(.enqueue(tracks: seeds(2), placement: .next)) }
+    await c.settle()
+    c.engine.finish()
+    await c.settle()
+    let ends = c.server.commands.filter { $0.command.type == "trackEnded" }
+    #expect(Set(ends.map(\.commandId)).count == 2)
+    #expect(c.server.session.playing == queueAnother)
+    #expect(c.snapshot.session.playing == queueAnother)
+    #expect(trackOf(c.server.session.current!) == (queueAnother ? 2 : 1))
+    #expect(trackOf(c.snapshot.session.current!) == (queueAnother ? 2 : 1))
+  }
+
   @Test("retries a failed entry when asked to play again or to seek, not on its own")
   func retriesFailed() async {
     let c = await playingHere()
