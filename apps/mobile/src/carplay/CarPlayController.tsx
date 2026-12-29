@@ -543,6 +543,7 @@ function MediaIntentRunner({ native, intent, owners, onOwn, onRemove }: {
     const { signal } = controller;
     let trackedSession: typeof live.current.runtime = null;
     let commands: CommandTracker | undefined;
+    let dispatchFailed = false;
     const deadline = Math.min(intent.expiresAt - 250, Date.now() + 10_000);
     const remaining = () => deadline - Date.now();
     const isCurrent = () => !signal.aborted && remaining() > 0 && live.current.account === account;
@@ -559,13 +560,23 @@ function MediaIntentRunner({ native, intent, owners, onOwn, onRemove }: {
     const wait = (ready: () => boolean) => gate.wait(ready, isCurrent, remaining());
     const runAction = <T,>(fn: () => T): T => {
       const currentRuntime = live.current.runtime;
-      if (!currentRuntime?.trackCommands) return fn();
-      if (trackedSession !== currentRuntime) {
-        commands?.dispose();
+      if (!currentRuntime) {
+        dispatchFailed = true;
+        throw new Error('Missing playback runtime');
+      }
+      if (trackedSession && trackedSession !== currentRuntime) {
+        dispatchFailed = true;
+        throw new Error('Playback runtime changed');
+      }
+      if (typeof currentRuntime.trackCommands !== 'function') return fn();
+      if (!trackedSession) {
         trackedSession = currentRuntime;
         commands = currentRuntime.trackCommands();
       }
-      return commands ? commands.capture(fn) : fn();
+      const before = commands!.count;
+      const result = commands!.capture(fn);
+      if (commands!.count === before) dispatchFailed = true;
+      return result;
     };
     const answer = async () => {
       const owner = owners.current.get(intent.id);
@@ -612,7 +623,7 @@ function MediaIntentRunner({ native, intent, owners, onOwn, onRemove }: {
       }
       const started = await playMedia(intent, context);
       const session = live.current.runtime;
-      if (!started || !session || !isCurrent() || (trackedSession && trackedSession !== session)) return finish(false);
+      if (!started || dispatchFailed || !session || !isCurrent() || (trackedSession && trackedSession !== session)) return finish(false);
       const queued = Boolean(intent.placement);
       const done = await session.settled(queued ? 'command' : 'playback', remaining(), {
         requireLocal: !queued,
@@ -620,7 +631,8 @@ function MediaIntentRunner({ native, intent, owners, onOwn, onRemove }: {
         ...(commands ? { commands } : {}),
       });
       const snapshot = session.snapshot();
-      finish(done && isCurrent() && (queued || (snapshot.session.playing && snapshot.isActiveDevice)));
+      const sameRuntime = Boolean(live.current.runtime) && (!trackedSession || live.current.runtime === session);
+      finish(done && isCurrent() && sameRuntime && (queued || (snapshot.session.playing && snapshot.isActiveDevice)));
     };
     void answer().catch(() => finish(false));
     return () => {

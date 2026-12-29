@@ -1147,7 +1147,7 @@ export function useSessionRuntime() {
 
 export type SettleRuntime = {
   client: Pick<SessionClient, 'getSnapshot' | 'subscribe' | 'save'>
-    & Partial<Pick<SessionClient, 'hasUnackedCommands' | 'onCommandSettled' | 'isDisposed'>>;
+    & Partial<Pick<SessionClient, 'hasUnackedCommands' | 'onCommandSettled' | 'isDisposed' | 'isLoadingEntry'>>;
   engine: Pick<PlayerEngine, 'getStatus' | 'subscribe'>;
   loading: { subscribe: (listener: () => void) => () => void };
   isOffline: () => boolean;
@@ -1164,7 +1164,7 @@ export function settled(
   let sawErrorEntryId: string | null = null;
   const evaluate = (): 'wait' | 'done' | 'abort' => {
     const commandStatus = commands?.status();
-    if (signal?.aborted || runtime.client.isDisposed?.() || commandStatus === 'failed') return 'abort';
+    if (signal?.aborted || runtime.client.isDisposed?.() || commandStatus === 'failed' || commandStatus === 'idle') return 'abort';
     const { connection, session, isActiveDevice } = runtime.client.getSnapshot();
     const offline = runtime.isOffline();
     if ((offline || requireLocal) && !isActiveDevice) return 'abort';
@@ -1172,7 +1172,7 @@ export function settled(
     const offlineLocal = isActiveDevice && (offline || (requireLocal && connection !== 'online'));
     if (commandStatus === 'pending') {
       if (!offlineLocal) return 'wait';
-    } else if (commandStatus !== 'acked') {
+    } else if (commandStatus === undefined) {
       const hasUnacked = runtime.client.hasUnackedCommands
         ? runtime.client.hasUnackedCommands()
         : runtime.client.save().pending.some(pending => pending.ackVersion === null);
@@ -1186,6 +1186,9 @@ export function settled(
     if (sawErrorEntryId === session.current.id) return 'abort';
     if (session.current.state !== 'ready' || session.stalled) return 'wait';
     const status = runtime.engine.getStatus();
+    if (status.entryId === session.current.id && status.state === 'error' && !runtime.client.isLoadingEntry?.(session.current.id)) {
+      return 'abort';
+    }
     return status.entryId === session.current.id && status.state === 'playing' ? 'done' : 'wait';
   };
   return new Promise(resolve => {
@@ -1209,7 +1212,6 @@ export function settled(
       () => clearTimeout(timer),
       runtime.client.subscribe(check),
       ...(runtime.client.onCommandSettled ? [runtime.client.onCommandSettled(check)] : []),
-      ...(commands ? [commands.subscribe(check)] : []),
       runtime.loading.subscribe(check),
       runtime.engine.subscribe(event => {
         if (event.type === 'error') {

@@ -51,15 +51,15 @@ export type ConnectionStatus = 'offline' | 'connecting' | 'online'
 export type CommandSettlement = 'idle' | 'pending' | 'acked' | 'failed'
 
 /**
- * Bounded per-request outcome tracker for commands dispatched inside `capture(fn)`.
- * Outcomes are attached before `flush()`, so synchronous acks and rejections are
- * recorded before callers subscribe without retaining command history.
+ * Bounded per-request outcome tracker for commands dispatched synchronously inside `capture(fn)`.
+ * Outcomes are attached before `flush()`, so synchronous acks and rejections are recorded
+ * without retaining command history. Callers observe transitions via `SessionClient.onCommandSettled`.
  */
 export type CommandTracker = {
+  /** Runs `fn` synchronously, capturing every command `SessionClient.dispatch` handles during `fn`. */
   capture: <T>(fn: () => T) => T
   status: () => CommandSettlement
   readonly count: number
-  subscribe: (listener: () => void) => () => void
   dispose: () => void
 }
 
@@ -425,7 +425,7 @@ export class SessionClient {
   private readonly commandListeners = new Set<() => void>()
   private readonly cleanup: (() => void)[] = []
   private disposed = false
-  private activeTracker: ((pending: Pending) => void) | null = null
+  private activeTracker: ((pending: Pending | null) => void) | null = null
   /** Bumped on every connect and disconnect; stale async work checks it. */
   private attempt = 0
   /** Bumped on every completed hello. */
@@ -584,35 +584,35 @@ export class SessionClient {
     return this.disposed
   }
 
+  /** Whether playback resolution for `entryId` is currently in flight. */
+  isLoadingEntry(entryId: string): boolean {
+    return this.loadingTarget?.entryId === entryId
+  }
+
   /**
-   * Creates a bounded per-request tracker for commands dispatched inside `capture(fn)`.
+   * Creates a bounded per-request tracker for commands dispatched synchronously inside `capture(fn)`.
    */
   trackCommands(): CommandTracker {
     let total = 0
     let pendingCount = 0
     let failed = false
     let disposed = false
-    let notifyPending = false
-    const listeners = new Set<() => void>()
     const status = (): CommandSettlement => {
       if (failed) return 'failed'
       if (pendingCount > 0) return 'pending'
       return total > 0 ? 'acked' : 'idle'
     }
-    const emit = () => {
-      if (!notifyPending || disposed) return
-      notifyPending = false
-      for (const listener of [...listeners]) listener()
-    }
-    let stopCommandSettled: (() => void) | null = null
-    const attach = (pending: Pending) => {
+    const attach = (pending: Pending | null) => {
       if (disposed) return
+      if (!pending) {
+        failed = true
+        return
+      }
       total += 1
       pendingCount += 1
       this.onPendingSettled(pending, ok => {
         pendingCount = Math.max(0, pendingCount - 1)
         if (!ok) failed = true
-        if (listeners.size > 0) notifyPending = true
       })
     }
     return {
@@ -628,24 +628,7 @@ export class SessionClient {
       },
       status,
       get count() { return total },
-      subscribe: listener => {
-        if (disposed) return () => undefined
-        if (!stopCommandSettled) stopCommandSettled = this.onCommandSettled(emit)
-        listeners.add(listener)
-        return () => {
-          listeners.delete(listener)
-          if (listeners.size === 0 && stopCommandSettled) {
-            stopCommandSettled()
-            stopCommandSettled = null
-          }
-        }
-      },
-      dispose: () => {
-        disposed = true
-        listeners.clear()
-        stopCommandSettled?.()
-        stopCommandSettled = null
-      },
+      dispose: () => { disposed = true },
     }
   }
 
@@ -657,12 +640,21 @@ export class SessionClient {
   dispatch(command: SessionCommand): string | null {
     const valid = parseSessionCommand(command)
     if (!valid) throw new RangeError('Invalid session command')
-    if (this.disposed) return null
+    if (this.disposed) {
+      this.activeTracker?.(null)
+      return null
+    }
     const parsed = this.previousAsHeard(valid)
-    if (parsed.type === 'setRate' && parsed.rate !== 1 && this.airPlay) return null
+    if (parsed.type === 'setRate' && parsed.rate !== 1 && this.airPlay) {
+      this.activeTracker?.(null)
+      return null
+    }
     // The server refuses these. Applying one until it does would stop this device's audio
     // for the round trip, so it is not tried at all.
-    if (parsed.type === 'transfer' && this.outOfSession(parsed.deviceId)) return null
+    if (parsed.type === 'transfer' && this.outOfSession(parsed.deviceId)) {
+      this.activeTracker?.(null)
+      return null
+    }
     const commandId = this.newCommandId()
     if (this.failedEntryId && this.connection === 'online' && (parsed.type === 'pause' || parsed.type === 'next' || parsed.type === 'playQueueEntry')) {
       // An automatic skip or pause belongs to this output and entry. The error report

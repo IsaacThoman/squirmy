@@ -3814,8 +3814,8 @@ describe('SessionClient per-request command tracking', () => {
     await settle()
 
     const accepted = client.trackCommands()
-    const acceptedListener = vi.fn()
-    accepted.subscribe(acceptedListener)
+    const commandNotified = vi.fn()
+    const stopNotified = client.onCommandSettled(commandNotified)
     accepted.capture(() => {
       client.dispatch({
         type: 'playTracks',
@@ -3828,14 +3828,15 @@ describe('SessionClient per-request command tracking', () => {
     expect(accepted.status()).toBe('pending')
     await settle()
     expect(accepted.status()).toBe('acked')
-    expect(acceptedListener).toHaveBeenCalledOnce()
+    expect(commandNotified).toHaveBeenCalledOnce()
     expect(confirmations).toEqual([true])
+    stopNotified()
     accepted.dispose()
 
     server.rejecting = true
     const rejected = client.trackCommands()
     const rejectedSnapshots: (string | null)[] = []
-    rejected.subscribe(() => rejectedSnapshots.push(client.getSnapshot().session.current?.trackId ?? null))
+    const stopRejected = client.onCommandSettled(() => rejectedSnapshots.push(client.getSnapshot().session.current?.trackId ?? null))
     rejected.capture(() => {
       client.dispatch({
         type: 'playTracks',
@@ -3848,8 +3849,9 @@ describe('SessionClient per-request command tracking', () => {
     await settle()
     expect(rejected.status()).toBe('failed')
     expect(confirmations).toEqual([true, false])
-    // Tracker subscriber runs after rollback recompute.
+    // onCommandSettled runs after rollback recompute.
     expect(rejectedSnapshots).toEqual([track(1)])
+    stopRejected()
     rejected.dispose()
   })
 
@@ -3999,14 +4001,38 @@ describe('SessionClient per-request command tracking', () => {
     takeover.dispose()
   })
 
-  it('fails pending tracked commands on dispose and ignores dispatches after dispose', async () => {
+  it('fails pending tracked commands on dispose and marks local dispatch refusals as failed (including multi-command)', async () => {
     const { client, transport, settle } = setup()
     await settle()
-    transport.disconnect()
 
+    // Detach so transferring to another device is refused locally by outOfSession().
+    const detach = client.detach()
+    await settle()
+    expect(await detach).toEqual({ ok: true })
+
+    // Single-command local dispatch refusal.
+    const singleRefused = client.trackCommands()
+    singleRefused.capture(() => {
+      expect(client.dispatch({ type: 'transfer', deviceId: WEB })).toBeNull()
+    })
+    expect(singleRefused.count).toBe(0)
+    expect(singleRefused.status()).toBe('failed')
+    singleRefused.dispose()
+
+    // Multi-command intent where first succeeds and second is locally refused must stay failed.
+    const multiRefused = client.trackCommands()
+    multiRefused.capture(() => {
+      expect(client.dispatch({ type: 'setRepeat', value: 'all' })).not.toBeNull()
+      expect(client.dispatch({ type: 'transfer', deviceId: WEB })).toBeNull()
+    })
+    await settle()
+    expect(multiRefused.status()).toBe('failed')
+    multiRefused.dispose()
+
+    transport.disconnect()
     const tracker = client.trackCommands()
     const notified = vi.fn()
-    tracker.subscribe(notified)
+    const stop = client.onCommandSettled(notified)
     tracker.capture(() => {
       client.dispatch({ type: 'enqueue', tracks: seeds(1), placement: 'next' })
     })
@@ -4017,6 +4043,7 @@ describe('SessionClient per-request command tracking', () => {
     expect(client.isDisposed()).toBe(true)
     expect(tracker.status()).toBe('failed')
     expect(notified).toHaveBeenCalledOnce()
+    stop()
     expect(client.dispatch({ type: 'pause' })).toBeNull()
     tracker.dispose()
   })
