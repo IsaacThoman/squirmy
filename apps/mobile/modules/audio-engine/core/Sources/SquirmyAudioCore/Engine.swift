@@ -934,8 +934,8 @@ final class Engine {
       replayFrame = chunk.end < enqueued ? chunk.end : nil
     }
     if let current, current.pipeline.decoded.ended, current.nextFrame >= current.pipeline.decoded.end,
-       seeking || (state == .loading && current.pipeline.compressedFormat != nil) {
-      // Sought to the very end.
+       seeking || (state == .loading && current.pipeline.error == nil) {
+      // A seek or a transfer can land at the end. No first frame will arrive to finish loading.
       anchor = min(anchor, current.pipeline.decoded.end)
       if state == .loading {
         setState(wantsPlay ? .playing : .paused)
