@@ -7,7 +7,7 @@
 //     --out <dir> [--version <ver>] [--local-tools] [--skip-build] [--cache-dir <dir>]
 
 import { createHash } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import {
   chmodSync,
   copyFileSync,
@@ -208,22 +208,48 @@ async function downloadCached(spec, cacheDir, cacheKey) {
   return destPath
 }
 
-function extractArchive(archivePath, destDir) {
+function runAsync(cmd, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      stdio: 'inherit',
+      cwd: options.cwd ?? REPO_ROOT,
+      env: options.env ?? process.env,
+      shell: options.shell ?? false,
+    })
+    child.on('error', (err) => {
+      reject(new Error(`Failed to run ${cmd}: ${err.message}`, { cause: err }))
+    })
+    child.on('exit', (code, signal) => {
+      if (signal) {
+        reject(new Error(`Command terminated by signal ${signal}: ${cmd} ${args.join(' ')}`))
+      } else if (code !== 0) {
+        reject(new Error(`Command failed (${code}): ${cmd} ${args.join(' ')}`))
+      } else {
+        resolve()
+      }
+    })
+  })
+}
+
+async function extractArchiveAsync(archivePath, destDir) {
   mkdirSync(destDir, { recursive: true })
   const lower = archivePath.toLowerCase()
   if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) {
-    run('tar', ['-xzf', archivePath, '-C', destDir])
+    await runAsync('tar', ['-xzf', archivePath, '-C', destDir])
     return
   }
   if (lower.endsWith('.tar.xz') || lower.endsWith('.txz')) {
-    run('tar', ['-xJf', archivePath, '-C', destDir])
+    await runAsync('tar', ['-xJf', archivePath, '-C', destDir])
     return
   }
   if (lower.endsWith('.zip') || lower.endsWith('.jar') || lower.endsWith('.vsix')) {
     if (process.platform === 'win32') {
-      const tarRes = spawnSync('tar', ['-xf', archivePath, '-C', destDir], { stdio: 'inherit' })
-      if (tarRes.status === 0) return
-      // Fallback to PowerShell Expand-Archive (requires .zip extension).
+      try {
+        await runAsync('tar', ['-xf', archivePath, '-C', destDir])
+        return
+      } catch {
+        // Fallback to PowerShell Expand-Archive (requires .zip extension).
+      }
       let zipPath = archivePath
       let tempZip = null
       if (!lower.endsWith('.zip')) {
@@ -232,7 +258,7 @@ function extractArchive(archivePath, destDir) {
         zipPath = tempZip
       }
       try {
-        run('powershell.exe', [
+        await runAsync('powershell.exe', [
           '-NoProfile',
           '-Command',
           `Expand-Archive -LiteralPath '${zipPath.replaceAll("'", "''")}' -DestinationPath '${destDir.replaceAll("'", "''")}' -Force`,
@@ -243,9 +269,9 @@ function extractArchive(archivePath, destDir) {
       return
     }
     if (which('unzip')) {
-      run('unzip', ['-q', '-o', archivePath, '-d', destDir])
+      await runAsync('unzip', ['-q', '-o', archivePath, '-d', destDir])
     } else {
-      run('tar', ['-xf', archivePath, '-C', destDir])
+      await runAsync('tar', ['-xf', archivePath, '-C', destDir])
     }
     return
   }
@@ -752,28 +778,31 @@ async function stageBinaries({ target, targetInfo, versions, outDir, cacheDir, u
   let detectedPgVersion = versions.postgres.version
 
   try {
-    // 1. Node.js
-    const nodeOut = path.join(binDir, exeName('node', targetInfo.windows))
-    if (useLocal) {
-      console.log(`  [local] node <- ${process.execPath}`)
-      copyExecutable(process.execPath, nodeOut, targetInfo.windows)
-      // Homebrew builds Node with --shared (libnode.<abi>.dylib via @rpath/../lib); copy it when present.
-      const hostNodeLibDir = path.resolve(path.dirname(realpathSync(process.execPath)), '..', 'lib')
-      if (existsSync(hostNodeLibDir)) {
-        for (const entry of readdirSync(hostNodeLibDir)) {
-          if (entry.startsWith('libnode') && isSharedLibName(entry)) {
-            const dstLibDir = path.join(outDir, 'lib')
-            mkdirSync(dstLibDir, { recursive: true })
-            copyFileSync(realpathSync(path.join(hostNodeLibDir, entry)), path.join(dstLibDir, entry))
+    // Stage independent toolchains concurrently so archive downloads, SHA-256 checks,
+    // and decompression overlap across CPU cores.
+    const stageNode = async () => {
+      const nodeOut = path.join(binDir, exeName('node', targetInfo.windows))
+      if (useLocal) {
+        console.log(`  [local] node <- ${process.execPath}`)
+        copyExecutable(process.execPath, nodeOut, targetInfo.windows)
+        // Homebrew builds Node with --shared (libnode.<abi>.dylib via @rpath/../lib); copy it when present.
+        const hostNodeLibDir = path.resolve(path.dirname(realpathSync(process.execPath)), '..', 'lib')
+        if (existsSync(hostNodeLibDir)) {
+          for (const entry of readdirSync(hostNodeLibDir)) {
+            if (entry.startsWith('libnode') && isSharedLibName(entry)) {
+              const dstLibDir = path.join(outDir, 'lib')
+              mkdirSync(dstLibDir, { recursive: true })
+              copyFileSync(realpathSync(path.join(hostNodeLibDir, entry)), path.join(dstLibDir, entry))
+            }
           }
         }
+        detectedNodeVersion = process.versions.node
+        return
       }
-      detectedNodeVersion = process.versions.node
-    } else {
       const spec = versions.node.targets[target]
       const archive = await downloadCached(spec, cacheDir)
       const extractDir = path.join(workDir, 'node')
-      extractArchive(archive, extractDir)
+      await extractArchiveAsync(archive, extractDir)
       const relParts = spec.bin.split('/')
       const topEntries = readdirSync(extractDir)
       let nodeSrc = null
@@ -791,22 +820,23 @@ async function stageBinaries({ target, targetInfo, versions, outDir, cacheDir, u
       copyExecutable(nodeSrc, nodeOut, targetInfo.windows)
     }
 
-    // 2. FFmpeg & FFprobe
-    const ffmpegOut = path.join(binDir, exeName('ffmpeg', targetInfo.windows))
-    const ffprobeOut = path.join(binDir, exeName('ffprobe', targetInfo.windows))
-    const localFfmpeg = useLocal ? which('ffmpeg') : null
-    const localFfprobe = useLocal ? which('ffprobe') : null
-    if (localFfmpeg && localFfprobe) {
-      console.log(`  [local] ffmpeg <- ${localFfmpeg}`)
-      console.log(`  [local] ffprobe <- ${localFfprobe}`)
-      copyExecutable(localFfmpeg, ffmpegOut, targetInfo.windows)
-      copyExecutable(localFfprobe, ffprobeOut, targetInfo.windows)
-    } else {
+    const stageFfmpeg = async () => {
+      const ffmpegOut = path.join(binDir, exeName('ffmpeg', targetInfo.windows))
+      const ffprobeOut = path.join(binDir, exeName('ffprobe', targetInfo.windows))
+      const localFfmpeg = useLocal ? which('ffmpeg') : null
+      const localFfprobe = useLocal ? which('ffprobe') : null
+      if (localFfmpeg && localFfprobe) {
+        console.log(`  [local] ffmpeg <- ${localFfmpeg}`)
+        console.log(`  [local] ffprobe <- ${localFfprobe}`)
+        copyExecutable(localFfmpeg, ffmpegOut, targetInfo.windows)
+        copyExecutable(localFfprobe, ffprobeOut, targetInfo.windows)
+        return
+      }
       const spec = versions.ffmpeg.targets[target]
       if (spec.archive) {
         const archive = await downloadCached(spec.archive, cacheDir)
         const extractDir = path.join(workDir, 'ffmpeg')
-        extractArchive(archive, extractDir)
+        await extractArchiveAsync(archive, extractDir)
         const ffSrc = findFileRecursive(extractDir, (_f, n) => n === exeName('ffmpeg', targetInfo.windows))
         const fpSrc = findFileRecursive(extractDir, (_f, n) => n === exeName('ffprobe', targetInfo.windows))
         if (!ffSrc || !fpSrc) {
@@ -814,80 +844,91 @@ async function stageBinaries({ target, targetInfo, versions, outDir, cacheDir, u
         }
         copyExecutable(ffSrc, ffmpegOut, targetInfo.windows)
         copyExecutable(fpSrc, ffprobeOut, targetInfo.windows)
-      } else {
-        const ffArchive = await downloadCached(spec.ffmpeg, cacheDir, `ffmpeg-${versions.ffmpeg.version}-${target}.zip`)
-        const fpArchive = await downloadCached(spec.ffprobe, cacheDir, `ffprobe-${versions.ffmpeg.version}-${target}.zip`)
-        const ffDir = path.join(workDir, 'ffmpeg-bin')
-        const fpDir = path.join(workDir, 'ffprobe-bin')
-        extractArchive(ffArchive, ffDir)
-        extractArchive(fpArchive, fpDir)
-        const ffSrc = findFileRecursive(ffDir, (_f, n) => n === exeName('ffmpeg', targetInfo.windows))
-        const fpSrc = findFileRecursive(fpDir, (_f, n) => n === exeName('ffprobe', targetInfo.windows))
-        if (!ffSrc || !fpSrc) throw new Error('Could not locate extracted ffmpeg or ffprobe binary')
-        copyExecutable(ffSrc, ffmpegOut, targetInfo.windows)
-        copyExecutable(fpSrc, ffprobeOut, targetInfo.windows)
+        return
       }
+      const [ffArchive, fpArchive] = await Promise.all([
+        downloadCached(spec.ffmpeg, cacheDir, `ffmpeg-${versions.ffmpeg.version}-${target}.zip`),
+        downloadCached(spec.ffprobe, cacheDir, `ffprobe-${versions.ffmpeg.version}-${target}.zip`),
+      ])
+      const ffDir = path.join(workDir, 'ffmpeg-bin')
+      const fpDir = path.join(workDir, 'ffprobe-bin')
+      await Promise.all([extractArchiveAsync(ffArchive, ffDir), extractArchiveAsync(fpArchive, fpDir)])
+      const ffSrc = findFileRecursive(ffDir, (_f, n) => n === exeName('ffmpeg', targetInfo.windows))
+      const fpSrc = findFileRecursive(fpDir, (_f, n) => n === exeName('ffprobe', targetInfo.windows))
+      if (!ffSrc || !fpSrc) throw new Error('Could not locate extracted ffmpeg or ffprobe binary')
+      copyExecutable(ffSrc, ffmpegOut, targetInfo.windows)
+      copyExecutable(fpSrc, ffprobeOut, targetInfo.windows)
     }
 
-    // 3. fpcalc (Chromaprint)
-    const fpcalcOut = path.join(binDir, exeName('fpcalc', targetInfo.windows))
-    const localFpcalc = useLocal ? which('fpcalc') : null
-    if (localFpcalc) {
-      console.log(`  [local] fpcalc <- ${localFpcalc}`)
-      copyExecutable(localFpcalc, fpcalcOut, targetInfo.windows)
-    } else {
+    const stageFpcalc = async () => {
+      const fpcalcOut = path.join(binDir, exeName('fpcalc', targetInfo.windows))
+      const localFpcalc = useLocal ? which('fpcalc') : null
+      if (localFpcalc) {
+        console.log(`  [local] fpcalc <- ${localFpcalc}`)
+        copyExecutable(localFpcalc, fpcalcOut, targetInfo.windows)
+        return
+      }
       const spec = versions.fpcalc.targets[target]
       const archive = await downloadCached(spec, cacheDir)
       const extractDir = path.join(workDir, 'fpcalc')
-      extractArchive(archive, extractDir)
+      await extractArchiveAsync(archive, extractDir)
       const fpcalcSrc = findFileRecursive(extractDir, (_f, n) => n === exeName('fpcalc', targetInfo.windows))
       if (!fpcalcSrc) throw new Error(`Could not locate fpcalc binary inside ${archive}`)
       copyExecutable(fpcalcSrc, fpcalcOut, targetInfo.windows)
     }
 
-    // 4. PostgreSQL 17
-    const localPg = useLocal ? detectLocalPostgres() : null
-    if (localPg) {
-      console.log(`  [local] postgres <- ${localPg.binDir}`)
-      copyPostgresTree(path.dirname(localPg.binDir), pgOutDir, targetInfo, {
-        binDir: localPg.binDir,
-        libDir: localPg.libDir,
-        shareDir: localPg.shareDir,
-        dereference: true,
-      })
-      if (localPg.version) detectedPgVersion = localPg.version
-    } else {
-      const spec = versions.postgres.targets[target]
-      const archivePath = await downloadCached(spec, cacheDir)
-      const pgExtractDir = path.join(workDir, 'pg-root')
-      if (spec.format === 'zonky-jar') {
-        const jarDir = path.join(workDir, 'pg-jar')
-        extractArchive(archivePath, jarDir)
-        const txz = findFileRecursive(jarDir, (_f, name) => name.endsWith('.txz') || name.endsWith('.tar.xz'))
-        if (!txz) throw new Error(`No embedded PostgreSQL .txz payload found in ${archivePath}`)
-        extractArchive(txz, pgExtractDir)
+    const stagePostgresAndVcRuntime = async () => {
+      const vcPromise = targetInfo.windows
+        ? (async () => {
+            const vcSpec = versions.vcruntime?.targets?.[target]
+            if (!vcSpec) {
+              throw new Error(`Missing vcruntime target specification for ${target} in versions.json`)
+            }
+            const vcArchive = await downloadCached(vcSpec, cacheDir)
+            const vcExtractDir = path.join(workDir, 'vcruntime')
+            await extractArchiveAsync(vcArchive, vcExtractDir)
+            return { vcSpec, vcExtractDir }
+          })()
+        : Promise.resolve(null)
+
+      const localPg = useLocal ? detectLocalPostgres() : null
+      if (localPg) {
+        console.log(`  [local] postgres <- ${localPg.binDir}`)
+        copyPostgresTree(path.dirname(localPg.binDir), pgOutDir, targetInfo, {
+          binDir: localPg.binDir,
+          libDir: localPg.libDir,
+          shareDir: localPg.shareDir,
+          dereference: true,
+        })
+        if (localPg.version) detectedPgVersion = localPg.version
       } else {
-        extractArchive(archivePath, pgExtractDir)
+        const spec = versions.postgres.targets[target]
+        const archivePath = await downloadCached(spec, cacheDir)
+        const pgExtractDir = path.join(workDir, 'pg-root')
+        if (spec.format === 'zonky-jar') {
+          const jarDir = path.join(workDir, 'pg-jar')
+          await extractArchiveAsync(archivePath, jarDir)
+          const txz = findFileRecursive(jarDir, (_f, name) => name.endsWith('.txz') || name.endsWith('.tar.xz'))
+          if (!txz) throw new Error(`No embedded PostgreSQL .txz payload found in ${archivePath}`)
+          await extractArchiveAsync(txz, pgExtractDir)
+        } else {
+          await extractArchiveAsync(archivePath, pgExtractDir)
+        }
+        const initdbName = exeName('initdb', targetInfo.windows)
+        const initdbPath = findFileRecursive(pgExtractDir, (_f, name) => name === initdbName)
+        if (!initdbPath) throw new Error(`Could not locate ${initdbName} inside ${archivePath}`)
+        const pgSrcRoot = path.dirname(path.dirname(initdbPath))
+        copyPostgresTree(pgSrcRoot, pgOutDir, targetInfo)
       }
-      const initdbName = exeName('initdb', targetInfo.windows)
-      const initdbPath = findFileRecursive(pgExtractDir, (_f, name) => name === initdbName)
-      if (!initdbPath) throw new Error(`Could not locate ${initdbName} inside ${archivePath}`)
-      const pgSrcRoot = path.dirname(path.dirname(initdbPath))
-      copyPostgresTree(pgSrcRoot, pgOutDir, targetInfo)
+
+      const vc = await vcPromise
+      if (vc) {
+        copyVcRuntimeDlls(vc.vcExtractDir, path.join(pgOutDir, 'bin'), vc.vcSpec)
+        console.log(`  [vcruntime] staged ${vc.vcSpec.dlls.join(', ')} (${versions.vcruntime.version}) into postgres/bin`)
+      }
     }
 
-    // 5. Microsoft Visual C++ runtime DLLs required by Windows PostgreSQL binaries
-    if (targetInfo.windows) {
-      const vcSpec = versions.vcruntime?.targets?.[target]
-      if (!vcSpec) {
-        throw new Error(`Missing vcruntime target specification for ${target} in versions.json`)
-      }
-      const vcArchive = await downloadCached(vcSpec, cacheDir)
-      const vcExtractDir = path.join(workDir, 'vcruntime')
-      extractArchive(vcArchive, vcExtractDir)
-      copyVcRuntimeDlls(vcExtractDir, path.join(pgOutDir, 'bin'), vcSpec)
-      console.log(`  [vcruntime] staged ${vcSpec.dlls.join(', ')} (${versions.vcruntime.version}) into postgres/bin`)
-    }
+    await Promise.all([stageNode(), stageFfmpeg(), stageFpcalc(), stagePostgresAndVcRuntime()])
   } finally {
     rmSync(workDir, { recursive: true, force: true })
   }

@@ -54,6 +54,21 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Upload prebuilt app artifacts for main releases
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: server-app-dist
+          path: |
+            packages/contracts/dist
+            packages/client-core/dist
+            apps/server/dist
+            apps/web/dist
+            adapters/*/dist
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
+
   docs:
     # VitePress fails on links to missing pages; docs:check catches missing #anchors.
     name: Docs
@@ -196,8 +211,13 @@ jobs:
           # once its own checks pass.
           ref: ${{ github.sha }}
 
-      - name: Set up Node.js and install dependencies
+      - name: Set up Node.js
         uses: ./.github/actions/setup-node
+        with:
+          install: 'false'
+
+      - name: Install release dependencies
+        run: npm clean-install --ignore-scripts
 
       - name: Release
         id: release
@@ -292,9 +312,11 @@ jobs:
           node-version: 24.23.0
           cache: npm
 
-      - name: Install dependencies (macOS)
+      - name: Install desktop dependencies (macOS)
         if: matrix.platform == 'macOS'
-        run: npm clean-install
+        run: |
+          npm ci --ignore-scripts -w @squirmy/contracts -w @squirmy/client-core -w @squirmy/web -w @squirmy/desktop
+          npm rebuild electron esbuild macos-alias fs-xattr
 
       - name: Install desktop dependencies (Windows)
         if: matrix.platform == 'Windows'
@@ -302,8 +324,11 @@ jobs:
           npm ci --ignore-scripts -w @squirmy/contracts -w @squirmy/client-core -w @squirmy/web -w @squirmy/desktop
           npm rebuild electron esbuild electron-winstaller
 
-      - name: Build shared packages
-        run: npm run build:packages
+      - name: Download prebuilt shared packages
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: server-app-dist
+          path: .
 
       - name: Validate release credentials
         if: matrix.platform == 'macOS'
@@ -379,6 +404,7 @@ jobs:
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           SQUIRMY_DESKTOP_RELEASE: 1
+          SQUIRMY_SKIP_DESKTOP_PREBUILD: 1
           RELEASE_VERSION: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
@@ -448,6 +474,7 @@ jobs:
             apps/desktop/out/make/**/*.dmg
           if-no-files-found: error
           retention-days: 7
+          compression-level: 0
 
       - name: Clean up signing credentials
         if: always() && matrix.platform == 'macOS'
@@ -498,6 +525,13 @@ jobs:
           dotnet-version: '8.0.x'
           architecture: x64
 
+      - name: Cache Windows signing tools
+        if: matrix.platform == 'Windows'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: C:\squirmy-artifact-signing
+          key: windows-signing-tools-${{ hashFiles('.github/scripts/setup-windows-signing.ps1') }}
+
       - name: Prepare Windows signing tools
         if: matrix.platform == 'Windows'
         timeout-minutes: 10
@@ -541,6 +575,7 @@ jobs:
         shell: pwsh
         env:
           SQUIRMY_DESKTOP_RELEASE: 1
+          SQUIRMY_SKIP_DESKTOP_PREBUILD: 1
           RELEASE_VERSION: ${{ needs.release.outputs.version }}
         run: |
           if ($env:RELEASE_VERSION -notmatch '^\d+\.\d+\.\d+$') {
@@ -623,6 +658,7 @@ jobs:
             apps/desktop/out/release/windows/${{ matrix.arch }}/RELEASES*
           if-no-files-found: error
           retention-days: 7
+          compression-level: 0
 
       # Each matrix leg publishes only its own verified assets. A failed sibling
       # must not withhold successful platforms from the GitHub release.
@@ -646,6 +682,7 @@ jobs:
     with:
       version: ${{ needs.release.outputs.version }}
       publish_release: true
+      prebuilt_app_artifact: server-app-dist
     secrets: inherit
 
   testflight:

@@ -35,23 +35,35 @@ $packages = @(
 # their respective binaries.
 $toolDirectory = Join-Path $env:SystemDrive 'squirmy-artifact-signing'
 New-Item -ItemType Directory -Force -Path $toolDirectory | Out-Null
-foreach ($package in $packages) {
-  $id = $package.Id
-  $version = $package.Version
-  $archive = Join-Path $env:RUNNER_TEMP "$id.$version.zip"
-  $extracted = Join-Path $env:RUNNER_TEMP "$id.$version"
-  Write-Host "Downloading $id $version..."
-  Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/$id/$version/$id.$version.nupkg" -OutFile $archive -ConnectionTimeoutSeconds 120 -OperationTimeoutSeconds 120
-  if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $package.Sha256) {
-    throw "SHA-256 verification failed for $id $version."
-  }
-  Expand-Archive -Path $archive -DestinationPath $extracted -Force
-  Copy-Item -Path (Join-Path $extracted "$($package.Bin)/*") -Destination $toolDirectory -Recurse -Force
-  Remove-Item $archive, $extracted -Recurse -Force
-}
 
 $signToolPath = Join-Path $toolDirectory 'signtool.exe'
 $dlibPath = Join-Path $toolDirectory 'Azure.CodeSigning.Dlib.dll'
+$manifestStampPath = Join-Path $toolDirectory '.packages-manifest.txt'
+$expectedStamp = ($packages | ForEach-Object { "$($_.Id)=$($_.Version):$($_.Sha256)" }) -join "`n"
+$cacheValid = (Test-Path -LiteralPath $signToolPath) -and
+  (Test-Path -LiteralPath $dlibPath) -and
+  (Test-Path -LiteralPath $manifestStampPath) -and
+  ((Get-Content -Raw -LiteralPath $manifestStampPath).Trim() -eq $expectedStamp)
+
+if ($cacheValid) {
+  Write-Host 'Reusing cached Windows signing tools.'
+} else {
+  foreach ($package in $packages) {
+    $id = $package.Id
+    $version = $package.Version
+    $archive = Join-Path $env:RUNNER_TEMP "$id.$version.zip"
+    $extracted = Join-Path $env:RUNNER_TEMP "$id.$version"
+    Write-Host "Downloading $id $version..."
+    Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/$id/$version/$id.$version.nupkg" -OutFile $archive -ConnectionTimeoutSeconds 120 -OperationTimeoutSeconds 120
+    if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $package.Sha256) {
+      throw "SHA-256 verification failed for $id $version."
+    }
+    Expand-Archive -Path $archive -DestinationPath $extracted -Force
+    Copy-Item -Path (Join-Path $extracted "$($package.Bin)/*") -Destination $toolDirectory -Recurse -Force
+    Remove-Item $archive, $extracted -Recurse -Force
+  }
+  Set-Content -LiteralPath $manifestStampPath -Value $expectedStamp -Encoding utf8
+}
 foreach ($file in @($signToolPath, $dlibPath)) {
   $signature = Get-AuthenticodeSignature $file
   if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike '*Microsoft Corporation*') {

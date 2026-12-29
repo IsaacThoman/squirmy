@@ -84,6 +84,10 @@ CLEAN_VERSION="${VERSION#v}"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/squirmy-linux-pkg.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
+# Build .tar.gz, .deb, and .rpm concurrently from the same immutable staging inputs.
+PIDS=()
+NAMES=()
+
 # 1. Portable .tar.gz bundle
 TAR_STAGE="${WORK_DIR}/squirmy-server-${CLEAN_VERSION}-linux-${ARCH}"
 mkdir -p "$TAR_STAGE"
@@ -95,7 +99,15 @@ cp "${SCRIPT_DIR}/squirmy.service" "${TAR_STAGE}/squirmy.service"
 
 TAR_PATH="${OUT_DIR}/Squirmy-Server-${CLEAN_VERSION}-linux-${ARCH}.tar.gz"
 echo "Creating portable tarball: ${TAR_PATH}"
-tar -czf "$TAR_PATH" -C "$WORK_DIR" "$(basename "$TAR_STAGE")"
+(
+  if command -v pigz >/dev/null 2>&1; then
+    tar --use-compress-program=pigz -cf "$TAR_PATH" -C "$WORK_DIR" "$(basename "$TAR_STAGE")"
+  else
+    tar -czf "$TAR_PATH" -C "$WORK_DIR" "$(basename "$TAR_STAGE")"
+  fi
+) &
+PIDS+=($!)
+NAMES+=("tar.gz")
 
 # 2. .deb and .rpm packages via nfpm
 if command -v nfpm >/dev/null 2>&1; then
@@ -114,13 +126,24 @@ if command -v nfpm >/dev/null 2>&1; then
   RPM_PATH="${OUT_DIR}/squirmy-server-${CLEAN_VERSION}-linux-${ARCH}.rpm"
 
   echo "Building Debian package: ${DEB_PATH}"
-  nfpm package --config "$NFPM_CFG" --packager deb --target "$DEB_PATH"
+  nfpm package --config "$NFPM_CFG" --packager deb --target "$DEB_PATH" &
+  PIDS+=($!)
+  NAMES+=("deb")
 
   echo "Building RPM package: ${RPM_PATH}"
-  nfpm package --config "$NFPM_CFG" --packager rpm --target "$RPM_PATH"
+  nfpm package --config "$NFPM_CFG" --packager rpm --target "$RPM_PATH" &
+  PIDS+=($!)
+  NAMES+=("rpm")
 else
   echo "nfpm not found on PATH; skipping .deb and .rpm generation."
 fi
+
+for i in "${!PIDS[@]}"; do
+  if ! wait "${PIDS[$i]}"; then
+    echo "Error: Linux ${NAMES[$i]} packaging failed." >&2
+    exit 1
+  fi
+done
 
 # 3. AppImage when appimagetool is available
 if command -v appimagetool >/dev/null 2>&1; then

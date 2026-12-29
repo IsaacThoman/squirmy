@@ -41,6 +41,11 @@ on:
         required: false
         default: true
         type: boolean
+      prebuilt_app_artifact:
+        description: 'Optional workflow artifact name carrying prebuilt packages/server/web/adapters dist outputs'
+        required: false
+        default: ''
+        type: string
   push:
     tags:
       - 'v*'
@@ -72,12 +77,14 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       should_publish: ${{ steps.meta.outputs.should_publish }}
       checkout_ref: ${{ steps.meta.outputs.checkout_ref }}
+      prebuilt_app_artifact: ${{ steps.meta.outputs.prebuilt_app_artifact }}
     steps:
       - name: Determine release version and tag
         id: meta
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_PUBLISH: ${{ inputs.publish_release }}
+          INPUT_PREBUILT_APP_ARTIFACT: ${{ inputs.prebuilt_app_artifact }}
           REF_NAME: ${{ github.ref_name }}
           EVENT_NAME: ${{ github.event_name }}
           SHORT_SHA: ${{ github.sha }}
@@ -109,11 +116,117 @@ jobs:
             echo "tag=${tag}"
             echo "should_publish=${should_publish}"
             echo "checkout_ref=${checkout_ref}"
+            echo "prebuilt_app_artifact=${INPUT_PREBUILT_APP_ARTIFACT}"
           } >> "$GITHUB_OUTPUT"
+
+  build-app:
+    name: Build app bundle
+    needs: prepare
+    if: needs.prepare.outputs.prebuilt_app_artifact == ''
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.23.0
+          cache: npm
+
+      - name: Install build dependencies
+        run: npm clean-install --ignore-scripts
+
+      - name: Build server, web app, shared packages, and adapters
+        run: |
+          npm run build:packages
+          npm run build:adapters
+          npm run build -w @squirmy/server
+          npm run build -w @squirmy/web
+
+      - name: Upload prebuilt app bundle
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: server-app-dist
+          path: |
+            packages/contracts/dist
+            packages/client-core/dist
+            apps/server/dist
+            apps/web/dist
+            adapters/*/dist
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
+
+  windows-tray:
+    name: Windows tray binaries
+    needs: prepare
+    runs-on: ubuntu-24.04
+    environment:
+      name: desktop-release
+    env:
+      SQUIRMY_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: apps/tray/go.mod
+          cache-dependency-path: |
+            apps/tray/go.sum
+            packages/relay-go/go.sum
+
+      - name: Cross-compile Windows tray binaries (x64 and arm64)
+        shell: bash
+        env:
+          GOOS: windows
+          # Windows tray uses pure Win32 syscalls (no CGO), enabling fast Linux cross-compilation.
+          CGO_ENABLED: '0'
+          UPDATE_PUBKEY: ${{ vars.SQUIRMY_UPDATE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          pkg_dir="./cmd/squirmy-tray"
+          if [[ ! -d "apps/tray/cmd/squirmy-tray" ]]; then
+            pkg_dir="."
+          fi
+
+          ldflags="-s -w -H=windowsgui -X main.Version=${SQUIRMY_VERSION}"
+          if [[ -n "$UPDATE_PUBKEY" ]]; then
+            ldflags="${ldflags} -X github.com/IsaacThoman/squirmy/apps/tray/internal/updater.DefaultPublicKeyBase64=${UPDATE_PUBKEY}"
+          fi
+
+          mkdir -p dist/bin/windows-x64 dist/bin/windows-arm64
+          (
+            cd apps/tray
+            GOARCH=amd64 go build -trimpath -ldflags "${ldflags}" -o "../../dist/bin/windows-x64/squirmy-tray.exe" "${pkg_dir}" &
+            pid_x64=$!
+            GOARCH=arm64 go build -trimpath -ldflags "${ldflags}" -o "../../dist/bin/windows-arm64/squirmy-tray.exe" "${pkg_dir}" &
+            pid_arm64=$!
+            wait "$pid_x64"
+            wait "$pid_arm64"
+          )
+
+      - name: Upload Windows tray binaries
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: squirmy-tray-windows
+          path: dist/bin/windows-*/squirmy-tray.exe
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
 
   macos:
     name: macOS (${{ matrix.arch }})
-    needs: prepare
+    needs: [prepare, build-app]
+    if: ${{ !failure() && !cancelled() && needs.prepare.result == 'success' && (needs.build-app.result == 'success' || needs.build-app.result == 'skipped') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     environment:
@@ -181,8 +294,11 @@ jobs:
             go build -trimpath -ldflags "${ldflags}" -o "../../dist/bin/squirmy-tray" "${pkg_dir}"
           )
 
-      - name: Install npm dependencies
-        run: npm clean-install --ignore-scripts
+      - name: Download prebuilt app bundle
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ needs.prepare.outputs.prebuilt_app_artifact || 'server-app-dist' }}
+          path: .
 
       - name: Cache downloaded runtime toolchains
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -197,6 +313,7 @@ jobs:
           --out dist/runtime
           --version ${{ needs.prepare.outputs.version }}
           --cache-dir .cache/squirmy-runtime
+          --skip-build
 
       - name: Archive portable runtime update bundle
         shell: bash
@@ -317,10 +434,12 @@ jobs:
           name: squirmy-server-${{ matrix.target }}
           path: dist/release/*
           if-no-files-found: error
+          compression-level: 0
 
   windows:
     name: Windows (${{ matrix.arch }})
-    needs: prepare
+    needs: [prepare, build-app, windows-tray]
+    if: ${{ !failure() && !cancelled() && needs.prepare.result == 'success' && (needs.build-app.result == 'success' || needs.build-app.result == 'skipped') && needs.windows-tray.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 60
     environment:
@@ -353,39 +472,16 @@ jobs:
           node-version: 24.23.0
           cache: npm
 
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - name: Download cross-compiled Go tray binary
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          go-version-file: apps/tray/go.mod
-          cache-dependency-path: |
-            apps/tray/go.sum
-            packages/relay-go/go.sum
+          name: squirmy-tray-windows
+          path: dist/bin
 
-      - name: Build Go tray binary
-        shell: bash
-        env:
-          GOOS: windows
-          GOARCH: ${{ matrix.goarch }}
-          # Windows tray uses pure Win32 syscalls (no CGO), enabling native x64 and arm64 compilation on windows-2025.
-          CGO_ENABLED: '0'
-          UPDATE_PUBKEY: ${{ vars.SQUIRMY_UPDATE_PUBLIC_KEY }}
+      - name: Stage target Go tray binary
+        shell: pwsh
         run: |
-          set -euo pipefail
-          mkdir -p dist/bin
-          pkg_dir="./cmd/squirmy-tray"
-          if [[ ! -d "apps/tray/cmd/squirmy-tray" ]]; then
-            pkg_dir="."
-          fi
-
-          ldflags="-s -w -H=windowsgui -X main.Version=${SQUIRMY_VERSION}"
-          if [[ -n "$UPDATE_PUBKEY" ]]; then
-            ldflags="${ldflags} -X github.com/IsaacThoman/squirmy/apps/tray/internal/updater.DefaultPublicKeyBase64=${UPDATE_PUBKEY}"
-          fi
-
-          (
-            cd apps/tray
-            go build -trimpath -ldflags "${ldflags}" -o "../../dist/bin/squirmy-tray.exe" "${pkg_dir}"
-          )
+          Copy-Item -LiteralPath "dist/bin/${{ matrix.target }}/squirmy-tray.exe" -Destination "dist/bin/squirmy-tray.exe" -Force
 
       - name: Verify Go tray PE architecture
         shell: pwsh
@@ -407,8 +503,11 @@ jobs:
             throw ('squirmy-tray.exe has PE machine 0x{0:x4}; expected 0x{1:x4} for ${{ matrix.arch }}.' -f $machine, $expectedMachine)
           }
 
-      - name: Install npm dependencies
-        run: npm clean-install --ignore-scripts
+      - name: Download prebuilt app bundle
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ needs.prepare.outputs.prebuilt_app_artifact || 'server-app-dist' }}
+          path: .
 
       - name: Cache downloaded runtime toolchains
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -423,12 +522,28 @@ jobs:
           --out dist/runtime
           --version ${{ needs.prepare.outputs.version }}
           --cache-dir .cache/squirmy-runtime
+          --skip-build
 
       - name: Archive portable runtime update bundle
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/release | Out-Null
-          Compress-Archive -Path "dist/runtime/*" -DestinationPath "dist/release/squirmy-runtime-$env:SQUIRMY_VERSION-${{ matrix.target }}.zip" -CompressionLevel Optimal
+          $zipPath = Join-Path (Resolve-Path dist/release).Path "squirmy-runtime-$env:SQUIRMY_VERSION-${{ matrix.target }}.zip"
+          $sevenZip = (Get-Command 7z.exe -ErrorAction SilentlyContinue)?.Source
+          if (-not $sevenZip -and (Test-Path "$env:ProgramFiles\7-Zip\7z.exe")) {
+            $sevenZip = "$env:ProgramFiles\7-Zip\7z.exe"
+          }
+          if ($sevenZip) {
+            Push-Location dist/runtime
+            try {
+              & $sevenZip a -tzip -mmt=on -mx=5 $zipPath * | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "7z.exe failed with exit code $LASTEXITCODE" }
+            } finally {
+              Pop-Location
+            }
+          } else {
+            Compress-Archive -Path "dist/runtime/*" -DestinationPath $zipPath -CompressionLevel Optimal
+          }
 
       - name: Validate Artifact Signing configuration
         id: signing
@@ -481,6 +596,13 @@ jobs:
         with:
           dotnet-version: '8.0.x'
           architecture: x64
+
+      - name: Cache Windows signing tools
+        if: steps.signing.outputs.enabled == 'true'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: C:\squirmy-artifact-signing
+          key: windows-signing-tools-${{ hashFiles('.github/scripts/setup-windows-signing.ps1') }}
 
       - name: Prepare Windows signing tools
         if: steps.signing.outputs.enabled == 'true'
@@ -542,10 +664,12 @@ jobs:
           name: squirmy-server-${{ matrix.target }}
           path: dist/release/*
           if-no-files-found: error
+          compression-level: 0
 
   linux:
     name: Linux (${{ matrix.arch }})
-    needs: prepare
+    needs: [prepare, build-app]
+    if: ${{ !failure() && !cancelled() && needs.prepare.result == 'success' && (needs.build-app.result == 'success' || needs.build-app.result == 'skipped') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     environment:
@@ -594,7 +718,7 @@ jobs:
             libayatana-appindicator3-dev \
             libgtk-3-dev \
             pkg-config \
-            rpm
+            pigz
 
       - name: Build Go tray binary
         shell: bash
@@ -621,8 +745,11 @@ jobs:
             go build -trimpath -ldflags "${ldflags}" -o "../../dist/bin/squirmy-tray" "${pkg_dir}"
           )
 
-      - name: Install npm dependencies
-        run: npm clean-install --ignore-scripts
+      - name: Download prebuilt app bundle
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ needs.prepare.outputs.prebuilt_app_artifact || 'server-app-dist' }}
+          path: .
 
       - name: Cache downloaded runtime toolchains
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -637,6 +764,7 @@ jobs:
           --out dist/runtime
           --version ${{ needs.prepare.outputs.version }}
           --cache-dir .cache/squirmy-runtime
+          --skip-build
 
       - name: Archive portable runtime update bundle
         shell: bash
@@ -644,12 +772,29 @@ jobs:
           set -euo pipefail
           mkdir -p dist/release
           # Dereference symlinks so apps/tray/internal/updater's strict tar.gz extractor unpacks cleanly.
-          COPYFILE_DISABLE=1 tar -czhf "dist/release/squirmy-runtime-${SQUIRMY_VERSION}-${{ matrix.target }}.tar.gz" -C dist/runtime .
+          if command -v pigz >/dev/null 2>&1; then
+            COPYFILE_DISABLE=1 tar --use-compress-program=pigz -chf "dist/release/squirmy-runtime-${SQUIRMY_VERSION}-${{ matrix.target }}.tar.gz" -C dist/runtime .
+          else
+            COPYFILE_DISABLE=1 tar -czhf "dist/release/squirmy-runtime-${SQUIRMY_VERSION}-${{ matrix.target }}.tar.gz" -C dist/runtime .
+          fi
+
+      - name: Resolve Go bin path
+        id: go_bin
+        run: echo "dir=$(go env GOPATH)/bin" >> "$GITHUB_OUTPUT"
+
+      - name: Cache nfpm
+        id: nfpm_cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ steps.go_bin.outputs.dir }}/nfpm
+          key: nfpm-v2.43.0-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install nfpm
         run: |
-          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.0
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          if [[ "${{ steps.nfpm_cache.outputs.cache-hit }}" != "true" ]]; then
+            go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.0
+          fi
+          echo "${{ steps.go_bin.outputs.dir }}" >> "$GITHUB_PATH"
 
       - name: Package Linux packages (.deb, .rpm, .tar.gz)
         run: |
@@ -666,6 +811,7 @@ jobs:
           name: squirmy-server-${{ matrix.target }}
           path: dist/release/*
           if-no-files-found: error
+          compression-level: 0
 
   publish:
     name: Publish
@@ -744,9 +890,45 @@ jobs:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
+          set -euo pipefail
           if ! gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release create "${RELEASE_TAG}" \
               --title "Squirmy ${RELEASE_VERSION}" \
               --generate-notes
           fi
-          gh release upload "${RELEASE_TAG}" dist-release/* --clobber
+
+          # Upload binaries and installers concurrently, then publish manifests and
+          # checksums last so updaters never observe a manifest ahead of its archive.
+          payloads=()
+          manifests=()
+          for file in dist-release/*; do
+            base="$(basename "$file")"
+            case "$base" in
+              SHA256SUMS.txt|manifest.json|manifest.json.sig|manifest-envelope.json)
+                manifests+=("$file")
+                ;;
+              *)
+                payloads+=("$file")
+                ;;
+            esac
+          done
+
+          if (( ${#payloads[@]} > 0 )); then
+            printf '%s\0' "${payloads[@]}" | xargs -0 -n 1 -P 4 bash -c '
+              set -euo pipefail
+              file="$1"
+              for attempt in 1 2 3; do
+                if gh release upload "${RELEASE_TAG}" "$file" --clobber; then
+                  exit 0
+                fi
+                if (( attempt == 3 )); then
+                  exit 1
+                fi
+                sleep $((attempt * 5))
+              done
+            ' _
+          fi
+
+          if (( ${#manifests[@]} > 0 )); then
+            gh release upload "${RELEASE_TAG}" "${manifests[@]}" --clobber
+          fi
