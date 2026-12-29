@@ -697,11 +697,15 @@ final class Engine {
     guard hold != holding else { return }
     holding = hold
     log(hold ? "holding the audio session" : "audio session released")
-    // A new playback request while preparing is the equivalent of Play. An existing
-    // hold must stay quiet throughout the interruption.
-    if !hold && interruption == .pauseOnLoad { interruption = nil }
+    // A fresh hold starts a new playback request, even while the previous paused entry is
+    // still loaded waiting for the next descriptor. An existing hold stays quiet.
+    if hold {
+      interruptedEntryId = nil
+      interruption = nil
+    } else if interruption == .pauseOnLoad {
+      interruption = nil
+    }
     if current == nil {
-      if hold { interruption = nil }
       restart()
       if !hold { session?.deactivate() }
     }
@@ -721,7 +725,7 @@ final class Engine {
   private func doInterruptionEnded(_ shouldResume: Bool) {
     guard interruption == .waitingForEnd else { return }
     resetActivationRetry()
-    interruption = !shouldResume && holding && current == nil ? .pauseOnLoad : nil
+    interruption = !shouldResume && holding && !wantsPlay ? .pauseOnLoad : nil
     let entryId = interruptedEntryId
     interruptedEntryId = nil
     log("interruption ended\(shouldResume ? ", should resume" : "")")
@@ -733,7 +737,7 @@ final class Engine {
     advance()
     interruptedEntryId = nil
     log("output lost")
-    if current == nil && holding { interruption = .pauseOnLoad }
+    if holding { interruption = .pauseOnLoad }
     guard let current, wantsPlay else { return }
     systemPause(current)
   }
