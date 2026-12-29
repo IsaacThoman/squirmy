@@ -24,10 +24,13 @@ final class SquirmyCarPlayPhoneSceneDelegate: SquirmySceneDelegate {
 
 @objc(SquirmyCarPlaySceneDelegate)
 final class SquirmyCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
+  private weak var carScene: CPTemplateApplicationScene?
+
   func templateApplicationScene(
     _ scene: CPTemplateApplicationScene,
     didConnect interfaceController: CPInterfaceController
   ) {
+    carScene = scene
     CarPlayRuntime.shared.connect(interfaceController, scene: scene)
     SquirmyReactHost.startIfNeeded()
   }
@@ -36,17 +39,22 @@ final class SquirmyCarPlaySceneDelegate: UIResponder, CPTemplateApplicationScene
     _ scene: CPTemplateApplicationScene,
     didDisconnectInterfaceController interfaceController: CPInterfaceController
   ) {
+    if carScene === scene { carScene = nil }
     CarPlayRuntime.shared.disconnect(interfaceController)
   }
 
-  func sceneDidBecomeActive(_ scene: UIScene) { updateActivation(scene) }
-  func sceneWillResignActive(_ scene: UIScene) { updateActivation(scene) }
-  func sceneWillEnterForeground(_ scene: UIScene) { updateActivation(scene) }
-  func sceneDidEnterBackground(_ scene: UIScene) { updateActivation(scene) }
+  func sceneDidBecomeActive(_ scene: UIScene) { updateActivation(scene, active: true) }
+  func sceneWillResignActive(_ scene: UIScene) { updateActivation(scene, active: false) }
+  func sceneDidEnterBackground(_ scene: UIScene) { updateActivation(scene, active: false) }
 
-  private func updateActivation(_ scene: UIScene) {
+  private func updateActivation(_ scene: UIScene, active: Bool) {
     guard let scene = scene as? CPTemplateApplicationScene else { return }
-    CarPlayRuntime.shared.updateActivation(scene)
+    CarPlayRuntime.shared.updateActivation(scene, active: active)
+  }
+
+  func contentStyleDidChange(_ contentStyle: UIUserInterfaceStyle) {
+    guard let carScene else { return }
+    CarPlayRuntime.shared.updateContentStyle(carScene, style: contentStyle)
   }
 }
 
