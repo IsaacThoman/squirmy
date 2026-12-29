@@ -25,6 +25,7 @@ vi.mock('electron', () => ({
   },
 }))
 
+import { serializeByFile } from './atomic-file'
 import {
   clearStoredSession,
   getActiveServerUrl,
@@ -168,17 +169,21 @@ describe('session-store', () => {
     expect(saved).toHaveLength(2)
 
     await storeSession(homeSession)
+    const originalDir = electron.userData
     const coldDir = await mkdtemp(path.join(os.tmpdir(), 'squirmy-session-reencrypt-'))
+    const file = path.join(coldDir, 'sessions.json')
     try {
-      await copyFile(path.join(electron.userData, 'sessions.json'), path.join(coldDir, 'sessions.json'))
+      await copyFile(path.join(originalDir, 'sessions.json'), file)
       electron.userData = coldDir
       electron.shouldReEncrypt = true
       electron.encryptStringAsync.mockClear()
 
       await expect(loadStoredSession(homeSession.serverUrl)).resolves.toEqual(homeSession)
-      await vi.waitFor(() => expect(electron.encryptStringAsync).toHaveBeenCalledTimes(1))
     } finally {
-      await rm(coldDir, { recursive: true, force: true })
+      electron.userData = originalDir
+      // Re-encryption calls the mock before the atomic write finishes. Queue cleanup behind it.
+      await serializeByFile(file, () => rm(coldDir, { recursive: true, force: true }))
     }
+    expect(electron.encryptStringAsync).toHaveBeenCalledTimes(1)
   })
 })

@@ -34,7 +34,7 @@ export class BackgroundPresence {
     return this.closed;
   }
 
-  /** The app came to the foreground (`active`) or went to the `background`. `inactive` is neither: Control Center over the app, a call. */
+  /** Either the phone or CarPlay is showing the app. A connected car can be showing Maps instead. */
   setForeground(foreground: boolean): void {
     // Only changes count: a repeat must not put off a close already counting down.
     if (foreground === this.foreground) return;

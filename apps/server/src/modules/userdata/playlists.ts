@@ -174,18 +174,34 @@ export async function getPlaylist(userId: string, id: string): Promise<PlaylistD
   }
 }
 
-/** Batched `getPlaylist` for sync: hydrates every visible playlist in `ids` in one pass. */
-export async function getPlaylists(userId: string, ids: readonly string[]): Promise<Map<string, PlaylistDetail>> {
+export type PlaylistItemRow = {
+  playlistId: string
+  id: string
+  recordingId: string
+  albumId: string | null
+  addedAt: string
+  addedByName: string | null
+}
+
+export type PlaylistBatch = {
+  headers: (PlaylistSummary & { collaborative: boolean })[]
+  items: PlaylistItemRow[]
+}
+
+/**
+ * Visible playlist summaries, collaboration flags and raw item rows for `ids`, without
+ * hydrating track summaries. Shared by `getPlaylists` and sync deltas that only need track keys.
+ */
+export async function getPlaylistBatch(userId: string, ids: readonly string[]): Promise<PlaylistBatch> {
   const unique = [...new Set(ids)]
-  const result = new Map<string, PlaylistDetail>()
-  if (unique.length === 0) return result
+  if (unique.length === 0) return { headers: [], items: [] }
   const idArray = uuidArray(unique)
   const [visible, summaries, items] = await Promise.all([
     db.execute<{ id: string; collaborative: boolean }>(sql`
       select p.id, exists (select 1 from playlist_collaborators c where c.playlist_id = p.id) as collaborative
       from playlists p where p.id = any(${idArray}) and ${playlistVisibleTo(userId)}`),
     playlistSummaries(unique, userId),
-    db.execute<{ playlistId: string; id: string; recordingId: string; albumId: string | null; addedAt: string; addedByName: string | null }>(sql`
+    db.execute<PlaylistItemRow>(sql`
       select i.playlist_id as "playlistId", i.id, i.recording_id as "recordingId", i.album_id as "albumId",
         ${isoTime('i.added_at')} as "addedAt", coalesce(u.display_name, u.username) as "addedByName"
       from playlist_items i
@@ -194,9 +210,22 @@ export async function getPlaylists(userId: string, ids: readonly string[]): Prom
       where i.playlist_id = any(${idArray}) and ${playlistVisibleTo(userId)}
       order by i.playlist_id, i.position, i.id`),
   ])
-  if (visible.length === 0) return result
+  if (visible.length === 0) return { headers: [], items: [] }
   const summaryById = new Map(summaries.map((summary) => [summary.id, summary]))
-  const collaborativeById = new Map(visible.map((row) => [row.id, row.collaborative]))
+  const headers: (PlaylistSummary & { collaborative: boolean })[] = []
+  for (const { id, collaborative } of visible) {
+    const summary = summaryById.get(id)
+    if (!summary) continue
+    headers.push({ ...summary, collaborative })
+  }
+  return { headers, items: [...items] }
+}
+
+/** Batched `getPlaylist` for sync: hydrates every visible playlist in `ids` in one pass. */
+export async function getPlaylists(userId: string, ids: readonly string[]): Promise<Map<string, PlaylistDetail>> {
+  const result = new Map<string, PlaylistDetail>()
+  const { headers, items } = await getPlaylistBatch(userId, ids)
+  if (headers.length === 0) return result
   const tracks = await alignedTrackSummaries(userId, items.map((item) => ({ id: item.recordingId, albumId: item.albumId })))
   const itemsByPlaylist = new Map<string, PlaylistDetail['items']>()
   for (const [index, item] of items.entries()) {
@@ -207,14 +236,8 @@ export async function getPlaylists(userId: string, ids: readonly string[]): Prom
     if (list) list.push(entry)
     else itemsByPlaylist.set(item.playlistId, [entry])
   }
-  for (const { id } of visible) {
-    const summary = summaryById.get(id)
-    if (!summary) continue
-    result.set(id, {
-      ...summary,
-      collaborative: collaborativeById.get(id) ?? false,
-      items: itemsByPlaylist.get(id) ?? [],
-    })
+  for (const header of headers) {
+    result.set(header.id, { ...header, items: itemsByPlaylist.get(header.id) ?? [] })
   }
   return result
 }

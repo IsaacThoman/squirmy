@@ -3,17 +3,18 @@ import { useSyncExternalStore } from 'react'
 import { colorThemeStylesheet, DEFAULT_COLOR_THEME_ID, findColorTheme, type ThemeAppearance } from './color-themes'
 
 /**
- * How this browser shows the app: light, dark or the system's choice, and a color theme.
- * It is kept in localStorage, per browser, and applied to <html>. `public/appearance.js` applies the saved
- * value before the app loads, so a reload never flashes the wrong colors; keep the two in step.
+ * How this browser shows the app: light, dark or the system's choice, a color theme, and whether
+ * it replaces artwork backdrop blurs. It is kept in localStorage, per browser, and applied to
+ * <html>. `public/appearance.js` applies the saved value before the app loads, so a reload never
+ * flashes the wrong colors; keep the two in step.
  */
 export type AppearanceMode = 'light' | 'dark' | 'system'
-export type Appearance = { mode: AppearanceMode; theme: string }
+export type Appearance = { mode: AppearanceMode; theme: string; overrideBackdrop: boolean }
 
 export const APPEARANCE_STORAGE_KEY = 'squirmy.appearance'
 const STYLE_ELEMENT_ID = 'squirmy-color-theme'
 const MODES: readonly AppearanceMode[] = ['light', 'dark', 'system']
-const fallback: Appearance = { mode: 'system', theme: DEFAULT_COLOR_THEME_ID }
+const fallback: Appearance = { mode: 'system', theme: DEFAULT_COLOR_THEME_ID, overrideBackdrop: false }
 
 function read(): Appearance {
   try {
@@ -21,6 +22,7 @@ function read(): Appearance {
     return {
       mode: MODES.includes(saved.mode as AppearanceMode) ? saved.mode as AppearanceMode : fallback.mode,
       theme: findColorTheme(saved.theme).id,
+      overrideBackdrop: saved.overrideBackdrop === true,
     }
   } catch {
     return fallback
@@ -82,7 +84,13 @@ function apply(appearance: Appearance) {
 
 /** The choice as it is kept: with its stylesheet, so public/appearance.js can apply it without this module. */
 function stored(appearance: Appearance): string {
-  return JSON.stringify({ ...appearance, css: colorThemeStylesheet(findColorTheme(appearance.theme)) })
+  const css = colorThemeStylesheet(findColorTheme(appearance.theme))
+  return JSON.stringify({
+    mode: appearance.mode,
+    theme: appearance.theme,
+    ...(appearance.overrideBackdrop ? { overrideBackdrop: true } : {}),
+    css,
+  })
 }
 
 function save(appearance: Appearance) {
@@ -136,6 +144,10 @@ export function setAppearanceMode(mode: AppearanceMode) {
 
 export function setColorTheme(theme: string) {
   set({ ...current, theme: findColorTheme(theme).id })
+}
+
+export function setOverrideBackdrop(overrideBackdrop: boolean) {
+  set({ ...current, overrideBackdrop })
 }
 
 function subscribe(listener: () => void) {

@@ -2,7 +2,8 @@ import { getMaterialColors, isDynamicColorAvailable } from '@expo/ui/jetpack-com
 import type { Artwork } from '@squirmy/contracts';
 import { createContext, use, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Appearance, AppState } from 'react-native';
-import { PaletteOverride, useAppearance, type Palette, type Palettes } from '../theme';
+import { applyBackgroundToM3, type BackgroundChoice } from '../backgroundShades';
+import { AppBackground, PaletteOverride, useAppearance, type Palette, type Palettes } from '../theme';
 import { appPalette, artworkPalette } from './palette';
 import { chromeSurfaces } from './chromeColors';
 import { cachedPageMesh } from './coverPalette';
@@ -63,16 +64,40 @@ function palettes(pair: SchemePair): Palettes {
   return made;
 }
 
+const customBackgroundPairs = new WeakMap<SchemePair, Map<BackgroundChoice, SchemePair>>();
+
+function pairWithBackground(base: SchemePair, background: BackgroundChoice): SchemePair {
+  if (background === 'default') return base;
+  let map = customBackgroundPairs.get(base);
+  if (!map) {
+    map = new Map();
+    customBackgroundPairs.set(base, map);
+  }
+  let derived = map.get(background);
+  if (!derived) {
+    derived = lazyPair(
+      base.source,
+      () => applyBackgroundToM3(base.light, base.dark, 'light', background),
+      () => applyBackgroundToM3(base.light, base.dark, 'dark', background),
+    );
+    if (map.size >= 16) map.delete(map.keys().next().value!);
+    map.set(background, derived);
+  }
+  return derived;
+}
+
 /**
  * The app's Material scheme on Android: Material You's from the wallpaper on Android 12 and
- * later, Squirmy's purple before. It is read again when the app comes back to the front, so a
- * new wallpaper shows without a relaunch. Everything below reads it: `useM3Colors()`, and
- * `useColors()` and themed styles through `PaletteOverride`.
+ * later, Squirmy's purple before, optionally re-anchored on the user's chosen background colour.
+ * It is read again when the app comes back to the front, so a new wallpaper shows without a
+ * relaunch. Everything below reads it: `useM3Colors()`, and `useColors()` and themed styles
+ * through `PaletteOverride`.
  */
 export function MaterialThemeProvider({ children }: { children: ReactNode }) {
   const [pair, setPair] = useState(systemSchemes);
   const [pages] = useState(createPageSchemes);
   const [chrome] = useState(createChrome);
+  const background = use(AppBackground);
   const dark = useAppearance() === 'dark';
   const darkRef = useRef(dark);
   darkRef.current = dark;
@@ -84,8 +109,9 @@ export function MaterialThemeProvider({ children }: { children: ReactNode }) {
     });
     return () => subscription.remove();
   }, []);
-  return <SchemeContext value={pair}><PageSchemesContext value={pages}><ChromeContext value={chrome}>
-    <PaletteOverride value={palettes(pair)}>{children}</PaletteOverride>
+  const active = pairWithBackground(pair, background);
+  return <SchemeContext value={active}><PageSchemesContext value={pages}><ChromeContext value={chrome}>
+    <PaletteOverride value={palettes(active)}>{children}</PaletteOverride>
   </ChromeContext></PageSchemesContext></SchemeContext>;
 }
 

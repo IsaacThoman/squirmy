@@ -1,5 +1,6 @@
 import { useRouter } from 'expo-router';
 import { audioFormatRules, audioFormatSummary } from '../audioFormats';
+import { backgroundColorAvailable, backgroundColorSummary, useBackgroundColor } from '../backgroundColor';
 import { closeSheet } from '../closeSheet';
 import { useCrossfadeAvailable, useEqualizerAvailable } from '../playback';
 import { crossfadeOptions } from '../player/engine/crossfade';
@@ -31,6 +32,7 @@ export function SettingsScreen() {
   const crossfadeAvailable = useCrossfadeAvailable();
   const [crossfade] = useCrossfadeSetting();
   const showTransportModes = useShowTransportModes();
+  const background = useBackgroundColor();
   const visualizer = useVisualizerSettings();
   const visualizerAvailable = !!nativeVisualizer();
   const scrobblingValue = scrobblingSummary([screen.listenBrainz, screen.lastFm], screen.scrobbleEnabled, Boolean(screen.scrobblingFailure), screen.scrobblingLoaded);
@@ -71,6 +73,8 @@ export function SettingsScreen() {
       {settings && showRatings && <NavigationItem headline="Library" icon="music.note.list"
         supporting={isExternal ? 'Star ratings' : 'Server music, star ratings, explicit content'}
         onPress={() => router.push('/settings/library')} />}
+      {backgroundColorAvailable() && <NavigationItem headline="Appearance" icon="paintbrush" preserveSupportingCase
+        supporting={backgroundColorSummary(background)} onPress={() => router.push('/settings/appearance')} />}
       <NavigationItem headline="Storage" icon="internaldrive" supporting="Streaming cache and saved accounts"
         onPress={() => router.push('/settings/storage')} />
     </SettingsSection>

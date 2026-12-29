@@ -18,6 +18,8 @@ const harness = vi.hoisted(() => ({
   createProfile: vi.fn(),
   crossfadeAvailable: true,
   visualizerAvailable: true,
+  backgroundColor: { color: 'default' as string, overrideBackdrop: false },
+  setBackgroundColor: vi.fn(),
   push: vi.fn(),
   settingsScreen: {
     isAdmin: false,
@@ -49,11 +51,29 @@ vi.mock('../../modules/audio-engine', () => ({ nativeVisualizer: () => harness.v
 vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => null, writeAsync: vi.fn() }) }));
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock('react-native', () => ({
+  Pressable: ({ children, onPress, accessibilityLabel, accessibilityRole, accessibilityState }: Props) => (
+    <button type="button" role={accessibilityRole as string | undefined} aria-label={accessibilityLabel as string | undefined}
+      aria-checked={(accessibilityState as { checked?: boolean } | undefined)?.checked}
+      aria-expanded={(accessibilityState as { expanded?: boolean } | undefined)?.expanded}
+      onClick={onPress as () => void}>{children}</button>
+  ),
   ScrollView: ({ children }: Props) => <div>{children}</div>,
   Platform: { OS: 'android', isTV: false },
   StyleSheet: { create: <T,>(styles: T) => styles },
   View: ({ children }: Props) => <div>{children}</div>,
   useWindowDimensions: () => ({ width: 412, height: 915, fontScale: 1, scale: 3 }),
+}));
+vi.mock('../theme', () => ({ useSystemAppearance: () => 'dark' }));
+vi.mock('../ui', () => ({ Icon: () => null }));
+vi.mock('../backgroundColor', () => ({
+  backgroundColorAvailable: () => true,
+  backgroundColorNote: 'Use your background color on collection pages.',
+  backgroundColorSummary: (value: { color: string; overrideBackdrop: boolean }) =>
+    value.overrideBackdrop ? `${value.color} · Solid backgrounds` : value.color === 'default' ? 'Default' : value.color,
+  backgroundPresetsForPlatform: () => ['default', 'black', 'slate', 'midnight', 'plum', 'forest', 'warm'],
+  overrideBackdropLabel: 'Use Solid Backgrounds',
+  setBackgroundColor: (...args: unknown[]) => harness.setBackgroundColor(...args),
+  useBackgroundColor: () => harness.backgroundColor,
 }));
 vi.mock('@expo/ui/jetpack-compose', () => {
   const Pass = ({ children }: Props) => <div>{children}</div>;
@@ -114,14 +134,17 @@ vi.mock('../material', () => ({
   M3Host: ({ children }: Props) => <div>{children}</div>,
   SectionHeader: ({ title }: { title: string }) => <h2>{title}</h2>,
   Text: ({ children }: Props) => <span>{children}</span>,
-  TextField: ({ label, value, onChangeText }: Props) => <textarea aria-label={label as string} value={value as string}
-    onChange={event => (onChangeText as (text: string) => void)(event.target.value)} />,
+  TextField: ({ label, value, onChangeText, onBlur, error, supportingText }: Props) => <>
+    <textarea aria-label={label as string} value={value as string} onBlur={onBlur as () => void}
+      onChange={event => (onChangeText as (text: string) => void)(event.target.value)} />
+    {error && <span role="alert">{supportingText as string}</span>}
+  </>,
   fonts: { text: 'sans' },
   gutter: 16,
   haptics: { segmentTick: vi.fn(), toggleOn: vi.fn(), toggleOff: vi.fn() },
   list: { padding: 16, segmentOuter: 16, segmentInner: 4 },
   shape: { large: 16 },
-  useM3Colors: () => ({ surfaceContainer: '#111', onSurface: '#fff', onSurfaceVariant: '#aaa', primary: '#8B74F2', error: '#f00' }),
+  useM3Colors: () => ({ surface: '#141218', surfaceContainer: '#111', onSurface: '#fff', onSurfaceVariant: '#aaa', primary: '#8B74F2', outlineVariant: '#333', error: '#f00' }),
 }));
 vi.mock('../streamingCache/StorageSection', () => ({ StorageSection: () => <section aria-label="Streaming cache">StorageSection</section> }));
 vi.mock('./PasskeysSection', () => ({ PasskeysSection: () => <section aria-label="Passkeys">PasskeysSection</section> }));
@@ -150,7 +173,11 @@ vi.mock('./SettingsList', () => ({
   SettingsSection: ({ title, footer, error, children }: { title?: string; footer?: string | null; error?: string | null; children?: ReactNode }) => (
     <section aria-label={title}>{children}{error ? <p>{error}</p> : null}{footer ? <p>{footer}</p> : null}</section>
   ),
-  SwitchItem: ({ headline, supporting }: { headline: string; supporting?: string | null }) => <div><span>{headline}</span>{supporting && <span>{supporting}</span>}</div>,
+  SwitchItem: ({ headline, supporting, value, onChange }: { headline: string; supporting?: string | null; value?: boolean; onChange?: (next: boolean) => void }) => (
+    <button type="button" role="switch" aria-label={headline} aria-checked={Boolean(value)} onClick={() => onChange?.(!value)}>
+      <span>{headline}</span>{supporting && <span>{supporting}</span>}
+    </button>
+  ),
 }));
 vi.mock('./settings', async original => ({
   ...await original<typeof import('./settings')>(),
@@ -338,6 +365,36 @@ describe('SettingsScreen, SettingsSectionScreen & AudioFormatScreen (Android)', 
     const passkeys = render(<SettingsSectionScreen section="passkeys" />);
     expect(screen.getByText('PasskeysSection')).toBeTruthy();
     passkeys.unmount();
+  });
+
+  it('keeps solid backgrounds visible and validates the expanded custom color without saving partial input', () => {
+    harness.setBackgroundColor.mockReset();
+    const appearance = render(<SettingsSectionScreen section="appearance" />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Midnight' }));
+    expect(harness.setBackgroundColor).toHaveBeenCalledWith({ color: 'midnight' });
+    expect(screen.getByRole('radio', { name: 'Pure' })).toBeTruthy();
+    expect(screen.queryByLabelText('Hex color')).toBeNull();
+    expect(screen.queryByRole('slider')).toBeNull();
+    fireEvent.click(screen.getByRole('switch', { name: 'Use Solid Backgrounds' }));
+    expect(harness.setBackgroundColor).toHaveBeenCalledWith({ overrideBackdrop: true });
+    harness.setBackgroundColor.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Custom color', expanded: false }));
+    const field = screen.getByLabelText('Hex color');
+    expect(screen.getAllByRole('slider')).toHaveLength(3);
+    fireEvent.change(field, { target: { value: '#FF0' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.blur(field);
+    expect(screen.getByRole('alert').textContent).toContain('six hex digits');
+    expect((field as HTMLTextAreaElement).value).toBe('#FF0');
+    fireEvent.change(field, { target: { value: 'ffxx00' } });
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(harness.setBackgroundColor).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: '1a1026' } });
+    expect(harness.setBackgroundColor).toHaveBeenCalledWith({ color: '#1A1026' });
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Custom color', expanded: true }));
+    expect(screen.queryByLabelText('Hex color')).toBeNull();
+    appearance.unmount();
   });
 
   it('hides Squirmy-only sections on Subsonic and shows an unavailable page for direct gated routes', () => {
