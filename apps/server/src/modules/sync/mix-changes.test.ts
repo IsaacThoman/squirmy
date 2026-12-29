@@ -1,12 +1,18 @@
-import { CustomMixConfig, MixDetail, SyncChanges, SyncSnapshotPage, syncTrackKey } from '@squirmy/contracts'
+import { CustomMixConfig, MixDetail, MixSchedule, SyncChanges, SyncSnapshotPage, syncTrackKey } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
-import { db } from '../../database/client.js'
+import { db, getDb } from '../../database/client.js'
 import {
+  artists,
+  artistSongMixes,
   artistTopTracks,
+  blockedArtists,
+  blockedTracks,
+  customMixes,
   homePicks,
+  likes,
   mediaFiles,
   mixes,
   plays,
@@ -25,6 +31,7 @@ import { HOME_MIX_LIMIT } from '../radio/home-mixes.js'
 import { homeMixId, openArtistMix } from '../radio/index.js'
 import { likeEntity, unlikeEntity } from '../userdata/likes.js'
 import { currentSeq, recordSync } from './log.js'
+import { readLog } from './read.js'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -72,7 +79,7 @@ describe('library sync saved mix track changes', () => {
       payload: {
         name: 'Server Seeded Mix',
         config: CustomMixConfig.parse({ sources: [{ kind: 'seeds', albums: [album.albumId], mode: 'strict', weight: 100 }] }),
-        schedule: { cadence: 'manual' },
+        schedule: MixSchedule.parse({ cadence: 'manual' }),
       },
     }), MixDetail, 201)
     expect(created.tracks.map((item) => item.id)).toEqual([trackId])
@@ -246,20 +253,33 @@ describe('library sync saved mix track changes', () => {
     const user = await signIn({ username: 'artist_mix_listener' })
     const other = await signIn({ username: 'artist_mix_other' })
 
-    // Artist A: explicit artist_top_tracks with 11 entries (TOP_TRACKS = 10 caps #11).
+    // Artist A: explicit artist_top_tracks with 11 entries + a merged-artist row and duplicate title_key (TOP_TRACKS = 10 caps #11).
     const artistA = await createArtist({ name: 'Top Listed Artist' })
+    const mergedIntoA = await createArtist({ name: 'Top Listed Artist Duplicate' })
+    await db.update(artists).set({ mergedIntoId: artistA.id }).where(eq(artists.id, mergedIntoA.id))
     const albumA = await createAlbum({
       artist: artistA,
       title: 'Top Listed Album',
       owned: true,
-      tracks: Array.from({ length: 11 }, (_, i) => ({ title: `Listed Top ${String(i + 1).padStart(2, '0')}` })),
+      tracks: [
+        ...Array.from({ length: 10 }, (_, i) => ({ title: `Listed Top ${String(i + 1).padStart(2, '0')}` })),
+        { title: 'Listed Top 01' }, // duplicate title_key of track 0 -> deduped
+        { title: 'Listed Top 11' }, // shifted past cap
+      ],
     })
-    await db.insert(artistTopTracks).values(albumA.tracks.map((track, position) => ({
-      artistId: artistA.id,
-      position: position + 1,
-      recordingId: track.recordingId,
-      source: 'deezer',
-    })))
+    const mergedTopAlbum = await createAlbum({ artist: mergedIntoA, title: 'Merged Top Album', owned: true, tracks: [{ title: 'Merged Artist Top' }] })
+    await db.insert(artistTopTracks).values([
+      ...albumA.tracks.slice(0, 9).map((track, position) => ({
+        artistId: artistA.id,
+        position: position + 1,
+        recordingId: track.recordingId,
+        source: 'deezer',
+      })),
+      // Position 10 has duplicate title_key of position 1 so it must be skipped, letting mergedIntoA's track take slot 10 and pushing track 11 out.
+      { artistId: artistA.id, position: 10, recordingId: albumA.tracks[10]!.recordingId, source: 'deezer' },
+      { artistId: mergedIntoA.id, position: 1, recordingId: mergedTopAlbum.tracks[0]!.recordingId, source: 'deezer' },
+      { artistId: mergedIntoA.id, position: 2, recordingId: albumA.tracks[11]!.recordingId, source: 'deezer' },
+    ])
 
     // Artist B: no artist_top_tracks -> fallback ranked by completed plays, popularity, title_key, id (capped at 10).
     const artistB = await createArtist({ name: 'Top Fallback Artist' })
@@ -314,6 +334,8 @@ describe('library sync saved mix track changes', () => {
       ids: [
         albumA.tracks[0]!.recordingId,
         albumA.tracks[10]!.recordingId,
+        mergedTopAlbum.tracks[0]!.recordingId,
+        albumA.tracks[11]!.recordingId,
         albumB.tracks[9]!.recordingId,
         albumB.tracks[10]!.recordingId,
         featuredPlayedId,
@@ -324,7 +346,7 @@ describe('library sync saved mix track changes', () => {
     const delta = await getChanges(user.headers, since)
     expect(delta.resync).toBe(false)
     expect(delta.tracks.map((track) => track.id).sort()).toEqual(
-      [albumA.tracks[0]!.recordingId, albumB.tracks[9]!.recordingId, featuredPlayedId].sort(),
+      [albumA.tracks[0]!.recordingId, mergedTopAlbum.tracks[0]!.recordingId, albumB.tracks[9]!.recordingId, featuredPlayedId].sort(),
     )
     expect(await getChanges(other.headers, since)).toMatchObject({ seq: delta.seq, resync: false, tracks: [] })
 
@@ -350,7 +372,7 @@ describe('library sync saved mix track changes', () => {
       payload: {
         name: 'Needle Mix',
         config: CustomMixConfig.parse({ sources: [{ kind: 'seeds', albums: [album.albumId], mode: 'strict', weight: 100 }] }),
-        schedule: { cadence: 'manual' },
+        schedule: MixSchedule.parse({ cadence: 'manual' }),
       },
     }), MixDetail, 201)
     expect(created.tracks.map((track) => track.id)).toEqual([needleId])
@@ -369,5 +391,290 @@ describe('library sync saved mix track changes', () => {
 
     const otherDelta = await getChanges(other.headers, since)
     expect(otherDelta).toMatchObject({ seq: delta.seq, resync: false, tracks: [] })
+  })
+
+  it('hides explicit stored-mix tracks (catalog flag and file advisory) for restricted users while preserving clean availability-loss updates', async () => {
+    const allowOff = await signIn({ username: 'explicit_off_mix', settings: { allowExplicit: false } })
+    // Admin restriction overrides a stored allowExplicit: true user setting.
+    const adminRestricted = await signIn({ username: 'admin_restricted_mix', explicitRestricted: true, settings: { allowExplicit: true } })
+    const unrestricted = await signIn({ username: 'unrestricted_mix', settings: { allowExplicit: true } })
+    const artist = await createArtist({ name: 'Explicit Parity Artist' })
+    const album = await createAlbum({
+      artist,
+      title: 'Explicit Parity Album',
+      owned: true,
+      tracks: [
+        { title: 'Clean Song', explicit: false },
+        { title: 'Catalog Explicit Song', explicit: true },
+        { title: 'File Tagged Explicit Song' },
+        { title: 'Clean File Override Song', explicit: true },
+      ],
+    })
+    const [cleanTrack, catalogExplicit, fileTaggedExplicit, cleanOverride] = album.tracks
+    await db.update(mediaFiles)
+      .set({ tags: { title: 'File Tagged Explicit Song', artist: artist.name, album: album.title, explicit: true } })
+      .where(eq(mediaFiles.id, fileTaggedExplicit!.fileId!))
+    await db.update(mediaFiles)
+      .set({ tags: { title: 'Clean File Override Song', artist: artist.name, album: album.title, explicit: false } })
+      .where(eq(mediaFiles.id, cleanOverride!.fileId!))
+
+    const storedTracks = album.tracks.map((track) => ({ id: track.recordingId, albumId: album.albumId, durationMs: track.durationMs }))
+    const baseConfig = CustomMixConfig.parse({ sources: [{ kind: 'seeds', albums: [album.albumId], mode: 'strict', weight: 100 }] })
+    for (const account of [allowOff, adminRestricted, unrestricted]) {
+      // Stored custom mix directly containing all 4 tracks (as if saved before explicit restriction was turned on).
+      await db.insert(customMixes).values({
+        id: newId(),
+        userId: account.id,
+        name: 'Stored Mix',
+        config: baseConfig,
+        schedule: MixSchedule.parse({ cadence: 'manual' }),
+        artistIds: [artist.id],
+        tracks: storedTracks,
+      })
+    }
+
+    // Verify snapshot hides catalogExplicit and fileTaggedExplicit for both restricted accounts, keeping cleanTrack + cleanOverride.
+    for (const restricted of [allowOff, adminRestricted]) {
+      const snap = await walkSnapshot(restricted.headers)
+      expect(snap.flatMap((page) => page.tracks).map((track) => track.id).sort()).toEqual(
+        [cleanTrack!.recordingId, cleanOverride!.recordingId].sort(),
+      )
+    }
+
+    const beforeHidden = await currentSeq()
+    await publishChanges('all', [{ kind: 'updated', entity: 'track', ids: [catalogExplicit!.recordingId, fileTaggedExplicit!.recordingId] }])
+
+    // Restricted accounts must not see hidden explicit stored-mix tracks in readLog or /sync/changes.
+    for (const restricted of [allowOff, adminRestricted]) {
+      expect((await readLog(restricted.id, beforeHidden)).entries).toEqual([])
+      expect(await getChanges(restricted.headers, beforeHidden)).toMatchObject({ seq: await currentSeq(), resync: false, tracks: [] })
+    }
+    // Unrestricted user receives both explicit tracks.
+    const allowedDelta = await getChanges(unrestricted.headers, beforeHidden)
+    expect(allowedDelta.tracks.map((track) => track.id).sort()).toEqual(
+      [catalogExplicit!.recordingId, fileTaggedExplicit!.recordingId].sort(),
+    )
+
+    // Clean and clean-override tracks still propagate metadata and availability-loss updates to restricted users.
+    const beforeClean = await currentSeq()
+    await db.update(mediaFiles).set({ missingSince: new Date() }).where(eq(mediaFiles.id, cleanTrack!.fileId!))
+    await announceAvailability([cleanTrack!.recordingId])
+    await publishChanges('all', [{ kind: 'updated', entity: 'track', ids: [cleanOverride!.recordingId] }])
+
+    for (const restricted of [allowOff, adminRestricted]) {
+      const delta = await getChanges(restricted.headers, beforeClean)
+      expect(delta.tracks.map((track) => ({ id: track.id, availability: track.availability })).sort((a, b) => a.id.localeCompare(b.id))).toEqual(
+        [
+          { id: cleanTrack!.recordingId, availability: 'none' },
+          { id: cleanOverride!.recordingId, availability: 'server' },
+        ].sort((a, b) => a.id.localeCompare(b.id)),
+      )
+    }
+  })
+
+  it('filters blocked primary/featured, explicit and >20 overflow Rediscover tracks in readLog before cap', async () => {
+    const user = await signIn({ username: 'rediscover_filter_user', explicitRestricted: true, settings: { allowExplicit: true } })
+    const cleanArtist = await createArtist({ name: 'Rediscover Clean Artist' })
+    const blockedPrimary = await createArtist({ name: 'Rediscover Blocked Primary' })
+    const blockedFeatured = await createArtist({ name: 'Rediscover Blocked Featured' })
+
+    const albumClean = await createAlbum({
+      artist: cleanArtist,
+      title: 'Rediscover Clean Album',
+      owned: true,
+      tracks: Array.from({ length: HOME_MIX_LIMIT + 3 }, (_, i) => ({ title: `Red Clean ${String(i + 1).padStart(2, '0')}` })),
+    })
+    const albumBlockedPrimary = await createAlbum({ artist: blockedPrimary, title: 'Blocked Primary Album', owned: true, tracks: [{ title: 'Blocked Primary Song' }] })
+    const albumExplicit = await createAlbum({
+      artist: cleanArtist,
+      title: 'Rediscover Explicit Album',
+      owned: true,
+      tracks: [{ title: 'Red Catalog Explicit', explicit: true }, { title: 'Red File Explicit' }],
+    })
+    await db.update(mediaFiles)
+      .set({ tags: { title: 'Red File Explicit', artist: cleanArtist.name, album: albumExplicit.title, explicit: true } })
+      .where(eq(mediaFiles.id, albumExplicit.tracks[1]!.fileId!))
+
+    // Mark track 0 blocked by recording, track 1 credited to blockedFeatured.
+    const blockedTrackId = albumClean.tracks[0]!.recordingId
+    const featuredBlockedId = albumClean.tracks[1]!.recordingId
+    await db.insert(blockedTracks).values({ userId: user.id, recordingId: blockedTrackId })
+    await db.insert(blockedArtists).values([
+      { userId: user.id, artistId: blockedPrimary.id },
+      { userId: user.id, artistId: blockedFeatured.id },
+    ])
+    await db.insert(recordingArtists).values({
+      recordingId: featuredBlockedId,
+      position: 1,
+      artistId: blockedFeatured.id,
+      creditedName: blockedFeatured.name,
+    })
+
+    // 5 excluded entries ahead of 21 clean entries: first 20 clean entries survive cap, 21st overflows.
+    const survivingClean = albumClean.tracks.slice(2, 2 + HOME_MIX_LIMIT)
+    const overflowTrack = albumClean.tracks[2 + HOME_MIX_LIMIT]!
+    const rediscoverEntries = [
+      { id: blockedTrackId, albumId: albumClean.albumId },
+      { id: albumBlockedPrimary.tracks[0]!.recordingId, albumId: albumBlockedPrimary.albumId },
+      { id: featuredBlockedId, albumId: albumClean.albumId },
+      { id: albumExplicit.tracks[0]!.recordingId, albumId: albumExplicit.albumId },
+      { id: albumExplicit.tracks[1]!.recordingId, albumId: albumExplicit.albumId },
+      ...survivingClean.map((track) => ({ id: track.recordingId, albumId: albumClean.albumId })),
+      { id: overflowTrack.recordingId, albumId: albumClean.albumId },
+    ]
+    const rediscoverId = homeMixId(user.id, 'rediscover')
+    await db.insert(homePicks).values({ userId: user.id, generatedAt: new Date(), rediscover: rediscoverEntries })
+    await likeEntity(user.id, 'mix', rediscoverId)
+
+    const snap = await walkSnapshot(user.headers)
+    const snapIds = snap.flatMap((page) => page.tracks).map((track) => track.id).sort()
+    expect(snapIds).toEqual(survivingClean.map((track) => track.recordingId).sort())
+
+    // Global updates to excluded + overflow tracks must be filtered out inside readLog itself.
+    const excludedIds = [
+      blockedTrackId,
+      albumBlockedPrimary.tracks[0]!.recordingId,
+      featuredBlockedId,
+      albumExplicit.tracks[0]!.recordingId,
+      albumExplicit.tracks[1]!.recordingId,
+      overflowTrack.recordingId,
+    ]
+    const beforeExcluded = await currentSeq()
+    await publishChanges('all', [{ kind: 'updated', entity: 'track', ids: excludedIds }])
+    expect((await readLog(user.id, beforeExcluded)).entries).toEqual([])
+    expect(await getChanges(user.headers, beforeExcluded)).toMatchObject({ seq: await currentSeq(), resync: false, tracks: [] })
+
+    // The 20th surviving clean track (shifted up past the 5 excluded items) is delivered.
+    const lastIncluded = survivingClean.at(-1)!.recordingId
+    const beforeIncluded = await currentSeq()
+    await publishChanges('all', [{ kind: 'updated', entity: 'track', ids: [lastIncluded, overflowTrack.recordingId] }])
+    const delta = await getChanges(user.headers, beforeIncluded)
+    expect(delta.tracks.map((track) => track.id)).toEqual([lastIncluded])
+  })
+
+  it('batches many saved live mixes (top listed, top fallback, most-listened, Most played) under a 20k global burst', async () => {
+    const user = await signIn({ username: 'many_live_mixes_user' })
+    const other = await signIn({ username: 'many_live_mixes_other' })
+
+    // Create 40 artists (20 listed top, 20 fallback top) + save 40 top mixes, 40 most-listened mixes, and Most played = 81 live mixes.
+    const listedArtists: { artistId: string; topTrackId: string; excludedTrackId: string }[] = []
+    const fallbackArtists: { artistId: string; topTrackId: string; excludedTrackId: string }[] = []
+    const listenedTrackIds: string[] = []
+    const playBatch: (typeof plays.$inferInsert)[] = []
+    const mixRows: (typeof artistSongMixes.$inferInsert)[] = []
+    const likeRows: (typeof likes.$inferInsert)[] = []
+    const topRows: (typeof artistTopTracks.$inferInsert)[] = []
+
+    for (let i = 0; i < 20; i++) {
+      const artist = await createArtist({ name: `Listed Batch Artist ${i}` })
+      const album = await createAlbum({
+        artist,
+        title: `Listed Batch Album ${i}`,
+        owned: true,
+        tracks: Array.from({ length: 12 }, (_, k) => ({ title: `L${i} Track ${String(k + 1).padStart(2, '0')}` })),
+      })
+      for (let k = 0; k < 11; k++) {
+        topRows.push({ artistId: artist.id, position: k + 1, recordingId: album.tracks[k]!.recordingId, source: 'deezer' })
+      }
+      listedArtists.push({ artistId: artist.id, topTrackId: album.tracks[0]!.recordingId, excludedTrackId: album.tracks[10]!.recordingId })
+      const topMixId = newId()
+      const mlMixId = newId()
+      mixRows.push(
+        { id: topMixId, userId: user.id, artistId: artist.id, kind: 'top' },
+        { id: mlMixId, userId: user.id, artistId: artist.id, kind: 'most-listened' },
+      )
+      likeRows.push(
+        { userId: user.id, entityType: 'mix', entityId: topMixId },
+        { userId: user.id, entityType: 'mix', entityId: mlMixId },
+      )
+      // Track 11 (outside top 10) is played so it belongs to most-listened only.
+      listenedTrackIds.push(album.tracks[11]!.recordingId)
+      playBatch.push({ id: newId(), userId: user.id, recordingId: album.tracks[11]!.recordingId, albumId: album.albumId, completed: true, skipped: false, excludeFromTaste: false, msPlayed: 180_000 })
+    }
+
+    for (let i = 0; i < 20; i++) {
+      const artist = await createArtist({ name: `Fallback Batch Artist ${i}` })
+      const album = await createAlbum({
+        artist,
+        title: `Fallback Batch Album ${i}`,
+        owned: true,
+        tracks: Array.from({ length: 12 }, (_, k) => ({ title: `F${i} Track ${String(k + 1).padStart(2, '0')}` })),
+      })
+      for (let k = 0; k < 10; k++) {
+        await db.update(recordings).set({ popularity: 0.9 - k * 0.05 }).where(eq(recordings.id, album.tracks[k]!.recordingId))
+      }
+      await db.update(recordings).set({ popularity: 0.01 }).where(eq(recordings.id, album.tracks[10]!.recordingId))
+      await db.update(recordings).set({ popularity: 0.01 }).where(eq(recordings.id, album.tracks[11]!.recordingId))
+      // Track 11 has 1 completed play so it takes slot #1 in fallback ranking, tracks 0..8 take #2..#10, and track 9 overflows to #11.
+      fallbackArtists.push({ artistId: artist.id, topTrackId: album.tracks[8]!.recordingId, excludedTrackId: album.tracks[9]!.recordingId })
+      const topMixId = newId()
+      const mlMixId = newId()
+      mixRows.push(
+        { id: topMixId, userId: user.id, artistId: artist.id, kind: 'top' },
+        { id: mlMixId, userId: user.id, artistId: artist.id, kind: 'most-listened' },
+      )
+      likeRows.push(
+        { userId: user.id, entityType: 'mix', entityId: topMixId },
+        { userId: user.id, entityType: 'mix', entityId: mlMixId },
+      )
+      listenedTrackIds.push(album.tracks[11]!.recordingId)
+      playBatch.push({ id: newId(), userId: user.id, recordingId: album.tracks[11]!.recordingId, albumId: album.albumId, completed: true, skipped: false, excludeFromTaste: false, msPlayed: 180_000 })
+    }
+
+    const mpArtist = await createArtist({ name: 'Batch Most Played Artist' })
+    const mpAlbum = await createAlbum({ artist: mpArtist, title: 'Batch Most Played Album', owned: true, tracks: [{ title: 'Top Played Song' }] })
+    const mpTrackId = mpAlbum.tracks[0]!.recordingId
+    for (let k = 0; k < 5; k++) {
+      playBatch.push({ id: newId(), userId: user.id, recordingId: mpTrackId, albumId: mpAlbum.albumId, completed: true, skipped: false, excludeFromTaste: false, msPlayed: 180_000 })
+    }
+    likeRows.push({ userId: user.id, entityType: 'mix', entityId: homeMixId(user.id, 'most-played') })
+
+    await db.insert(artistTopTracks).values(topRows)
+    await db.insert(artistSongMixes).values(mixRows)
+    await db.insert(likes).values(likeRows)
+    await db.insert(plays).values(playBatch)
+
+    const beforeBurst = await currentSeq()
+    const expectedIds = [
+      listedArtists[0]!.topTrackId,
+      fallbackArtists[0]!.topTrackId,
+      listenedTrackIds[0]!,
+      mpTrackId,
+    ]
+    const excludedIds = [
+      listedArtists[0]!.excludedTrackId,
+      fallbackArtists[0]!.excludedTrackId,
+    ]
+    await recordSync('all', [
+      ...Array.from({ length: 20_000 }, () => ({ entity: 'track' as const, id: newId() })),
+      ...expectedIds.map((id) => ({ entity: 'track' as const, id })),
+      ...excludedIds.map((id) => ({ entity: 'track' as const, id })),
+    ])
+
+    const origTx = getDb().transaction.bind(getDb())
+    let txStatements = 0
+    const txSpy = vi.spyOn(getDb(), 'transaction').mockImplementation(((cb, cfg) => origTx((tx) => {
+      const origExec = tx.execute.bind(tx)
+      vi.spyOn(tx, 'execute').mockImplementation(((...args: Parameters<typeof tx.execute>) => {
+        txStatements++
+        return origExec(...args)
+      }) as typeof tx.execute)
+      return cb(tx)
+    }, cfg)) as typeof origTx)
+    const dbExecSpy = vi.spyOn(getDb(), 'execute')
+
+    try {
+      const delta = await getChanges(user.headers, beforeBurst)
+      expect(delta.resync).toBe(false)
+      expect(delta.seq).toBe(await currentSeq())
+      expect(delta.tracks.map((track) => track.id).sort()).toEqual(expectedIds.sort())
+      // Bounded constant statement counts for 81 saved live mixes inside readLog tx and full changes().
+      expect(txStatements).toBeLessThanOrEqual(8)
+      expect(dbExecSpy.mock.calls.length).toBeLessThanOrEqual(45)
+    } finally {
+      txSpy.mockRestore()
+      dbExecSpy.mockRestore()
+    }
+    expect(await getChanges(other.headers, beforeBurst)).toMatchObject({ seq: await currentSeq(), resync: false, tracks: [] })
   })
 })

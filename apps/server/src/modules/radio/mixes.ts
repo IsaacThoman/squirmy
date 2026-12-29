@@ -26,21 +26,22 @@
  * user opens one; `mixSummaries` and `mixDetail` read both kinds. What the two share is in
  * mix-shared.ts.
  */
-import type { MixDetail, MixSummary, TrackSummary } from '@squirmy/contracts'
+import { parseUserSettings, type MixDetail, type MixSummary, type TrackSummary } from '@squirmy/contracts'
 import { and, asc, eq, gt, sql, type SQL } from 'drizzle-orm'
 import { db, type Executor } from '../../database/client.js'
 import { customMixes, mixes, presetMixes, similarMixes } from '../../database/schema.js'
 import { notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
-import { artistSongIds } from '../catalog/artist-songs.js'
+import { mostListenedTrackIdsByArtist, topTrackIdsByArtist } from '../catalog/artist-songs.js'
 import { blockedArtistIds, blockedRecordingsFor, recordingNotBlocked } from '../catalog/blocked.js'
+import { trackExplicit } from '../catalog/credits.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { resolveMerged } from '../catalog/redirects.js'
 import { isoTime, placeholderArtist, playArtist, tastePlay, uuidArray } from '../catalog/sql.js'
 import { alignedTrackSummaries, trackSummaries } from '../catalog/summaries.js'
 import { sonicPoints } from '../sonic/index.js'
 import { artistMixDetails, artistMixRows, hydrateArtistMixRows } from './artist-mixes.js'
-import { homeMixDetail, homeMixDetails, homeMixId, homeMixSlugOf, homeMixTitle, homeMostPlayedQuery, mixOwnedByUser, mostPlayedWindowFor } from './home-mixes.js'
+import { HOME_MIX_LIMIT, homeMixDetail, homeMixDetails, homeMixId, homeMixSlugOf, homeMixTitle, homeMostPlayedQuery, mixOwnedByUser } from './home-mixes.js'
 import { addGenre, artistLine, cosine, genreKey, MIX_LENGTH, mixDetailOf, mixDetailsOf, onTopic, resolveSeeds, seededRandom, smoothOrder, summaries, type MixTrack, type StoredMix } from './mix-shared.js'
 import { findPresetDefinition } from './preset-catalog.js'
 import { refreshPresetMix } from './preset-mixes.js'
@@ -632,15 +633,25 @@ export async function storedMixDetails(userId: string, ids?: readonly string[]):
   return allIds.flatMap((id) => builtInById.get(id) ?? storedDetailById.get(id) ?? [])
 }
 
+/** SQL: `userId` allows explicit songs (respecting admin `explicit_restricted` overrides). */
+const viewerAllowsExplicit = (userId: string) => sql`
+  coalesce((
+    select not u.explicit_restricted and coalesce((u.settings ->> 'allowExplicit')::boolean, true)
+    from users u where u.id = ${userId}
+  ), true)`
+
 /**
- * SQL query yielding the recording ids stored in `userId`'s library mixes (custom mixes,
- * saved daily/similar/preset mixes, and saved Rediscover). Used by library sync's `readLog`
- * to materialize saved-mix track membership once before filtering global track events.
+ * SQL query yielding the visible recording ids stored in `userId`'s library mixes (custom mixes,
+ * saved daily/similar/preset mixes, and saved Rediscover). Aligns with snapshot visibility:
+ * hides explicit tracks (catalog flag or file advisory tag) when explicit content is off or
+ * restricted, and applies `recordingNotBlocked` + `HOME_MIX_LIMIT` to Rediscover before
+ * `readLog`'s change limit, while keeping availability-loss updates intact for stored mixes.
  */
 export function savedStoredMixTrackIds(userId: string): SQL {
   const rediscoverId = homeMixId(userId, 'rediscover')
+  const allowsExplicit = viewerAllowsExplicit(userId)
   return sql`
-    select (elem->>'id')::uuid as recording_id
+    select r.id as recording_id
     from (
       select cm.tracks from custom_mixes cm where cm.user_id = ${userId}
       union all
@@ -652,43 +663,76 @@ export function savedStoredMixTrackIds(userId: string): SQL {
       union all
       select pm.tracks from likes l join preset_mixes pm on pm.id = l.entity_id and pm.user_id = l.user_id
       where l.user_id = ${userId} and l.entity_type = 'mix'
-      union all
-      select hp.rediscover as tracks from likes l join home_picks hp on hp.user_id = l.user_id
-      where l.user_id = ${userId} and l.entity_type = 'mix' and l.entity_id = ${rediscoverId}
     ) saved
     cross join lateral jsonb_array_elements(saved.tracks) elem
-    where elem->>'id' is not null`
+    join recordings r on r.id = nullif(elem->>'id', '')::uuid
+    where nullif(elem->>'id', '') is not null
+      and (
+        ${allowsExplicit}
+        or not coalesce(${trackExplicit(sql`r.id`, sql`r.explicit`, sql`nullif(elem->>'albumId', '')::uuid`)}, false)
+      )
+    union all
+    (
+      select r.id as recording_id
+      from likes l
+      join home_picks hp on hp.user_id = l.user_id
+      cross join lateral jsonb_array_elements(hp.rediscover) with ordinality as elem(val, ord)
+      join recordings r on r.id = nullif(elem.val->>'id', '')::uuid
+      where l.user_id = ${userId} and l.entity_type = 'mix' and l.entity_id = ${rediscoverId}
+        and nullif(elem.val->>'id', '') is not null
+        and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
+        and (
+          ${allowsExplicit}
+          or not coalesce(${trackExplicit(sql`r.id`, sql`r.explicit`, sql`nullif(elem.val->>'albumId', '')::uuid`)}, false)
+        )
+      order by elem.ord
+      limit ${HOME_MIX_LIMIT}
+    )`
 }
 
 /**
  * Recording ids currently listed by `userId`'s saved live mixes (`Most played` and saved
  * artist `top` / `most-listened` lists; `liked` artist lists are already covered by
- * `recordingIsMember`). Runs on `executor` so `readLog` stays inside its repeatable-read
- * snapshot, reusing `homeMostPlayedQuery` and `artistSongIds` rather than duplicating
- * their ranking, fallback and limit rules.
+ * `recordingIsMember`). Runs in a bounded constant number of batched queries on `executor`
+ * so `readLog` stays inside its repeatable-read snapshot and scales to hundreds of saved
+ * live mixes while reusing `homeMostPlayedQuery`, `topTrackIdsByArtist` and
+ * `mostListenedTrackIdsByArtist` directly.
  */
 export async function savedLiveMixTrackIds(userId: string, executor: Executor = db): Promise<string[]> {
   const mostPlayedId = homeMixId(userId, 'most-played')
-  const rows = await executor.execute<{ kind: 'most-played' | 'top' | 'most-listened'; artistId: string | null }>(sql`
-    select 'most-played' as kind, null::uuid as "artistId"
+  const rows = await executor.execute<{
+    kind: 'most-played' | 'top' | 'most-listened'
+    artistId: string | null
+    settings: Record<string, unknown> | null
+  }>(sql`
+    select 'most-played' as kind, null::uuid as "artistId", u.settings
     from likes l
+    join users u on u.id = l.user_id
     where l.user_id = ${userId} and l.entity_type = 'mix' and l.entity_id = ${mostPlayedId}
     union all
-    select am.kind, am.artist_id as "artistId"
+    select am.kind, am.artist_id as "artistId", null::jsonb as settings
     from likes l
     join artist_song_mixes am on am.id = l.entity_id and am.user_id = l.user_id
     where l.user_id = ${userId} and l.entity_type = 'mix' and am.kind in ('top', 'most-listened')`)
   if (rows.length === 0) return []
+
+  const mostPlayedRow = rows.find((row) => row.kind === 'most-played')
+  const topArtistIds = rows.flatMap((row) => (row.kind === 'top' && row.artistId ? [row.artistId] : []))
+  const mostListenedArtistIds = rows.flatMap((row) => (row.kind === 'most-listened' && row.artistId ? [row.artistId] : []))
+
   const ids = new Set<string>()
-  for (const row of rows) {
-    if (row.kind === 'most-played') {
-      const window = await mostPlayedWindowFor(userId, executor)
-      const played = await executor.execute<{ id: string }>(homeMostPlayedQuery(userId, window))
-      for (const item of played) ids.add(item.id)
-    } else if (row.artistId) {
-      const list = await artistSongIds(userId, row.artistId, row.kind, executor)
-      for (const id of list) ids.add(id)
-    }
+  if (mostPlayedRow) {
+    const window = parseUserSettings(mostPlayedRow.settings ?? {}).mostPlayedWindow
+    const played = await executor.execute<{ id: string }>(homeMostPlayedQuery(userId, window))
+    for (const item of played) ids.add(item.id)
+  }
+  if (topArtistIds.length > 0) {
+    const topByArtist = await topTrackIdsByArtist(topArtistIds, executor)
+    for (const list of topByArtist.values()) for (const id of list) ids.add(id)
+  }
+  if (mostListenedArtistIds.length > 0) {
+    const listenedByArtist = await mostListenedTrackIdsByArtist(userId, mostListenedArtistIds, executor)
+    for (const list of listenedByArtist.values()) for (const id of list) ids.add(id)
   }
   return [...ids]
 }
@@ -697,10 +741,11 @@ export async function savedLiveMixTrackIds(userId: string, executor: Executor = 
 export async function savedMixTrackRefs(userId: string, recordingIds: readonly string[]): Promise<{ id: string; albumId: string | null }[]> {
   if (recordingIds.length === 0) return []
   const wanted = new Set(recordingIds)
-  const [saved, custom] = await Promise.all([
+  const [saved, custom, allowsExplicit] = await Promise.all([
     db.execute<{ id: string }>(sql`
       select entity_id as id from likes where user_id = ${userId} and entity_type = 'mix'`),
     db.select({ tracks: customMixes.tracks }).from(customMixes).where(eq(customMixes.userId, userId)),
+    explicitAllowed(userId),
   ])
   if (saved.length === 0 && custom.length === 0) return []
   const ids = saved.map((row) => row.id)
@@ -718,9 +763,26 @@ export async function savedMixTrackRefs(userId: string, recordingIds: readonly s
       if (wanted.has(track.id)) refs.push({ id: track.id, albumId: track.album?.id ?? null })
     }
   }
+  const storedRefs: { id: string; albumId: string | null }[] = []
   for (const row of [...home, ...similar, ...presets, ...custom]) {
     for (const track of row.tracks) {
-      if (wanted.has(track.id)) refs.push({ id: track.id, albumId: track.albumId })
+      if (wanted.has(track.id)) storedRefs.push({ id: track.id, albumId: track.albumId })
+    }
+  }
+  if (storedRefs.length > 0) {
+    if (allowsExplicit) {
+      refs.push(...storedRefs)
+    } else {
+      const uniquePairs = [...new Map(storedRefs.map((ref) => [`${ref.id}|${ref.albumId ?? ''}`, ref])).values()]
+      const allowedRows = await db.execute<{ id: string; albumId: string | null }>(sql`
+        select req.id, req.album_id as "albumId"
+        from unnest(${uuidArray(uniquePairs.map((ref) => ref.id))}, ${uuidArray(uniquePairs.map((ref) => ref.albumId))}) req(id, album_id)
+        join recordings r on r.id = req.id
+        where not coalesce(${trackExplicit(sql`r.id`, sql`r.explicit`, sql`req.album_id`)}, false)`)
+      const allowedKeys = new Set(allowedRows.map((row) => `${row.id}|${row.albumId ?? ''}`))
+      for (const ref of storedRefs) {
+        if (allowedKeys.has(`${ref.id}|${ref.albumId ?? ''}`)) refs.push(ref)
+      }
     }
   }
   return refs
