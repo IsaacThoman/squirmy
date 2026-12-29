@@ -3,6 +3,7 @@ import Storage from 'expo-sqlite/kv-store';
 import { AppState } from 'react-native';
 import { getCarPlayState, subscribeCarPlay } from '../carplay/state';
 import { libraryStoreOf } from '../library-store/registry';
+import { confirmedTrackData } from './changes';
 import { firstPagesOnly, isDetailKey, keptPages, type SavedPage } from './cacheBudget';
 import { dataSerialiser, decodeSaved, encodeSaved, hydrateSaved, saveLimits, serialiseQueries, withSavedParts, type SavedQueries } from './cacheFormat';
 
@@ -214,7 +215,8 @@ export function saveCache(queryClient: QueryClient, buster: string): CacheSaver 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   // Remembers each query's JSON while its data stays the same object: a save serialises what changed.
-  const serialise = dataSerialiser();
+  const json = dataSerialiser();
+  const serialise = (data: unknown, hash: string) => json(confirmedTrackData(queryClient.getQueryCache().get(hash), data));
   // Skips rewriting the lists blob when only detail pages changed since the last write.
   let lastListsWrite: { payload: string; timestamp: number } | undefined;
   /** `withPages` false leaves the saved pages: their index is not read yet. */

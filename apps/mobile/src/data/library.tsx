@@ -10,7 +10,6 @@ import {
 } from 'react';
 import { useAccountKey, useSignedInApi, useWantlistEnabled, type Api } from '../account/AccountProvider';
 import { announce, useBriefFailures } from '../inlineFeedback';
-import { libraryStoreOf } from '../library-store/registry';
 import { heartFailure } from '../library/heart';
 import { moveInTurn, type PlaylistReorder } from '../library/reorder';
 import { playlistEditFailure, wantFailure } from '../library/failures';
@@ -442,19 +441,19 @@ export function LibraryProvider({ children }: PropsWithChildren) {
   // The same `patch` change the server then sends every device, so the song grays where it is.
   const setTrackBlocked = useCallback(async (id: string, blocked: boolean, title?: string) => {
     if (!api || activeApi.current !== api) return;
-    const show = (value: boolean) => {
+    const show = (value: boolean, provisional: boolean) => {
       const plan = planChanges([{ kind: 'patch', entity: 'track', id, fields: { blocked: value } }]);
-      applyChanges(queryClient, plan, { own: true, provisional: true });
+      applyChanges(queryClient, plan, { own: true, provisional });
       tracks.patch(plan.patches);
       return plan;
     };
-    const plan = show(blocked);
+    const plan = show(blocked, true);
     try {
       if (blocked) await api.userdata.blockTrack(id);
       else await api.userdata.unblockTrack(id);
     } catch {
       if (activeApi.current !== api) return;
-      show(!blocked);
+      show(!blocked, false);
       announce(blocked ? `Couldn’t block ${title ? `“${title}”` : 'this song'}. Try again.` : `Couldn’t unblock ${title ? `“${title}”` : 'this song'}. Try again.`);
       return;
     } finally {
@@ -462,7 +461,7 @@ export function LibraryProvider({ children }: PropsWithChildren) {
       if (activeApi.current === api) void queryClient.invalidateQueries({ queryKey: queryKeys.home() });
     }
     if (activeApi.current !== api) return;
-    libraryStoreOf(queryClient)?.patch(plan);
+    applyChanges(queryClient, plan, { own: true });
     tracks.confirmBlocks(plan.patches);
   }, [api, queryClient, tracks]);
 

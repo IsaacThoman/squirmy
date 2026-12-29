@@ -15,6 +15,7 @@ import { artist, track } from '../library-store/testRows';
 import { HttpReach } from './reachability';
 import { LibraryProvider, useLibraryActions, useLikeFailure, useLiked, usePlaylistActions, useTrack, useTrackStore } from './library';
 import { RealtimeProvider } from './realtime';
+import { confirmedTrackData } from './changes';
 
 const mocks = vi.hoisted(() => ({
   account: vi.fn(),
@@ -506,6 +507,16 @@ describe('LibraryProvider song and artist blocks', () => {
     expect(client.getQueriesData({ queryKey: queryKeys.me() })).toEqual([[nextMe, nextUser]]);
     expect(announce).not.toHaveBeenCalled();
     expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('saves a song block only after the response (accepted = %s)', async accepted => {
+    const { client, songKey, request, done } = pendingBlocks();
+    const query = client.getQueryCache().find({ queryKey: songKey })!;
+    expect(confirmedTrackData(query, query.state.data)).toMatchObject({ blocked: false });
+    if (accepted) request.resolve();
+    else request.reject(new Error('Refused'));
+    await done;
+    expect(confirmedTrackData(query, query.state.data)).toMatchObject({ blocked: accepted });
   });
 
   it('ignores refusals after the provider unmounts', async () => {

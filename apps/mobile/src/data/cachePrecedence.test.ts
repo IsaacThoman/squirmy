@@ -157,6 +157,54 @@ describe('the persisted page cache and the library store', () => {
     expect(client.getQueryState(keptAlbum)?.dataUpdatedAt).toBe(fetchedAt);
   });
 
+  it.each([true, false])('keeps an unconfirmed block change (%s) off disk while saving a confirmed heart', async blocked => {
+    const client = new QueryClient();
+    const key = queryKeys.track('track');
+    const song = { id: 'track', blocked: !blocked, liked: false };
+    await restorePages(client, buster);
+    client.setQueryData(key, song);
+    saveCache(client, buster).flush();
+    stopRestoring();
+    client.clear();
+    await restorePages(client, buster);
+    client.getQueryCache().build(client, { queryKey: key });
+    expect(client.getQueryData(key)).toEqual(song);
+
+    applyChanges(client, planChanges([
+      { kind: 'patch', entity: 'track', id: song.id, fields: { blocked } },
+    ]), { own: true, provisional: true });
+    applyChanges(client, planChanges([
+      { kind: 'patch', entity: 'track', id: song.id, fields: { liked: true } },
+    ]), { own: false });
+    saveCache(client, buster).flush();
+    expect(client.getQueryData(key)).toEqual({ ...song, blocked, liked: true });
+    stopRestoring();
+    client.clear();
+    await restorePages(client, buster);
+    client.getQueryCache().build(client, { queryKey: key });
+    expect(client.getQueryData(key)).toEqual({ ...song, liked: true });
+  });
+
+  it('persists a block once confirmed, even if a background save ran while two songs were pending', async () => {
+    vi.useFakeTimers();
+    const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+    const songs = [{ id: 'one', blocked: false }, { id: 'two', blocked: false }];
+    const block = (id: string) => planChanges([{ kind: 'patch', entity: 'track', id, fields: { blocked: true } }]);
+    await restorePages(client, buster);
+    const saver = saveCache(client, buster);
+    client.setQueryData(keptAlbum, { ...answer, songs });
+    applyChanges(client, block('one'), { own: true, provisional: true });
+    applyChanges(client, block('two'), { own: true, provisional: true });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect.soft(JSON.parse(kept.get(savedKey)!).state.data.songs).toEqual(songs);
+    applyChanges(client, block('one'), { own: true });
+    saver.flush();
+    stopRestoring();
+    client.clear();
+    await restorePages(client, buster);
+    expect(await open(client, 'kept')).toMatchObject({ songs: [{ id: 'one', blocked: true }, { id: 'two', blocked: false }] });
+  });
+
   it('never writes the guest link or its QR code to offline storage', async () => {
     const client = new QueryClient();
     await restorePages(client, buster);
