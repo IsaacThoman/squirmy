@@ -6,20 +6,31 @@
 //   node packaging/macos/verify-macho-arch.mjs --arch <arm64|x64|x86_64> <path> [more ...]
 
 import { execFileSync } from 'node:child_process'
-import { closeSync, existsSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs'
+import { closeSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-const MACHO_MAGICS = new Set([
+const THIN_MACHO_MAGICS = new Set([
   0xfeedface, // MH_MAGIC
   0xcefaedfe, // MH_CIGAM
   0xfeedfacf, // MH_MAGIC_64
   0xcffaedfe, // MH_CIGAM_64
-  0xcafebabe, // FAT_MAGIC
-  0xbebafeca, // FAT_CIGAM
+])
+
+const FAT_MACHO_BE_MAGICS = new Set([
+  0xcafebabe, // FAT_MAGIC (shares 4-byte prefix with Java .class files)
   0xcafebabf, // FAT_MAGIC_64
+])
+
+const FAT_MACHO_LE_MAGICS = new Set([
+  0xbebafeca, // FAT_CIGAM
   0xbfbafeca, // FAT_CIGAM_64
 ])
+
+// Universal Mach-O binaries contain a small number of architecture slices, whereas
+// Java .class files store minor_version/major_version (>= 45) in bytes 4..7.
+const MAX_FAT_ARCH_SLICES = 20
 
 export function normalizeExpectedSlice(arch) {
   switch (arch) {
@@ -39,10 +50,21 @@ export function isMachOFile(filePath) {
   let fd
   try {
     fd = openSync(filePath, 'r')
-    const buf = Buffer.allocUnsafe(4)
-    const bytesRead = readSync(fd, buf, 0, 4, 0)
+    const buf = Buffer.allocUnsafe(8)
+    const bytesRead = readSync(fd, buf, 0, 8, 0)
     if (bytesRead < 4) return false
-    return MACHO_MAGICS.has(buf.readUInt32BE(0))
+    const magic = buf.readUInt32BE(0)
+    if (THIN_MACHO_MAGICS.has(magic)) return true
+    if (bytesRead < 8) return false
+    if (FAT_MACHO_BE_MAGICS.has(magic)) {
+      const nfatArch = buf.readUInt32BE(4)
+      return nfatArch >= 1 && nfatArch <= MAX_FAT_ARCH_SLICES
+    }
+    if (FAT_MACHO_LE_MAGICS.has(magic)) {
+      const nfatArch = buf.readUInt32LE(4)
+      return nfatArch >= 1 && nfatArch <= MAX_FAT_ARCH_SLICES
+    }
+    return false
   } catch {
     return false
   } finally {
@@ -50,11 +72,17 @@ export function isMachOFile(filePath) {
   }
 }
 
-function collectMachOFiles(targetPath, out) {
-  if (!existsSync(targetPath)) {
-    throw new Error(`Path does not exist: ${targetPath}`)
+function collectMachOFiles(targetPath, out, isRoot) {
+  let stat
+  try {
+    stat = lstatSync(targetPath)
+  } catch (err) {
+    if (err && typeof err === 'object' && err.code === 'ENOENT') {
+      if (isRoot) throw new Error(`Path does not exist: ${targetPath}`, { cause: err })
+      return
+    }
+    throw err
   }
-  const stat = lstatSync(targetPath)
   if (stat.isSymbolicLink()) return
   if (stat.isFile()) {
     if (isMachOFile(targetPath)) out.push(targetPath)
@@ -62,7 +90,7 @@ function collectMachOFiles(targetPath, out) {
   }
   if (stat.isDirectory()) {
     for (const entry of readdirSync(targetPath, { withFileTypes: true })) {
-      collectMachOFiles(path.join(targetPath, entry.name), out)
+      collectMachOFiles(path.join(targetPath, entry.name), out, false)
     }
   }
 }
@@ -72,7 +100,7 @@ export function verifyMachOArch(paths, arch, readArchs = (filePath) =>
   const expectedSlice = normalizeExpectedSlice(arch)
   const files = []
   for (const targetPath of paths) {
-    collectMachOFiles(path.resolve(targetPath), files)
+    collectMachOFiles(path.resolve(targetPath), files, true)
   }
   if (files.length === 0) {
     throw new Error(`No Mach-O binaries found under: ${paths.join(', ')}`)
@@ -98,7 +126,7 @@ export function verifyMachOArch(paths, arch, readArchs = (filePath) =>
   return { expectedSlice, checkedCount: files.length }
 }
 
-if (import.meta.main) {
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { values, positionals } = parseArgs({
     options: {
       arch: { type: 'string' },

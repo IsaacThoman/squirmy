@@ -193,11 +193,43 @@ jobs:
             --cache-dir .cache/squirmy-runtime \
             --skip-build
 
-      - name: Verify macOS Mach-O architectures (arm64 and x64)
+      - name: Verify macOS Mach-O architectures and native addons (arm64 and x64)
+        shell: bash
         run: |
           set -euo pipefail
           node packaging/macos/verify-macho-arch.mjs --arch arm64 dist/bin/darwin-arm64/squirmy-tray dist/runtime/darwin-arm64
           node packaging/macos/verify-macho-arch.mjs --arch x64 dist/bin/darwin-x64/squirmy-tray dist/runtime/darwin-x64
+
+          # Explicitly assert target-specific native Node addons were staged for darwin-x64.
+          for addon_dir in \
+            dist/runtime/darwin-x64/app/node_modules/@img/sharp-darwin-x64 \
+            dist/runtime/darwin-x64/app/node_modules/@img/sharp-libvips-darwin-x64 \
+            dist/runtime/darwin-x64/app/node_modules/argon2/prebuilds/darwin-x64; do
+            if [[ ! -d "$addon_dir" ]]; then
+              echo "Expected darwin-x64 native addon directory missing: $addon_dir" >&2
+              exit 1
+            fi
+          done
+
+          # Run x86_64 execution smoke checks only if Rosetta 2 is already present;
+          # never auto-install Rosetta or accept Apple licenses on the runner's behalf.
+          if /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; then
+            /usr/bin/arch -x86_64 dist/bin/darwin-x64/squirmy-tray --version
+            (
+              cd dist/runtime/darwin-x64/app
+              /usr/bin/arch -x86_64 ../bin/node --input-type=module -e "
+                if (process.arch !== 'x64') throw new Error('Expected x64, got ' + process.arch);
+                await import('sharp');
+                await import('argon2');
+                console.log('darwin-x64 node + sharp + argon2 smoke check OK');
+              "
+            )
+            /usr/bin/arch -x86_64 dist/runtime/darwin-x64/postgres/bin/postgres --version
+            /usr/bin/arch -x86_64 dist/runtime/darwin-x64/bin/ffmpeg -version | head -n 1
+            /usr/bin/arch -x86_64 dist/runtime/darwin-x64/bin/fpcalc -version
+          else
+            echo "::warning::Rosetta 2 is not pre-installed on this runner; skipping x86_64 execution smoke checks."
+          fi
 
       - name: Archive portable runtime update bundles
         shell: bash
@@ -209,8 +241,11 @@ jobs:
           pid_arm64=$!
           COPYFILE_DISABLE=1 tar -czhf "dist/release/darwin-x64/squirmy-runtime-${SQUIRMY_VERSION}-darwin-x64.tar.gz" -C dist/runtime/darwin-x64 . &
           pid_x64=$!
-          wait "$pid_arm64"
-          wait "$pid_x64"
+          status_arm64=0
+          status_x64=0
+          wait "$pid_arm64" || status_arm64=$?
+          wait "$pid_x64" || status_x64=$?
+          (( status_arm64 == 0 && status_x64 == 0 ))
 
       - name: Validate macOS signing credentials
         id: signing
@@ -325,6 +360,16 @@ jobs:
             --work-dir "$work_x64"
           )
 
+          wait_both() {
+            local p1="$1"
+            local p2="$2"
+            local s1=0
+            local s2=0
+            wait "$p1" || s1=$?
+            wait "$p2" || s2=$?
+            (( s1 == 0 && s2 == 0 ))
+          }
+
           # Keep all codesign, stapler, spctl, and hdiutil operations strictly serial;
           # overlap only stateless Apple Notary HTTPS polling across arm64 and x64.
           bash packaging/macos/build-dmg.sh --phase sign-app "${arm64_args[@]}"
@@ -334,8 +379,7 @@ jobs:
           pid_arm64=$!
           bash packaging/macos/build-dmg.sh --phase notarize-app "${x64_args[@]}" &
           pid_x64=$!
-          wait "$pid_arm64"
-          wait "$pid_x64"
+          wait_both "$pid_arm64" "$pid_x64"
 
           bash packaging/macos/build-dmg.sh --phase package-dmg "${arm64_args[@]}"
           bash packaging/macos/build-dmg.sh --phase package-dmg "${x64_args[@]}"
@@ -344,8 +388,7 @@ jobs:
           pid_arm64=$!
           bash packaging/macos/build-dmg.sh --phase notarize-dmg "${x64_args[@]}" &
           pid_x64=$!
-          wait "$pid_arm64"
-          wait "$pid_x64"
+          wait_both "$pid_arm64" "$pid_x64"
 
           bash packaging/macos/build-dmg.sh --phase finish-dmg "${arm64_args[@]}"
           bash packaging/macos/build-dmg.sh --phase finish-dmg "${x64_args[@]}"
