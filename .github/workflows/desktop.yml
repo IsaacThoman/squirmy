@@ -164,7 +164,7 @@ jobs:
   macos:
     name: macOS (${{ matrix.arch }})
     needs: [prepare, build-app]
-    if: ${{ !failure() && !cancelled() && needs.prepare.result == 'success' && (needs.build-app.result == 'success' || needs.build-app.result == 'skipped') }}
+    if: ${{ !failure() && !cancelled() && needs.prepare.result == 'success' && (needs.build-app.result == 'success' || (needs.build-app.result == 'skipped' && needs.prepare.outputs.prebuilt_app_artifact != '')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     environment:
@@ -377,7 +377,7 @@ jobs:
   windows:
     name: Windows (${{ matrix.arch }})
     needs: [prepare, build-app]
-    if: ${{ !failure() && !cancelled() && needs.prepare.result == 'success' && (needs.build-app.result == 'success' || needs.build-app.result == 'skipped') }}
+    if: ${{ !failure() && !cancelled() && needs.prepare.result == 'success' && (needs.build-app.result == 'success' || (needs.build-app.result == 'skipped' && needs.prepare.outputs.prebuilt_app_artifact != '')) }}
     runs-on: windows-2025
     timeout-minutes: 60
     environment:
@@ -624,7 +624,7 @@ jobs:
   linux:
     name: Linux (${{ matrix.arch }})
     needs: [prepare, build-app]
-    if: ${{ !failure() && !cancelled() && needs.prepare.result == 'success' && (needs.build-app.result == 'success' || needs.build-app.result == 'skipped') }}
+    if: ${{ !failure() && !cancelled() && needs.prepare.result == 'success' && (needs.build-app.result == 'success' || (needs.build-app.result == 'skipped' && needs.prepare.outputs.prebuilt_app_artifact != '')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     environment:
@@ -771,6 +771,9 @@ jobs:
   publish:
     name: Publish
     needs: [prepare, macos, windows, linux]
+    # Explicit status checks avoid GitHub Actions' implicit transitive `success()`,
+    # which skips `publish` when `build-app` is intentionally skipped for prebuilt artifacts.
+    if: ${{ !failure() && !cancelled() && needs.prepare.result == 'success' && needs.macos.result == 'success' && needs.windows.result == 'success' && needs.linux.result == 'success' }}
     runs-on: ubuntu-24.04
     environment:
       name: desktop-release

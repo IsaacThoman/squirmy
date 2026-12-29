@@ -38,7 +38,7 @@ import {
   JamContext, NowPlayingContext, PlayerContext, PlayerControlsContext, PositionClock, PositionContext, useNowPlayingStore, type PlayerControls, type PlayerState, type QueueItem,
 } from './player-context'
 import { seedOf, useHydratedQueue } from './queue-items'
-import { useShortcuts } from './shortcuts'
+import { steppedVolume, useShortcuts } from './shortcuts'
 import { STATUS_ERROR_MS, STATUS_EVENT_MS, STATUS_UNDO_MS, StatusLine, type PlayerStatus } from './status'
 
 /** Minimum gap between network `setVolume` commands during a continuous slider drag. */
@@ -176,10 +176,17 @@ function createSession(api: ApiClient, socket: SquirmySocket | null, external: E
   return {
     client,
     reports,
-    previewLocalVolume: (volume: number | null, baseVolume = 1) => {
-      pendingLocalVolume = volume
-      if (volume === null || sessionGain === null || !(baseVolume > 0)) return
-      engine.setGain(volume * (sessionGain / baseVolume))
+    volumePreview: {
+      apply(volume: number, baseVolume: number) {
+        pendingLocalVolume = volume
+        if (sessionGain !== null && baseVolume > 0) engine.setGain(volume * (sessionGain / baseVolume))
+      },
+      clear(restore = false) {
+        if (pendingLocalVolume === null) return
+        pendingLocalVolume = null
+        // The session won't reapply an unchanged gain when a preview is abandoned.
+        if (restore && sessionGain !== null && client.getSnapshot().isActiveDevice) engine.setGain(sessionGain)
+      },
     },
     setQuality: (target: StreamQuality, enabled: boolean) => {
       if (abr.configure(target, enabled)) client.forgetPlayback()
@@ -245,7 +252,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }))
   const [status] = useState(() => new StatusLine())
   const [picked] = useState(() => new Picked())
-  const [{ client, reports, previewLocalVolume, setQuality, resetQuality }] = useState(() => createSession(api, socket, external, tab.device, engine, store, status, picked, offlinePlayback, settings, queryClient))
+  const [{ client, reports, volumePreview, setQuality, resetQuality }] = useState(() => createSession(api, socket, external, tab.device, engine, store, status, picked, offlinePlayback, settings, queryClient))
   useEffect(() => {
     if (!socket) return
     return publishAudio(socket, engine, {
@@ -412,17 +419,30 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     timer: ReturnType<typeof setTimeout> | null
     lastSentAt: number
     lastSentDeviceId: string | null
-    pending: { deviceId: string; value: number } | null
+    pending: { deviceId: string; value: number; baseVolume: number; detached: boolean } | null
   }>({ timer: null, lastSentAt: -Infinity, lastSentDeviceId: null, pending: null })
-  useEffect(() => () => {
+  useEffect(() => {
     const state = volumeThrottle.current
-    if (state.timer !== null) {
-      clearTimeout(state.timer)
+    const cancel = (restore = false) => {
+      if (state.timer !== null) clearTimeout(state.timer)
       state.timer = null
+      state.pending = null
+      volumePreview.clear(restore)
     }
-    state.pending = null
-    previewLocalVolume(null)
-  }, [previewLocalVolume])
+    // A newer volume from another controller wins. Drop the preview before the
+    // session applies its new gain, even if React hasn't rendered the change yet.
+    const unsubscribe = client.subscribe(() => {
+      const pending = state.pending
+      if (!pending) return
+      const { session, detached } = client.getSnapshot()
+      const changed = (session.volumes[pending.deviceId] ?? 1) !== pending.baseVolume
+      if (changed || detached !== pending.detached) cancel(!changed)
+    })
+    return () => {
+      unsubscribe()
+      cancel()
+    }
+  }, [client, volumePreview])
 
   const controls = useMemo<PlayerControls>(() => {
     const latest = () => client.getSnapshot()
@@ -476,6 +496,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         listening.seek(Math.max(0, Math.round(positionMs)))
         clock.sync()
       },
+      stepVolume: direction => {
+        const { session } = latest()
+        const deviceId = session.activeDeviceId ?? tab.device.id
+        const pending = volumeThrottle.current.pending
+        const volume = pending?.deviceId === deviceId ? pending.value : session.volumes[deviceId] ?? 1
+        self.setVolume(steppedVolume(volume, direction), deviceId)
+      },
       setVolume: (volume, deviceId = latest().session.activeDeviceId ?? tab.device.id) => {
         const clamped = Math.min(1, Math.max(0, volume))
         const throttle = volumeThrottle.current
@@ -485,8 +512,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
             throttle.timer = null
           }
           throttle.pending = null
-          if (targetDeviceId === tab.device.id) previewLocalVolume(null)
           const currentVolume = latest().session.volumes[targetDeviceId] ?? 1
+          if (targetDeviceId === tab.device.id) volumePreview.clear(currentVolume === value)
           if (currentVolume === value) return
           throttle.lastSentAt = performance.now()
           throttle.lastSentDeviceId = targetDeviceId
@@ -504,9 +531,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           send(deviceId, clamped)
           return
         }
-        throttle.pending = { deviceId, value: clamped }
+        throttle.pending = { deviceId, value: clamped, baseVolume, detached: snap.detached }
         if (deviceId === tab.device.id && snap.isActiveDevice) {
-          previewLocalVolume(clamped, baseVolume)
+          volumePreview.apply(clamped, baseVolume)
         }
         if (throttle.timer === null) {
           throttle.timer = setTimeout(() => {
@@ -701,7 +728,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       tell: ({ tone, ...line }) => status.show({ ...line, tone, key: ACTION_STATUS }, tone === 'error' ? STATUS_ERROR_MS : STATUS_EVENT_MS),
     }
     return self
-  }, [client, engine, listening, clock, store, tab, viewer, picked, status, downloads, retryQueueSummaries, cancelPendingPlay, dispatch, previewLocalVolume])
+  }, [client, engine, listening, clock, store, tab, viewer, picked, status, downloads, retryQueueSummaries, cancelPendingPlay, dispatch, volumePreview])
 
   usePlaybackNotices(client, store, status)
   useFreshSummaries(client, store, socket)
@@ -722,7 +749,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [stableVolumes] = useState(() => new StableVolumes())
   const volumes = useMemo(() => stableVolumes.stabilize(session.volumes), [stableVolumes, session.volumes])
   const volume = volumes[session.activeDeviceId ?? thisDeviceId] ?? 1
-  useShortcuts(controls, clock, session.current, volume)
+  useShortcuts(controls, clock, session.current)
   const state = useMemo<PlayerState>(() => ({
     current: currentItem,
     playing,

@@ -306,8 +306,19 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
           if (this@Deck !== deck || reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
           val promoted = next ?: return
           if (mediaItem?.mediaId == promoted.item.entryId) {
-            cancelOverlap()
-            promote(promoted)
+            val prepared = standby
+            // Promote audible standby only when primary is still actively playing/buffering (not paused
+            // or suppressed); otherwise keep primary so queued noisy/focus-loss callbacks in this flush run.
+            if (fade != null && prepared != null &&
+              player.playWhenReady && !focusInterrupted &&
+              player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+              prepared.player.playbackState == Player.STATE_READY &&
+              prepared.player.playerError == null) {
+              finishOverlap(prepared, promoted)
+            } else {
+              cancelOverlap()
+              promote(promoted)
+            }
           }
         }
 
@@ -793,11 +804,9 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     val player = deck?.player ?: return
     val outgoing = current ?: return
     val incoming = next ?: return
-    if (fadeSeconds == 0.0 || incoming.item.albumRun || missedFade) return
-    val plan = transitionPlan(outgoing, incoming) ?: return
-    val position = player.currentPosition
     val active = fade
     val prepared = standby
+    // Once the incoming song is audible, even switching crossfade off applies to the next transition.
     if (active != null && prepared != null) {
       if (!player.isPlaying) {
         prepared.player.pause()
@@ -813,7 +822,12 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
       if (!prepared.player.playWhenReady) prepared.player.play()
       // Leave one timer interval before ExoPlayer would advance its fallback playlist.
       if (active.duration * (1.0 - progress) <= 25 * playbackRate) finishOverlap(prepared, incoming)
-    } else if (prepared != null && player.isPlaying && position >= plan.start) {
+      return
+    }
+    if (fadeSeconds == 0.0 || incoming.item.albumRun || missedFade) return
+    val plan = transitionPlan(outgoing, incoming) ?: return
+    val position = player.currentPosition
+    if (prepared != null && player.isPlaying && position >= plan.start) {
       val remaining = plan.end - position
       if (remaining < 200 * playbackRate) {
         missedFade = true
@@ -852,6 +866,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     prepared.player.setAudioAttributes(attributes, true)
     prepared.player.setHandleAudioBecomingNoisy(true)
     prepared.player.volume = sleepLevel
+    if (!prepared.player.playWhenReady) prepared.player.play()
     promote(incoming)
   }
 

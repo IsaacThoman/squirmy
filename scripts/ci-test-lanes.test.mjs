@@ -304,9 +304,15 @@ describe('ci-test-lanes', () => {
       assert.match(testGate, /"test-client"/)
     }
 
-    // Release gate stays main-push only and depends on the full CI check set.
+    // Release gate stays main-push only, depends on the full CI check set, and checks every
+    // direct prerequisite explicitly so skipped `changes` does not trigger implicit success() skip.
     const releaseJob = jobBlock('release')
-    assert.match(releaseJob, /if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/)
+    assert.match(releaseJob, /!failure\(\) && !cancelled\(\)/)
+    assert.match(releaseJob, /github\.event_name == 'push' &&/)
+    assert.match(releaseJob, /github\.ref == 'refs\/heads\/main' &&/)
+    for (const dep of ['lint', 'typecheck', 'build', 'docs', 'test', 'image']) {
+      assert.match(releaseJob, new RegExp(`needs\\.${dep}\\.result == 'success'`))
+    }
     assert.match(releaseJob, /needs:\n\s+- lint\n\s+- typecheck\n\s+- build\n\s+- docs\n\s+- test\n\s+- image/)
   })
 
