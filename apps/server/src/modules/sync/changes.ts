@@ -9,7 +9,7 @@ import { savedMixTrackRefs } from '../radio/index.js'
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
 import { currentSeq } from './log.js'
 import { changeLimit, readLog } from './read.js'
-import { libraryChange, libraryMembers, syncAlbums, syncArtists, syncLibrary, syncMixes, syncPlaylists, uniqueTracks } from './rows.js'
+import { libraryChange, libraryMembers, syncAlbums, syncArtists, syncLibrary, syncMixes, syncPlaylistsWithoutTracks, uniqueTracks } from './rows.js'
 
 type Entry = NonNullable<Awaited<ReturnType<typeof readLog>>['entries']>[number]
 
@@ -156,11 +156,11 @@ async function loadChanges(userId: string, query: SyncChangesQuery): Promise<Syn
   const [albumRows, artistRows, playlistRows] = await Promise.all([
     syncAlbums(userId, albumMembers.ids),
     syncArtists(userId, artistMembers.ids),
-    syncPlaylists(userId, [...playlistIds]),
+    syncPlaylistsWithoutTracks(userId, [...playlistIds]),
   ])
   for (const id of playlistIds) {
-    const row = playlistRows.get(id)
-    if (row) response.playlists.push(row.playlist)
+    const playlist = playlistRows.get(id)
+    if (playlist) response.playlists.push(playlist)
     else response.removedPlaylists.push(id)
   }
 

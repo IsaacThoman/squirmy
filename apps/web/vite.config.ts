@@ -167,8 +167,8 @@ function noCircularChunks(): Plugin {
   }
 }
 
-export default defineConfig({
-  plugins: [react(), tailwindcss(), devAudio(), noCircularChunks(), offlineShell()],
+export default defineConfig(({ mode }) => ({
+  plugins: [react(), ...(mode === 'test' ? [] : [tailwindcss()]), devAudio(), noCircularChunks(), offlineShell()],
   resolve: {
     alias: { '@': new URL('./src', import.meta.url).pathname },
   },
@@ -243,4 +243,4 @@ export default defineConfig({
     css: false,
     testTimeout: 15_000,
   },
-})
+}))
