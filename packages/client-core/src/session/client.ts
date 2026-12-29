@@ -1888,7 +1888,10 @@ export class SessionClient {
     const session = this.local
     const current = session.current
     if (!current) return
-    const peeked = peekNextEntry(session, this.endCommandId(current.id))
+    // A song queued after a terminal stop belongs to the next play. A repeated
+    // boundary callback must not be able to promote it from the stopped entry.
+    const stopped = !session.playing && engine.getStatus().state === 'ended'
+    const peeked = stopped ? null : peekNextEntry(session, this.endCommandId(current.id))
     const next = peeked && peeked.playing && peeked.entry.id !== current.id && peeked.entry.state === 'ready' && !peeked.entry.blocked
       ? peeked.entry
       : null
@@ -2048,7 +2051,7 @@ export class SessionClient {
   private onEngineEvent(event: EngineEvent): void {
     switch (event.type) {
       case 'ended':
-        if (this.isActive() && event.entryId === this.local.current?.id) {
+        if (this.isActive() && this.local.playing && event.entryId === this.local.current?.id) {
           const status = this.player!.engine.getStatus()
           if (status.entryId !== event.entryId) {
             // The engine moved gaplessly into a preloaded entry whose gain may be stale if

@@ -1280,6 +1280,23 @@ describe('SessionClient engine', () => {
     expect(engine.getStatus().state).toBe('ended')
   })
 
+  it.each([false, true])('only advances to a newly queued song after restarting the stopped entry (restarted: %s)', async restarted => {
+    const { client, engine, server, settle } = await playingHere(1)
+    client.dispatch({ type: 'setAutoplay', value: false })
+    await settle()
+    engine.finish()
+    await settle()
+    if (restarted) client.dispatch({ type: 'play' })
+    client.dispatch({ type: 'enqueue', tracks: seeds(2), placement: 'last' })
+    await settle()
+    engine.finish()
+    await settle()
+    expect(server.commands.filter(({ command }) => command.type === 'trackEnded')).toHaveLength(restarted ? 2 : 1)
+    expect(server.session).toMatchObject({ playing: restarted, current: { trackId: track(restarted ? 2 : 1) } })
+    expect(client.getSnapshot().session.current).toEqual(server.session.current)
+    expect(engine.getStatus()).toMatchObject({ entryId: server.session.current!.id, state: restarted ? 'playing' : 'ended' })
+  })
+
   it('retries a failed entry when asked to play again or to seek, not on its own', async () => {
     const { client, engine, resolvePlayback, calls, settle } = await playingHere()
     engine.fail('unreachable')
