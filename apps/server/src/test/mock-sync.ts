@@ -172,13 +172,16 @@ export async function cleanupAcquisitionWork(options: {
       await Promise.all([...mock.jobs.values()].map((job) => job.done))
 
       const deletedDeferred = await deleteDeferred()
+      const jobsBeforeDrain = new Set(mock.jobs.keys())
       await drainJobs()
+      await Promise.all([...mock.jobs.values()].map((job) => job.done))
       const deletedAfterDrain = await deleteDeferred()
 
       const stillOpen = await db.select({ id: acquisitionJobs.id }).from(acquisitionJobs).where(isNull(acquisitionJobs.completedAt))
       const stillRunningMock = [...mock.jobs.values()].some((job) => job.status === 'queued' || job.status === 'running')
+      const spawnedDuringDrain = [...mock.jobs.keys()].some((id) => !jobsBeforeDrain.has(id))
 
-      if (stillOpen.length === 0 && !stillRunningMock && deletedDeferred === 0 && deletedAfterDrain === 0) {
+      if (stillOpen.length === 0 && !stillRunningMock && !spawnedDuringDrain && deletedDeferred === 0 && deletedAfterDrain === 0) {
         return
       }
     }

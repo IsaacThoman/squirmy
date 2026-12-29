@@ -114,6 +114,12 @@ describe('acquired tracks and their album', () => {
       await cleanupAcquisitionWork({ mock, gates, restoreSettings: resetMockSettings })
       if (failed) {
         await db.update(acquisitionProviders).set({ failingSince: null, failingRecordings: [], lastError: null })
+        const abandoned = await db.update(imports)
+          .set({ status: 'failed', step: null, error: 'Ended by the test', completedAt: new Date(), updatedAt: new Date() })
+          .where(and(eq(imports.targetRootId, rootId), eq(imports.kind, 'acquisition'), eq(imports.status, 'receiving')))
+          .returning({ stagingPath: imports.stagingPath })
+        for (const row of abandoned) await rm(row.stagingPath, { recursive: true, force: true })
+        await rm(path.join(rootDir, '_Incoming'), { recursive: true, force: true })
       }
     } else {
       resetMockSettings()
