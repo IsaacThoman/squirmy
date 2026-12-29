@@ -92,7 +92,7 @@ export type CacheSettings = {
 
 export type CacheSummary = { usedBytes: number; count: number };
 
-type Job = { trackId?: string; blocked?: boolean; quality: StreamQuality; cancelled: boolean; cancel: (() => void) | null; art: string | null };
+type Job = { trackId?: string; blocked?: boolean; quality: StreamQuality; cancelled: boolean; cancel: (() => void) | null; art: string | null; file?: string | null };
 /** A stream the engine fills that the cache will keep: what the file is, for its row. */
 type Stream = { trackId: string; albumId: string | null; quality: StreamQuality; descriptor: PlaybackDescriptor; blocked?: boolean };
 
@@ -592,9 +592,9 @@ export class StreamingCache {
   private async fetch(target: Target): Promise<void> {
     const { files, source } = this.ports;
     const { trackId } = target;
-    const job: Job = { quality: target.quality, cancelled: false, cancel: null, art: null };
+    const job: Job = { quality: target.quality, cancelled: false, cancel: null, art: null, file: null };
     this.jobs.set(trackId, job);
-    let name: string | null = null;
+    let allocated = false;
     try {
       const descriptor = await source.describe(trackId, target.albumId, target.quality);
       if (job.cancelled) return;
@@ -603,7 +603,9 @@ export class StreamingCache {
       // Its real size may not fit beside what is nearer.
       if (this.plan().cancel.includes(trackId)) return;
 
-      name = files.newName(extensionFor(descriptor));
+      const name = files.newName(extensionFor(descriptor));
+      job.file = name;
+      allocated = true;
       const { written, total } = await this.download(target, descriptor, name, job);
       if (job.cancelled) return;
       if (!sizeMatches(written, [total, descriptor.transcoded ? null : descriptor.bytes])) throw new Error('The file was incomplete.');
@@ -612,19 +614,18 @@ export class StreamingCache {
       // A transcode's size was an estimate. One that turns out too big is let go now, and not fetched again while it is near.
       this.sizes.set(trackId, written);
       if (this.plan().cancel.includes(trackId)) return;
-      if (await this.record(target, descriptor, name, written, job)) name = null;
+      await this.record(target, descriptor, name, written, job);
     } catch (error) {
-      if (job.cancelled || this.disposed) return;
+      if ((allocated && job.file === null) || job.cancelled || this.disposed) return;
       const missing = error instanceof ApiError && error.status === 404;
       const attempts = (this.failures.get(trackId)?.attempts ?? 0) + 1;
       // A track the server does not have, or that keeps failing, is left alone until it comes round again.
       this.failures.set(trackId, { attempts, retryAt: missing || attempts >= maxAttempts ? Infinity : this.now + retryDelay(attempts) });
     } finally {
-      if (name) files.remove(name);
-      if (this.jobs.get(trackId) === job) {
-        this.jobs.delete(trackId);
-        this.pump();
-      }
+      const active = this.jobs.get(trackId) === job;
+      if (active) this.jobs.delete(trackId);
+      this.discardTemp(job.file);
+      if (active) this.pump();
     }
   }
 
@@ -634,28 +635,42 @@ export class StreamingCache {
     const url = source.url(descriptor);
     if (!streams) {
       const transfer = files.fetch(url, name);
-      job.cancel = transfer.cancel;
-      return transfer.done;
+      let settled = false;
+      const cancel = () => {
+        try {
+          transfer.cancel();
+        } finally {
+          // Expo Android DownloadTask can return on isCancelling without settling, leaving the partial on disk.
+          if (!settled) this.discardTemp(job.file);
+        }
+      };
+      job.cancel = cancel;
+      return transfer.done.finally(() => {
+        settled = true;
+        if (job.cancel === cancel) job.cancel = null;
+      });
     }
     // A prefetch may join a stream after either one has received a block.
     const key = this.expect({ trackId: target.trackId, albumId: target.albumId, quality: target.quality, descriptor, blocked: job.blocked });
     job.blocked ??= this.streams.get(key)?.blocked;
     return new Promise((resolve, reject) => {
       const arrived = (report: StreamReport) => {
+        if (job.cancel === cancel) job.cancel = null;
         if (report.uri === null) return reject(new Error(redactMediaUrls(report.message)));
         try {
           resolve({ written: files.adopt(report.uri, name), total: report.bytes });
         } catch (error) {
-          files.discardOutside(report.uri);
+          this.discardOutsideBestEffort(report.uri);
           reject(error);
         }
       };
-      this.arrivals.set(key, arrived);
-      job.cancel = () => {
+      const cancel = () => {
         if (this.arrivals.get(key) === arrived) this.arrivals.delete(key);
         streams.cancelPrefetch(key);
         reject(new Error('cancelled'));
       };
+      this.arrivals.set(key, arrived);
+      job.cancel = cancel;
       streams.prefetch(key, url);
     });
   }
@@ -685,6 +700,7 @@ export class StreamingCache {
     this.rows.set(key, row);
     this.dirtyPlayed.delete(key);
     this.ports.index.put([row]);
+    job.file = null;
     this.failures.delete(trackId);
     for (const old of replaced) if (keyOf(old) === keyOf(row)) this.discard(old.file, trackId);
     this.drop(replaced.filter(old => keyOf(old) !== keyOf(row)), false);
@@ -715,7 +731,7 @@ export class StreamingCache {
     if (report.uri === null) return;
     const stream = this.streams.get(report.key);
     this.streams.delete(report.key);
-    if (!stream || this.disposed) return this.ports.files.discardOutside(report.uri);
+    if (!stream || this.disposed) return this.discardOutsideBestEffort(report.uri);
     void this.keepStream(stream, report.uri, report.bytes);
   }
 
@@ -724,17 +740,16 @@ export class StreamingCache {
     const { files, settings, downloaded } = this.ports;
     const { trackId, albumId, quality, descriptor } = stream;
     // Too big for the whole cache, or a download plays instead.
-    if (this.held || settings.limitBytes <= 0 || bytes > settings.limitBytes || downloaded(trackId)) return files.discardOutside(uri);
+    if (this.held || settings.limitBytes <= 0 || bytes > settings.limitBytes || downloaded(trackId)) return this.discardOutsideBestEffort(uri);
     const name = files.newName(extensionFor(descriptor));
     let written: number;
     try {
       written = files.adopt(uri, name);
     } catch {
-      return files.discardOutside(uri);
+      return this.discardOutsideBestEffort(uri);
     }
-    const job: Job = { trackId, quality, blocked: stream.blocked, cancelled: false, cancel: null, art: null };
+    const job: Job = { trackId, quality, blocked: stream.blocked, cancelled: false, cancel: null, art: null, file: name };
     this.keeping.add(job);
-    let kept = false;
     try {
       if (!sizeMatches(written, [bytes, descriptor.transcoded ? null : descriptor.bytes])) return;
       try {
@@ -744,11 +759,10 @@ export class StreamingCache {
       }
       if (job.cancelled || this.disposed) return;
       this.sizes.set(trackId, written);
-      kept = await this.record({ trackId, albumId, quality, check: false }, descriptor, name, written, job);
-      if (kept) this.pump();
+      if (await this.record({ trackId, albumId, quality, check: false }, descriptor, name, written, job)) this.pump();
     } finally {
       this.keeping.delete(job);
-      if (!kept) files.remove(name);
+      this.discardTemp(job.file);
     }
   }
 
@@ -774,7 +788,28 @@ export class StreamingCache {
     if (!job) return;
     job.cancelled = true;
     this.jobs.delete(trackId);
-    job.cancel?.();
+    const cancel = job.cancel;
+    job.cancel = null;
+    cancel?.();
+  }
+
+  /** Best-effort removal of a uniquely owned uncommitted file; any leftover is swept on the next launch. */
+  private discardTemp(name: string | null | undefined): void {
+    if (!name) return;
+    try {
+      this.ports.files.remove(name);
+    } catch {
+      // Unreferenced leftovers are swept by reconcile() at the next launch.
+    }
+  }
+
+  /** Best-effort removal of an unkept file outside the cache folder. */
+  private discardOutsideBestEffort(uri: string): void {
+    try {
+      this.ports.files.discardOutside(uri);
+    } catch {
+      // Ignore failed cleanup of an outside stream file the cache did not keep.
+    }
   }
 
   /** Removes rows: the index first, so a crash leaves only files for the launch sweep. */
