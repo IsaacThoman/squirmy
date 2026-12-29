@@ -115,7 +115,9 @@ jobs:
               -e POSTGRES_USER=squirmy \
               -e POSTGRES_DB=squirmy \
               postgres:17
-            echo "$?" > "$RUNNER_TEMP/postgres.status"
+            rc=$?
+            printf '%s\n' "$rc" > "$RUNNER_TEMP/postgres.status.tmp"
+            mv "$RUNNER_TEMP/postgres.status.tmp" "$RUNNER_TEMP/postgres.status"
           ) > "$RUNNER_TEMP/postgres.log" 2>&1 < /dev/null &
 
       - name: Set up Buildx
@@ -141,10 +143,18 @@ jobs:
             cat "$RUNNER_TEMP/postgres.log" || true
             exit 1
           fi
+          pg_ready=0
           for attempt in $(seq 1 150); do
-            docker exec postgres pg_isready -U squirmy -d squirmy && break
+            if docker exec postgres pg_isready -U squirmy -d squirmy; then
+              pg_ready=1
+              break
+            fi
             sleep 0.2
           done
+          if [ "$pg_ready" != "1" ]; then
+            docker logs postgres || true
+            exit 1
+          fi
           docker run -d --name squirmy --network squirmy-ci -p 4747:4747 -e DATABASE_URL=postgres://squirmy:squirmy@postgres:5432/squirmy squirmy:ci
           for attempt in $(seq 1 300); do
             if curl --silent --fail http://127.0.0.1:4747/ready; then exit 0; fi
@@ -267,7 +277,9 @@ jobs:
           tags: |
             ghcr.io/isaacthoman/squirmy:${{ needs.release.outputs.version }}
             ghcr.io/isaacthoman/squirmy:latest
-          cache-from: type=gha
+          cache-from: |
+            type=gha
+            type=gha,scope=ci-image
           cache-to: type=gha,mode=max
 
   desktop-release:

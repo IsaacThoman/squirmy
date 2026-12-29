@@ -17,7 +17,7 @@ COPY packages/client-core/package.json packages/client-core/package.json
 # Only the server, the web app and the shared packages: the mobile app's dependencies
 # are not needed to build the image. The root postinstall patches a mobile-only package,
 # so scripts are skipped; tsc and Vite 8 (Rolldown) need neither argon2 nor C++ build tools.
-RUN --mount=type=cache,target=/root/.npm \
+RUN --mount=type=cache,id=npm-build,target=/root/.npm,sharing=locked \
     npm ci --ignore-scripts --no-audit --no-fund --include=dev --include-workspace-root \
       -w @squirmy/contracts -w @squirmy/client-core -w @squirmy/server -w @squirmy/web
 
@@ -37,6 +37,7 @@ COPY apps/web apps/web
 RUN npm run build -w @squirmy/web
 
 FROM node:24-trixie-slim AS dependencies
+ARG TARGETARCH
 WORKDIR /app
 # Native modules (argon2) compile here when no prebuilt binary matches the platform.
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
@@ -49,7 +50,7 @@ COPY packages/contracts/package.json packages/contracts/package.json
 COPY packages/client-core/package.json packages/client-core/package.json
 COPY scripts/prune-node-modules.mjs scripts/prune-node-modules.mjs
 # npm also installs what other workspaces hoisted to the root; keep only what the server uses.
-RUN --mount=type=cache,target=/root/.npm \
+RUN --mount=type=cache,id=npm-deps-${TARGETARCH},target=/root/.npm,sharing=locked \
     npm ci --ignore-scripts --no-audit --no-fund --omit=dev -w @squirmy/server \
  && npm rebuild argon2 \
  && node scripts/prune-node-modules.mjs apps/server
