@@ -20,10 +20,12 @@ on:
       - 'package-lock.json'
       - '.github/workflows/apple.yml'
       - '.github/scripts/launch-check.sh'
+      - '.github/scripts/launch-check.test.sh'
       - '.github/scripts/check-clip-privacy.sh'
       - '.github/scripts/strip-app-clip-target.sh'
-  # Off-peak trusted cache refresh on the default branch (dev). Exits in ~5 s on Ubuntu with
-  # zero macOS minutes when Apple build inputs have not changed since the last seed.
+  # Off-peak trusted cache refresh on the default branch (dev). Checks weekly rolling sentinels
+  # and actual Pods cache presence via lookup-only on Ubuntu (~5 s, 0 macOS minutes when warm);
+  # self-heals automatically on LRU eviction or weekly Xcode/SDK image updates.
   schedule:
     - cron: '0 9 * * *'
   workflow_dispatch:
@@ -42,24 +44,59 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      needed: ${{ steps.lookup.outputs.cache-hit != 'true' && 'true' || 'false' }}
-      seed_key: ${{ steps.seed_key.outputs.key }}
+      iso_week: ${{ steps.meta.outputs.iso_week }}
+      need_simulator: ${{ (steps.pods.outputs.cache-hit != 'true' || steps.ios.outputs.cache-hit != 'true' || steps.tvos.outputs.cache-hit != 'true') && 'true' || 'false' }}
+      need_audio: ${{ steps.audio.outputs.cache-hit != 'true' && 'true' || 'false' }}
+      need_watch: ${{ steps.watch_clip.outputs.cache-hit != 'true' && 'true' || 'false' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Compute seed sentinel key
-        id: seed_key
-        run: echo "key=apple-seed-v1-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json', 'apps/mobile/modules/**', 'apps/watch/**', 'apps/clip/**', '.github/workflows/apple.yml') }}" >> "$GITHUB_OUTPUT"
+      - name: Compute weekly rolling seed epoch
+        id: meta
+        run: echo "iso_week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
 
-      - name: Check whether dev caches are already warm
-        id: lookup
+      # Detect LRU eviction of the shared CocoaPods/RN tarball cache directly.
+      - name: Check CocoaPods and React Native cache presence
+        id: pods
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          path: ${{ runner.temp }}/apple-seed
-          key: ${{ steps.seed_key.outputs.key }}
+          path: ${{ runner.temp }}/pods-lookup
+          key: apple-pods-v1-ARM64-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json') }}
+          lookup-only: true
+
+      - name: Check iOS weekly seed sentinel
+        id: ios
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/seed-ios
+          key: apple-seed-iOS-v2-${{ steps.meta.outputs.iso_week }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json', 'apps/mobile/modules/**', '!apps/mobile/modules/*/android/**', '!apps/mobile/modules/*/*.test.*', '!apps/mobile/modules/**/*.md', 'apps/watch/**', '!apps/watch/UITests/**', '!apps/watch/**/*.md', 'apps/clip/**', '!apps/clip/bridge/**', '!apps/clip/**/*.md', '.github/workflows/apple.yml') }}
+          lookup-only: true
+
+      - name: Check tvOS weekly seed sentinel
+        id: tvos
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/seed-tvos
+          key: apple-seed-tvOS-v2-${{ steps.meta.outputs.iso_week }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json', 'apps/mobile/modules/**', '!apps/mobile/modules/*/android/**', '!apps/mobile/modules/*/*.test.*', '!apps/mobile/modules/**/*.md', 'apps/watch/**', '!apps/watch/UITests/**', '!apps/watch/**/*.md', 'apps/clip/**', '!apps/clip/bridge/**', '!apps/clip/**/*.md', '.github/workflows/apple.yml') }}
+          lookup-only: true
+
+      - name: Check Audio engine weekly seed sentinel
+        id: audio
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/seed-audio
+          key: apple-seed-audio-v2-${{ steps.meta.outputs.iso_week }}-${{ hashFiles('apps/mobile/modules/audio-engine/core/**', '!apps/mobile/modules/audio-engine/core/**/*.md', '.github/workflows/apple.yml') }}
+          lookup-only: true
+
+      - name: Check Watch & Clip weekly seed sentinel
+        id: watch_clip
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/seed-watch-clip
+          key: apple-seed-watch-v2-${{ steps.meta.outputs.iso_week }}-${{ hashFiles('apps/watch/SquirmyKit/**', '!apps/watch/SquirmyKit/**/*.md', 'apps/clip/Package.swift', 'apps/clip/Remote/**', 'apps/clip/Tests/**', '.github/workflows/apple.yml') }}
           lookup-only: true
 
   simulator:
@@ -68,7 +105,7 @@ jobs:
     # an app that compiles can still crash or deadlock as it starts.
     name: ${{ matrix.name }} launch check
     needs: [cache-seed-check]
-    if: ${{ !cancelled() && (github.event_name != 'schedule' || (needs.cache-seed-check.result == 'success' && needs.cache-seed-check.outputs.needed == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || (needs.cache-seed-check.result == 'success' && needs.cache-seed-check.outputs.need_simulator == 'true')) }}
     runs-on: xcode-27
     timeout-minutes: 60
     strategy:
@@ -79,14 +116,14 @@ jobs:
             platform: iOS
             sdk: iphonesimulator
             tv: '0'
-            cas_limit: 1536M
           - name: tvOS
             platform: tvOS
             sdk: appletvsimulator
             tv: '1'
-            cas_limit: 1024M
     env:
       EXPO_TV: ${{ matrix.tv }}
+      # Bounded LLVM CAS size derived from matrix.tv (keeps matrix schema minimal).
+      CAS_LIMIT: ${{ matrix.tv == '0' && '1536M' || '1024M' }}
       # Exercise the opt-in App Clip on the unsigned simulator build.
       SQUIRMY_IOS_APP_CLIP_DOMAINS: music.example.com
       # apps/desktop is in the workspace lockfile, but Apple builds do not use Electron.
@@ -100,16 +137,24 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify launch-check helper unit tests
+        if: matrix.tv == '0'
+        run: bash .github/scripts/launch-check.test.sh
+
       - name: Resolve Xcode and SDK cache keys
         id: toolchain
         run: |
           xcode=$(xcodebuild -version | awk 'NR==1{v=$2} NR==2{b=$3} END{print v "-" b}')
           sdk=$(xcrun --sdk "${{ matrix.sdk }}" --show-sdk-build-version)
+          iso_week="${SEED_ISO_WEEK:-$(date -u +%G-W%V)}"
           {
             echo "xcode=$xcode"
             echo "sdk=$sdk"
+            echo "iso_week=$iso_week"
           } >> "$GITHUB_OUTPUT"
-          echo "Toolchain: Xcode $xcode, SDK ${{ matrix.sdk }} ($sdk), arch $RUNNER_ARCH"
+          echo "Toolchain: Xcode $xcode, SDK ${{ matrix.sdk }} ($sdk), arch $RUNNER_ARCH, week $iso_week"
+        env:
+          SEED_ISO_WEEK: ${{ needs.cache-seed-check.outputs.iso_week }}
 
       - name: Set up Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -137,13 +182,13 @@ jobs:
             apple-pods-v1-${{ runner.arch }}-
 
       # Xcode's content-addressed compilation cache (LLVM CAS), strictly keyed to platform,
-      # architecture, Xcode build, SDK build, dependencies and native sources.
+      # architecture, Xcode build, SDK build, dependencies and Apple native sources.
       - name: Restore Xcode compilation cache
         id: cas_cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/Library/Caches/squirmy-xcode-cas
-          key: apple-cas-v1-${{ matrix.platform }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ steps.toolchain.outputs.sdk }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json') }}-${{ hashFiles('apps/mobile/modules/**', 'apps/watch/**', 'apps/clip/**') }}
+          key: apple-cas-v1-${{ matrix.platform }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ steps.toolchain.outputs.sdk }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json') }}-${{ hashFiles('apps/mobile/modules/**', '!apps/mobile/modules/*/android/**', '!apps/mobile/modules/*/*.test.*', '!apps/mobile/modules/**/*.md', 'apps/watch/**', '!apps/watch/UITests/**', '!apps/watch/**/*.md', 'apps/clip/**', '!apps/clip/bridge/**', '!apps/clip/**/*.md') }}
           restore-keys: |
             apple-cas-v1-${{ matrix.platform }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ steps.toolchain.outputs.sdk }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json') }}-
             apple-cas-v1-${{ matrix.platform }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ steps.toolchain.outputs.sdk }}-
@@ -168,7 +213,7 @@ jobs:
             DEBUG_INFORMATION_FORMAT=dwarf \
             COMPILATION_CACHE_ENABLE_CACHING=YES \
             COMPILATION_CACHE_CAS_PATH="$HOME/Library/Caches/squirmy-xcode-cas" \
-            COMPILATION_CACHE_LIMIT_SIZE=${{ matrix.cas_limit }} \
+            COMPILATION_CACHE_LIMIT_SIZE="$CAS_LIMIT" \
             SWIFT_ENABLE_PREFIX_MAPPING=YES \
             SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES \
             CLANG_ENABLE_PREFIX_MAPPING=YES \
@@ -214,7 +259,7 @@ jobs:
             DEPLOYMENT_POSTPROCESSING=YES STRIP_INSTALLED_PRODUCT=YES \
             COMPILATION_CACHE_ENABLE_CACHING=YES \
             COMPILATION_CACHE_CAS_PATH="$HOME/Library/Caches/squirmy-xcode-cas" \
-            COMPILATION_CACHE_LIMIT_SIZE=${{ matrix.cas_limit }} \
+            COMPILATION_CACHE_LIMIT_SIZE="$CAS_LIMIT" \
             SWIFT_ENABLE_PREFIX_MAPPING=YES \
             SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES \
             CLANG_ENABLE_PREFIX_MAPPING=YES \
@@ -232,6 +277,7 @@ jobs:
       - name: Open the app in a simulator and check that it starts
         run: |
           udid=$(bash .github/scripts/launch-check.sh boot ${{ matrix.platform }})
+          booted_udid=""
           if [ "${{ matrix.tv }}" = 0 ]; then
             (cd apps/mobile/modules/now-playing && xcodebuild test -scheme SquirmyPlaybackControls \
               -destination "platform=iOS Simulator,id=$udid" \
@@ -240,15 +286,18 @@ jobs:
               -skipPackagePluginValidation -skipMacroValidation \
               COMPILATION_CACHE_ENABLE_CACHING=YES \
               COMPILATION_CACHE_CAS_PATH="$HOME/Library/Caches/squirmy-xcode-cas" \
-              COMPILATION_CACHE_LIMIT_SIZE=${{ matrix.cas_limit }} \
+              COMPILATION_CACHE_LIMIT_SIZE="$CAS_LIMIT" \
               SWIFT_ENABLE_PREFIX_MAPPING=YES \
               SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES \
               CLANG_ENABLE_PREFIX_MAPPING=YES \
               CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES)
             bash .github/scripts/launch-check.sh clip "$udid" \
               apps/mobile/ios/build/Build/Products/Release-iphonesimulator/Squirmy.app/AppClips/SquirmyClip.app
+            # `clip` already verified `simctl bootstatus -b` and ran on this exact simulator.
+            booted_udid="$udid"
           fi
-          bash .github/scripts/launch-check.sh run "$udid" apps/mobile/ios/build/Build/Products/Release-${{ matrix.sdk }}/Squirmy.app
+          SQUIRMY_LAUNCH_CHECK_BOOTED_UDID="$booted_udid" \
+            bash .github/scripts/launch-check.sh run "$udid" apps/mobile/ios/build/Build/Products/Release-${{ matrix.sdk }}/Squirmy.app
 
       # The job sets SQUIRMY_IOS_APP_CLIP_DOMAINS, so `#if !SQUIRMY_APP_CLIP` paths in the
       # app target (SquirmyReactHost.swift) would otherwise never compile in CI. Strip the App Clip
@@ -275,7 +324,7 @@ jobs:
             DEBUG_INFORMATION_FORMAT=dwarf \
             COMPILATION_CACHE_ENABLE_CACHING=YES \
             COMPILATION_CACHE_CAS_PATH="$HOME/Library/Caches/squirmy-xcode-cas" \
-            COMPILATION_CACHE_LIMIT_SIZE=${{ matrix.cas_limit }} \
+            COMPILATION_CACHE_LIMIT_SIZE="$CAS_LIMIT" \
             SWIFT_ENABLE_PREFIX_MAPPING=YES \
             SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES \
             CLANG_ENABLE_PREFIX_MAPPING=YES \
@@ -297,6 +346,7 @@ jobs:
           if [ "$pods_kb" -gt 0 ] && [ "$pods_kb" -le 1572864 ]; then
             echo "save=true" >> "$GITHUB_OUTPUT"
           else
+            echo "::warning::Skipping CocoaPods cache save: size $((pods_kb / 1024)) MB exceeds 1536 MB cap."
             echo "save=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -328,6 +378,7 @@ jobs:
           if [ "$cas_kb" -gt 0 ] && [ "$cas_kb" -le 1887436 ]; then
             echo "save=true" >> "$GITHUB_OUTPUT"
           else
+            echo "::warning::Skipping Xcode CAS save: size $((cas_kb / 1024)) MB exceeds 1843 MB cap."
             echo "save=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -342,12 +393,47 @@ jobs:
           path: ~/Library/Caches/squirmy-xcode-cas
           key: ${{ steps.cas_cache.outputs.cache-primary-key }}
 
+      # Only write this platform's weekly sentinel when its actual caches hit or saved.
+      - name: Check weekly seed sentinel
+        id: seed_lookup
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          (steps.cas_cache.outputs.cache-hit == 'true' || steps.cas_size.outputs.save == 'true') &&
+          (matrix.tv != '0' || steps.pods_cache.outputs.cache-hit == 'true' || steps.pods_size.outputs.save == 'true')
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/seed-${{ matrix.platform }}
+          key: apple-seed-${{ matrix.platform }}-v2-${{ steps.toolchain.outputs.iso_week }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json', 'apps/mobile/modules/**', '!apps/mobile/modules/*/android/**', '!apps/mobile/modules/*/*.test.*', '!apps/mobile/modules/**/*.md', 'apps/watch/**', '!apps/watch/UITests/**', '!apps/watch/**/*.md', 'apps/clip/**', '!apps/clip/bridge/**', '!apps/clip/**/*.md', '.github/workflows/apple.yml') }}
+          lookup-only: true
+
+      - name: Write weekly seed sentinel
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          steps.seed_lookup.outcome == 'success' &&
+          steps.seed_lookup.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/seed-${{ matrix.platform }}"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/seed-${{ matrix.platform }}/sha"
+
+      - name: Save weekly seed sentinel
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          steps.seed_lookup.outcome == 'success' &&
+          steps.seed_lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/seed-${{ matrix.platform }}
+          key: ${{ steps.seed_lookup.outputs.cache-primary-key }}
+
   audio-engine:
     # The native audio engine's core (decoders, byte cache, timeline, feed loop) needs no app:
     # it runs on macOS, which has the same AVFoundation and AudioToolbox, against committed fixtures.
     name: Audio engine tests
     needs: [cache-seed-check]
-    if: ${{ !cancelled() && (github.event_name != 'schedule' || (needs.cache-seed-check.result == 'success' && needs.cache-seed-check.outputs.needed == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || (needs.cache-seed-check.result == 'success' && needs.cache-seed-check.outputs.need_audio == 'true')) }}
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
@@ -361,17 +447,21 @@ jobs:
         run: |
           swift_hash=$(swift --version 2>&1 | head -n 1 | shasum -a 256 | cut -c1-12)
           sdk=$(xcrun --sdk macosx --show-sdk-build-version)
+          iso_week="${SEED_ISO_WEEK:-$(date -u +%G-W%V)}"
           {
             echo "swift=$swift_hash"
             echo "sdk=$sdk"
+            echo "iso_week=$iso_week"
           } >> "$GITHUB_OUTPUT"
+        env:
+          SEED_ISO_WEEK: ${{ needs.cache-seed-check.outputs.iso_week }}
 
       - name: Restore SwiftPM build cache
         id: spm_cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: apps/mobile/modules/audio-engine/core/.build
-          key: apple-spm-audio-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.swift }}-${{ steps.toolchain.outputs.sdk }}-${{ hashFiles('apps/mobile/modules/audio-engine/core/**') }}
+          key: apple-spm-audio-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.swift }}-${{ steps.toolchain.outputs.sdk }}-${{ hashFiles('apps/mobile/modules/audio-engine/core/**', '!apps/mobile/modules/audio-engine/core/**/*.md') }}
           restore-keys: |
             apple-spm-audio-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.swift }}-${{ steps.toolchain.outputs.sdk }}-
 
@@ -390,6 +480,7 @@ jobs:
           if [ "$spm_kb" -gt 0 ] && [ "$spm_kb" -le 262144 ]; then
             echo "save=true" >> "$GITHUB_OUTPUT"
           else
+            echo "::warning::Skipping Audio engine SwiftPM cache save: size $((spm_kb / 1024)) MB exceeds 256 MB cap."
             echo "save=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -404,12 +495,45 @@ jobs:
           path: apps/mobile/modules/audio-engine/core/.build
           key: ${{ steps.spm_cache.outputs.cache-primary-key }}
 
+      - name: Check weekly seed sentinel
+        id: seed_lookup
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          (steps.spm_cache.outputs.cache-hit == 'true' || steps.spm_size.outputs.save == 'true')
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/seed-audio
+          key: apple-seed-audio-v2-${{ steps.toolchain.outputs.iso_week }}-${{ hashFiles('apps/mobile/modules/audio-engine/core/**', '!apps/mobile/modules/audio-engine/core/**/*.md', '.github/workflows/apple.yml') }}
+          lookup-only: true
+
+      - name: Write weekly seed sentinel
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          steps.seed_lookup.outcome == 'success' &&
+          steps.seed_lookup.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/seed-audio"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/seed-audio/sha"
+
+      - name: Save weekly seed sentinel
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          steps.seed_lookup.outcome == 'success' &&
+          steps.seed_lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/seed-audio
+          key: ${{ steps.seed_lookup.outputs.cache-primary-key }}
+
   watch-kit:
     # Everything in the watch app that is not UI (models, the API and socket clients, the session
     # reducer, downloads) is a Swift package whose tests run on macOS.
     name: Watch & Clip tests
     needs: [cache-seed-check]
-    if: ${{ !cancelled() && (github.event_name != 'schedule' || (needs.cache-seed-check.result == 'success' && needs.cache-seed-check.outputs.needed == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || (needs.cache-seed-check.result == 'success' && needs.cache-seed-check.outputs.need_watch == 'true')) }}
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
@@ -423,10 +547,14 @@ jobs:
         run: |
           swift_hash=$(swift --version 2>&1 | head -n 1 | shasum -a 256 | cut -c1-12)
           sdk=$(xcrun --sdk macosx --show-sdk-build-version)
+          iso_week="${SEED_ISO_WEEK:-$(date -u +%G-W%V)}"
           {
             echo "swift=$swift_hash"
             echo "sdk=$sdk"
+            echo "iso_week=$iso_week"
           } >> "$GITHUB_OUTPUT"
+        env:
+          SEED_ISO_WEEK: ${{ needs.cache-seed-check.outputs.iso_week }}
 
       - name: Restore SwiftPM build cache
         id: spm_cache
@@ -435,7 +563,7 @@ jobs:
           path: |
             apps/watch/SquirmyKit/.build
             apps/clip/.build
-          key: apple-spm-watch-clip-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.swift }}-${{ steps.toolchain.outputs.sdk }}-${{ hashFiles('apps/watch/SquirmyKit/**', 'apps/clip/Package.swift', 'apps/clip/Remote/**', 'apps/clip/Tests/**') }}
+          key: apple-spm-watch-clip-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.swift }}-${{ steps.toolchain.outputs.sdk }}-${{ hashFiles('apps/watch/SquirmyKit/**', '!apps/watch/SquirmyKit/**/*.md', 'apps/clip/Package.swift', 'apps/clip/Remote/**', 'apps/clip/Tests/**') }}
           restore-keys: |
             apple-spm-watch-clip-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.swift }}-${{ steps.toolchain.outputs.sdk }}-
 
@@ -456,6 +584,7 @@ jobs:
           if [ "$spm_kb" -gt 0 ] && [ "$spm_kb" -le 262144 ]; then
             echo "save=true" >> "$GITHUB_OUTPUT"
           else
+            echo "::warning::Skipping Watch & Clip SwiftPM cache save: size $((spm_kb / 1024)) MB exceeds 256 MB cap."
             echo "save=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -472,46 +601,35 @@ jobs:
             apps/clip/.build
           key: ${{ steps.spm_cache.outputs.cache-primary-key }}
 
-  record-cache-seed:
-    name: Record Apple cache seed
-    needs: [cache-seed-check, simulator, audio-engine, watch-kit]
-    if: >-
-      !cancelled() &&
-      github.ref == 'refs/heads/dev' &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
-      (github.event_name != 'schedule' || needs.cache-seed-check.outputs.needed == 'true') &&
-      needs.simulator.result == 'success' &&
-      needs.audio-engine.result == 'success' &&
-      needs.watch-kit.result == 'success'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Compute seed sentinel key
-        id: seed_key
-        run: echo "key=apple-seed-v1-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json', 'apps/mobile/modules/**', 'apps/watch/**', 'apps/clip/**', '.github/workflows/apple.yml') }}" >> "$GITHUB_OUTPUT"
-
-      - name: Check whether sentinel already exists
-        id: lookup
+      - name: Check weekly seed sentinel
+        id: seed_lookup
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          (steps.spm_cache.outputs.cache-hit == 'true' || steps.spm_size.outputs.save == 'true')
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          path: ${{ runner.temp }}/apple-seed
-          key: ${{ steps.seed_key.outputs.key }}
+          path: ${{ runner.temp }}/seed-watch-clip
+          key: apple-seed-watch-v2-${{ steps.toolchain.outputs.iso_week }}-${{ hashFiles('apps/watch/SquirmyKit/**', '!apps/watch/SquirmyKit/**/*.md', 'apps/clip/Package.swift', 'apps/clip/Remote/**', 'apps/clip/Tests/**', '.github/workflows/apple.yml') }}
           lookup-only: true
 
-      - name: Write seed sentinel
-        if: steps.lookup.outputs.cache-hit != 'true'
+      - name: Write weekly seed sentinel
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          steps.seed_lookup.outcome == 'success' &&
+          steps.seed_lookup.outputs.cache-hit != 'true'
         run: |
-          mkdir -p "$RUNNER_TEMP/apple-seed"
-          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/apple-seed/sha"
+          mkdir -p "$RUNNER_TEMP/seed-watch-clip"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/seed-watch-clip/sha"
 
-      - name: Save seed sentinel
-        if: steps.lookup.outputs.cache-hit != 'true'
+      - name: Save weekly seed sentinel
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          steps.seed_lookup.outcome == 'success' &&
+          steps.seed_lookup.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          path: ${{ runner.temp }}/apple-seed
-          key: ${{ steps.seed_key.outputs.key }}
+          path: ${{ runner.temp }}/seed-watch-clip
+          key: ${{ steps.seed_lookup.outputs.cache-primary-key }}

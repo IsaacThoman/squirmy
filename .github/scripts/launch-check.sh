@@ -28,14 +28,6 @@ reuse_hosted_simulator_allowed() {
     && [ "${SQUIRMY_LAUNCH_CHECK_REUSE_HOSTED_SIM:-}" = "1" ]
 }
 
-ensure_booted() {
-  local udid=$1
-  if xcrun simctl spawn "$udid" /usr/bin/true >/dev/null 2>&1; then
-    return 0
-  fi
-  xcrun simctl bootstatus "$udid" -b
-}
-
 is_ephemeral_launch_check_sim() {
   local udid=$1 name
   name=$(xcrun simctl list devices --json | jq -r --arg udid "$udid" \
@@ -80,7 +72,15 @@ boot() {
         '.runtimes[] | select(.identifier == $runtime) | [.supportedDeviceTypes[] | select(.productFamily == $family) | .identifier]' \
         <<< "$runtimes_json")
       udid=$(jq -r --arg runtime "$runtime" --argjson supported "$supported_types" \
-        '[(.devices[$runtime] // [])[] | select(.isAvailable and .state == "Shutdown" and .name != "Squirmy launch check" and (.deviceTypeIdentifier as $dt | $supported | index($dt) != null))] | last | .udid // empty' \
+        '[(.devices[$runtime] // [])[]
+          | select(.isAvailable and .state == "Shutdown" and .name != "Squirmy launch check")
+          | . as $d
+          | ($supported | index($d.deviceTypeIdentifier)) as $idx
+          | select($idx != null)
+          | { udid: $d.udid, idx: $idx }]
+        | sort_by(.idx, .udid)
+        | last
+        | .udid // empty' \
         <<< "$devices_json")
     fi
     if [ -n "$udid" ]; then
@@ -151,7 +151,11 @@ run() {
     fi
   }
 
-  ensure_booted "$udid"
+  # Wait for full simulator boot unless the caller already waited via `bootstatus -b`
+  # for this exact UDID (e.g. `clip` immediately before `run` on iOS).
+  if [ "${SQUIRMY_LAUNCH_CHECK_BOOTED_UDID:-}" != "$udid" ]; then
+    xcrun simctl bootstatus "$udid" -b
+  fi
   # Ensure a clean app container (no stale state or launch-check.json) before installing.
   xcrun simctl uninstall "$udid" "$bundle" >/dev/null 2>&1 || true
   xcrun simctl install "$udid" "$app"
@@ -217,7 +221,7 @@ clip() {
     report_failure "App Clip launch check" "$udid" "$executable" "$reports" "$since" "$pid" "$1"
   }
 
-  ensure_booted "$udid"
+  xcrun simctl bootstatus "$udid" -b
   # Ensure a clean app container (no stale state or launch-check.json) before installing.
   xcrun simctl uninstall "$udid" "$bundle" >/dev/null 2>&1 || true
   xcrun simctl install "$udid" "$app"
