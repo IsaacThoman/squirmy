@@ -599,7 +599,7 @@ describe('dragging music to the queue and the player', () => {
     vi.restoreAllMocks()
   })
 
-  it('reports and skips an active-device engine error even while offline', async () => {
+  async function playWithEngineErrors() {
     const { services, socket } = fakeServices()
     const listeners = new Set<(event: EngineEvent) => void>()
     const fakeEngine: BrowserEngine = {
@@ -630,11 +630,26 @@ describe('dragging music to the queue and the player', () => {
     await playAlbum()
     await waitFor(() => expect(socket.session.current).not.toBeNull())
     const failedEntry = socket.session.current!
+    const fail = () => {
+      for (const listener of listeners) listener({ type: 'error', entryId: failedEntry.id, message: 'Decode failed.' })
+    }
+    return { socket, failedEntry, fail }
+  }
+
+  it('does not start the next song when decoding fails after a pause', async () => {
+    const { socket, failedEntry, fail } = await playWithEngineErrors()
+    act(() => socket.serverApply({ type: 'pause' }))
+    await act(async () => fail())
+    expect(socket.session.playing).toBe(false)
+    expect(socket.session.current).toEqual(failedEntry)
+    expect(socket.commands.map(command => command.type)).toEqual(['playTracks'])
+  })
+
+  it('reports and skips an active-device engine error even while offline', async () => {
+    const { socket, fail } = await playWithEngineErrors()
     // Drop the socket connection so connection !== 'online'.
     act(() => socket.serverEmit('disconnect', 'transport close'))
-    act(() => {
-      for (const listener of listeners) listener({ type: 'error', entryId: failedEntry.id, message: 'Decode failed.' })
-    })
+    act(fail)
     const player = screen.getByRole('region', { name: 'Player' })
     expect(await within(player).findByText(/Decode failed\. Skipped\./)).toBeInTheDocument()
   })

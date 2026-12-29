@@ -164,6 +164,32 @@ describe('a track the server refuses to stream', () => {
     expect(lines().join(' ')).not.toMatch(/Skipped/)
   })
 
+  it('respects a pause from another device while the stream request was in flight', async () => {
+    const { services, socket, api } = fakeServices()
+    const blueHour = album('blue-hour')
+    const [first] = blueHour.discs[0].tracks
+    let refuse!: () => void
+    api.streaming.playback.mockReturnValueOnce(new Promise<never>((_resolve, reject) => {
+      refuse = () => reject(new ApiError(404, 'not_found', 'Not found'))
+    }))
+    renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+    await playAlbum()
+    await waitFor(() => expect(api.streaming.playback).toHaveBeenCalledWith(first.id, expect.anything()))
+    const entry = socket.session.current
+    act(() => socket.serverApply({ type: 'pause' }))
+    await act(async () => refuse())
+
+    expect(socket.session.playing).toBe(false)
+    expect(socket.session.current).toEqual(entry)
+    expect(socket.commands.map(command => command.type)).toEqual(['playTracks'])
+    expect(lines().join(' ')).not.toMatch(/Skipped/)
+
+    // Play still retries that very song.
+    api.streaming.playback.mockClear()
+    act(() => socket.serverApply({ type: 'play' }))
+    await waitFor(() => expect(api.streaming.playback).toHaveBeenCalledWith(first.id, expect.anything()))
+  })
+
   it('moves on past a first song it cannot have when the album is played as a whole', async () => {
     const { services, socket, api } = fakeServices()
     const blueHour = album('blue-hour')
