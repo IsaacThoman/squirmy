@@ -22,6 +22,10 @@ on:
       - '.github/scripts/launch-check.sh'
       - '.github/scripts/check-clip-privacy.sh'
       - '.github/scripts/strip-app-clip-target.sh'
+  # Off-peak trusted cache refresh on the default branch (dev). Exits in ~5 s on Ubuntu with
+  # zero macOS minutes when Apple build inputs have not changed since the last seed.
+  schedule:
+    - cron: '0 9 * * *'
   workflow_dispatch:
 
 permissions:
@@ -29,14 +33,42 @@ permissions:
 
 concurrency:
   group: apple-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  cache-seed-check:
+    name: Check Apple cache seed
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.lookup.outputs.cache-hit != 'true' && 'true' || 'false' }}
+      seed_key: ${{ steps.seed_key.outputs.key }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compute seed sentinel key
+        id: seed_key
+        run: echo "key=apple-seed-v1-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json', 'apps/mobile/modules/**', 'apps/watch/**', 'apps/clip/**', '.github/workflows/apple.yml') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether dev caches are already warm
+        id: lookup
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/apple-seed
+          key: ${{ steps.seed_key.outputs.key }}
+          lookup-only: true
+
   simulator:
     # Both apps share apps/mobile and its native modules, so a change to one can break the other.
     # Each is compiled for the simulator and opened there once (.github/scripts/launch-check.sh):
     # an app that compiles can still crash or deadlock as it starts.
     name: ${{ matrix.name }} launch check
+    needs: [cache-seed-check]
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || (needs.cache-seed-check.result == 'success' && needs.cache-seed-check.outputs.needed == 'true')) }}
     runs-on: xcode-27
     timeout-minutes: 60
     strategy:
@@ -47,36 +79,81 @@ jobs:
             platform: iOS
             sdk: iphonesimulator
             tv: '0'
+            cas_limit: 1536M
           - name: tvOS
             platform: tvOS
             sdk: appletvsimulator
             tv: '1'
+            cas_limit: 1024M
     env:
       EXPO_TV: ${{ matrix.tv }}
       # Exercise the opt-in App Clip on the unsigned simulator build.
       SQUIRMY_IOS_APP_CLIP_DOMAINS: music.example.com
+      # apps/desktop is in the workspace lockfile, but Apple builds do not use Electron.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      # Ephemeral GitHub-hosted runner opt-in (launch-check.sh also verifies GITHUB_ACTIONS
+      # and RUNNER_ENVIRONMENT=github-hosted so developer Macs are never affected).
+      SQUIRMY_LAUNCH_CHECK_REUSE_HOSTED_SIM: '1'
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Resolve Xcode and SDK cache keys
+        id: toolchain
+        run: |
+          xcode=$(xcodebuild -version | awk 'NR==1{v=$2} NR==2{b=$3} END{print v "-" b}')
+          sdk=$(xcrun --sdk "${{ matrix.sdk }}" --show-sdk-build-version)
+          {
+            echo "xcode=$xcode"
+            echo "sdk=$sdk"
+          } >> "$GITHUB_OUTPUT"
+          echo "Toolchain: Xcode $xcode, SDK ${{ matrix.sdk }} ($sdk), arch $RUNNER_ARCH"
+
       - name: Set up Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 24.18.1
+          node-version: 24.23.0
           cache: npm
 
       - name: Install dependencies and build shared packages
         run: |
-          npm ci
+          npm ci --no-audit --no-fund --prefer-offline
           npm run build:packages
+
+      # Pull requests are restore-only so untrusted builds never write shared caches or evict
+      # dev's warm entries from the 10 GB repository cache budget.
+      - name: Restore CocoaPods and React Native cache
+        id: pods_cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/Library/Caches/ReactNative
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: apple-pods-v1-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json') }}
+          restore-keys: |
+            apple-pods-v1-${{ runner.arch }}-
+
+      # Xcode's content-addressed compilation cache (LLVM CAS), strictly keyed to platform,
+      # architecture, Xcode build, SDK build, dependencies and native sources.
+      - name: Restore Xcode compilation cache
+        id: cas_cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/Library/Caches/squirmy-xcode-cas
+          key: apple-cas-v1-${{ matrix.platform }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ steps.toolchain.outputs.sdk }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json') }}-${{ hashFiles('apps/mobile/modules/**', 'apps/watch/**', 'apps/clip/**') }}
+          restore-keys: |
+            apple-cas-v1-${{ matrix.platform }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ steps.toolchain.outputs.sdk }}-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json') }}-
+            apple-cas-v1-${{ matrix.platform }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ steps.toolchain.outputs.sdk }}-
 
       - name: Generate the native ${{ matrix.name }} project
         working-directory: apps/mobile
         run: npx expo prebuild --platform ios --clean
 
       # Release, so the JavaScript is bundled in, for the simulator's architecture only.
+      # DEBUG_INFORMATION_FORMAT=dwarf skips dsymutil on ephemeral simulator builds.
       - name: Compile and bundle the app
         working-directory: apps/mobile
         run: |
@@ -88,6 +165,14 @@ jobs:
             -derivedDataPath ios/build \
             ARCHS="$(uname -m)" \
             CODE_SIGNING_ALLOWED=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            COMPILATION_CACHE_ENABLE_CACHING=YES \
+            COMPILATION_CACHE_CAS_PATH="$HOME/Library/Caches/squirmy-xcode-cas" \
+            COMPILATION_CACHE_LIMIT_SIZE=${{ matrix.cas_limit }} \
+            SWIFT_ENABLE_PREFIX_MAPPING=YES \
+            SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES \
+            CLANG_ENABLE_PREFIX_MAPPING=YES \
+            CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES \
             build
 
       # The watch app and its widgets, from apps/watch, inside the phone app with the phone's bundle id.
@@ -126,7 +211,15 @@ jobs:
           xcodebuild -project ios/Squirmy.xcodeproj -target SquirmyClip \
             -configuration Release -sdk iphoneos ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
             CONFIGURATION_BUILD_DIR="$out" OBJROOT="$out/obj" SYMROOT="$out/sym" \
-            DEPLOYMENT_POSTPROCESSING=YES STRIP_INSTALLED_PRODUCT=YES build
+            DEPLOYMENT_POSTPROCESSING=YES STRIP_INSTALLED_PRODUCT=YES \
+            COMPILATION_CACHE_ENABLE_CACHING=YES \
+            COMPILATION_CACHE_CAS_PATH="$HOME/Library/Caches/squirmy-xcode-cas" \
+            COMPILATION_CACHE_LIMIT_SIZE=${{ matrix.cas_limit }} \
+            SWIFT_ENABLE_PREFIX_MAPPING=YES \
+            SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES \
+            CLANG_ENABLE_PREFIX_MAPPING=YES \
+            CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES \
+            build
           clip="$out/SquirmyClip.app"
           test -x "$clip/SquirmyClip"
           bash "$GITHUB_WORKSPACE/.github/scripts/check-clip-privacy.sh" "$clip"
@@ -141,7 +234,17 @@ jobs:
           udid=$(bash .github/scripts/launch-check.sh boot ${{ matrix.platform }})
           if [ "${{ matrix.tv }}" = 0 ]; then
             (cd apps/mobile/modules/now-playing && xcodebuild test -scheme SquirmyPlaybackControls \
-              -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO)
+              -destination "platform=iOS Simulator,id=$udid" \
+              -derivedDataPath "$RUNNER_TEMP/playback-controls-dd" \
+              -parallel-testing-enabled NO \
+              -skipPackagePluginValidation -skipMacroValidation \
+              COMPILATION_CACHE_ENABLE_CACHING=YES \
+              COMPILATION_CACHE_CAS_PATH="$HOME/Library/Caches/squirmy-xcode-cas" \
+              COMPILATION_CACHE_LIMIT_SIZE=${{ matrix.cas_limit }} \
+              SWIFT_ENABLE_PREFIX_MAPPING=YES \
+              SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES \
+              CLANG_ENABLE_PREFIX_MAPPING=YES \
+              CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES)
             bash .github/scripts/launch-check.sh clip "$udid" \
               apps/mobile/ios/build/Build/Products/Release-iphonesimulator/Squirmy.app/AppClips/SquirmyClip.app
           fi
@@ -150,11 +253,14 @@ jobs:
       # The job sets SQUIRMY_IOS_APP_CLIP_DOMAINS, so `#if !SQUIRMY_APP_CLIP` paths in the
       # app target (SquirmyReactHost.swift) would otherwise never compile in CI. Strip the App Clip
       # target and flags from the generated project and rebuild against the already-built Pods.
+      # Pass SKIP_BUNDLING in the environment rather than as an xcodebuild build-setting override
+      # so the build description stays aligned with the main build and does not recompile Pods.
       - name: Check the iOS app compiles without the App Clip
         if: matrix.tv == '0'
         working-directory: apps/mobile
         env:
           SQUIRMY_IOS_APP_CLIP_DOMAINS: ''
+          SKIP_BUNDLING: '1'
         run: |
           bash "$GITHUB_WORKSPACE/.github/scripts/strip-app-clip-target.sh" ios/Squirmy.xcodeproj/project.pbxproj
           rm -rf ios/build/Build/Products/Release-iphonesimulator/Squirmy.app/AppClips
@@ -166,15 +272,82 @@ jobs:
             -derivedDataPath ios/build \
             ARCHS="$(uname -m)" \
             CODE_SIGNING_ALLOWED=NO \
-            SKIP_BUNDLING=1 \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            COMPILATION_CACHE_ENABLE_CACHING=YES \
+            COMPILATION_CACHE_CAS_PATH="$HOME/Library/Caches/squirmy-xcode-cas" \
+            COMPILATION_CACHE_LIMIT_SIZE=${{ matrix.cas_limit }} \
+            SWIFT_ENABLE_PREFIX_MAPPING=YES \
+            SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES \
+            CLANG_ENABLE_PREFIX_MAPPING=YES \
+            CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES \
             build
           test -x ios/build/Build/Products/Release-iphonesimulator/Squirmy.app/Squirmy
           test ! -e ios/build/Build/Products/Release-iphonesimulator/Squirmy.app/AppClips/SquirmyClip.app
+
+      - name: Check CocoaPods and React Native cache size
+        id: pods_size
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          matrix.tv == '0' &&
+          steps.pods_cache.outputs.cache-hit != 'true'
+        run: |
+          pods_kb=$(du -sk "$HOME/Library/Caches/ReactNative" "$HOME/Library/Caches/CocoaPods" "$HOME/.cocoapods/repos" 2>/dev/null | awk '{sum += $1} END {print sum + 0}')
+          echo "CocoaPods + RN cache size: $((pods_kb / 1024)) MB"
+          if [ "$pods_kb" -gt 0 ] && [ "$pods_kb" -le 1572864 ]; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "save=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save CocoaPods and React Native cache (dev seed)
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          matrix.tv == '0' &&
+          steps.pods_cache.outputs.cache-hit != 'true' &&
+          steps.pods_size.outputs.save == 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/Library/Caches/ReactNative
+            ~/Library/Caches/CocoaPods
+            ~/.cocoapods/repos
+          key: ${{ steps.pods_cache.outputs.cache-primary-key }}
+
+      - name: Check Xcode compilation cache size
+        id: cas_size
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          steps.cas_cache.outputs.cache-hit != 'true'
+        run: |
+          cas_kb=$(du -sk "$HOME/Library/Caches/squirmy-xcode-cas" 2>/dev/null | awk '{print $1}' || echo 0)
+          cas_kb=${cas_kb:-0}
+          echo "Xcode CAS size: $((cas_kb / 1024)) MB"
+          if [ "$cas_kb" -gt 0 ] && [ "$cas_kb" -le 1887436 ]; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "save=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Xcode compilation cache (dev seed)
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          steps.cas_cache.outputs.cache-hit != 'true' &&
+          steps.cas_size.outputs.save == 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/Library/Caches/squirmy-xcode-cas
+          key: ${{ steps.cas_cache.outputs.cache-primary-key }}
 
   audio-engine:
     # The native audio engine's core (decoders, byte cache, timeline, feed loop) needs no app:
     # it runs on macOS, which has the same AVFoundation and AudioToolbox, against committed fixtures.
     name: Audio engine tests
+    needs: [cache-seed-check]
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || (needs.cache-seed-check.result == 'success' && needs.cache-seed-check.outputs.needed == 'true')) }}
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
@@ -183,13 +356,60 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Resolve Swift toolchain cache key
+        id: toolchain
+        run: |
+          swift_hash=$(swift --version 2>&1 | head -n 1 | shasum -a 256 | cut -c1-12)
+          sdk=$(xcrun --sdk macosx --show-sdk-build-version)
+          {
+            echo "swift=$swift_hash"
+            echo "sdk=$sdk"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore SwiftPM build cache
+        id: spm_cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: apps/mobile/modules/audio-engine/core/.build
+          key: apple-spm-audio-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.swift }}-${{ steps.toolchain.outputs.sdk }}-${{ hashFiles('apps/mobile/modules/audio-engine/core/**') }}
+          restore-keys: |
+            apple-spm-audio-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.swift }}-${{ steps.toolchain.outputs.sdk }}-
+
       - name: Run swift test
         run: swift test --package-path apps/mobile/modules/audio-engine/core
+
+      - name: Check SwiftPM build cache size
+        id: spm_size
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          steps.spm_cache.outputs.cache-hit != 'true'
+        run: |
+          spm_kb=$(du -sk apps/mobile/modules/audio-engine/core/.build 2>/dev/null | awk '{print $1 + 0}')
+          echo "Audio engine SwiftPM cache size: $((spm_kb / 1024)) MB"
+          if [ "$spm_kb" -gt 0 ] && [ "$spm_kb" -le 262144 ]; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "save=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save SwiftPM build cache (dev seed)
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          steps.spm_cache.outputs.cache-hit != 'true' &&
+          steps.spm_size.outputs.save == 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: apps/mobile/modules/audio-engine/core/.build
+          key: ${{ steps.spm_cache.outputs.cache-primary-key }}
 
   watch-kit:
     # Everything in the watch app that is not UI (models, the API and socket clients, the session
     # reducer, downloads) is a Swift package whose tests run on macOS.
     name: Watch & Clip tests
+    needs: [cache-seed-check]
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || (needs.cache-seed-check.result == 'success' && needs.cache-seed-check.outputs.needed == 'true')) }}
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
@@ -198,7 +418,100 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Resolve Swift toolchain cache key
+        id: toolchain
+        run: |
+          swift_hash=$(swift --version 2>&1 | head -n 1 | shasum -a 256 | cut -c1-12)
+          sdk=$(xcrun --sdk macosx --show-sdk-build-version)
+          {
+            echo "swift=$swift_hash"
+            echo "sdk=$sdk"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore SwiftPM build cache
+        id: spm_cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            apps/watch/SquirmyKit/.build
+            apps/clip/.build
+          key: apple-spm-watch-clip-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.swift }}-${{ steps.toolchain.outputs.sdk }}-${{ hashFiles('apps/watch/SquirmyKit/**', 'apps/clip/Package.swift', 'apps/clip/Remote/**', 'apps/clip/Tests/**') }}
+          restore-keys: |
+            apple-spm-watch-clip-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.swift }}-${{ steps.toolchain.outputs.sdk }}-
+
       - name: Run swift test
         run: swift test --package-path apps/watch/SquirmyKit
       - name: Test the Listen Together remote
         run: swift test --package-path apps/clip
+
+      - name: Check SwiftPM build cache size
+        id: spm_size
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          steps.spm_cache.outputs.cache-hit != 'true'
+        run: |
+          spm_kb=$(du -sk apps/watch/SquirmyKit/.build apps/clip/.build 2>/dev/null | awk '{sum += $1} END {print sum + 0}')
+          echo "Watch & Clip SwiftPM cache size: $((spm_kb / 1024)) MB"
+          if [ "$spm_kb" -gt 0 ] && [ "$spm_kb" -le 262144 ]; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "save=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save SwiftPM build cache (dev seed)
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          steps.spm_cache.outputs.cache-hit != 'true' &&
+          steps.spm_size.outputs.save == 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            apps/watch/SquirmyKit/.build
+            apps/clip/.build
+          key: ${{ steps.spm_cache.outputs.cache-primary-key }}
+
+  record-cache-seed:
+    name: Record Apple cache seed
+    needs: [cache-seed-check, simulator, audio-engine, watch-kit]
+    if: >-
+      !cancelled() &&
+      github.ref == 'refs/heads/dev' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      (github.event_name != 'schedule' || needs.cache-seed-check.outputs.needed == 'true') &&
+      needs.simulator.result == 'success' &&
+      needs.audio-engine.result == 'success' &&
+      needs.watch-kit.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compute seed sentinel key
+        id: seed_key
+        run: echo "key=apple-seed-v1-${{ hashFiles('package-lock.json', 'apps/mobile/package.json', 'patches/**', 'apps/mobile/app.config.js', 'apps/mobile/app.json', 'apps/mobile/modules/**', 'apps/watch/**', 'apps/clip/**', '.github/workflows/apple.yml') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether sentinel already exists
+        id: lookup
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/apple-seed
+          key: ${{ steps.seed_key.outputs.key }}
+          lookup-only: true
+
+      - name: Write seed sentinel
+        if: steps.lookup.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/apple-seed"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/apple-seed/sha"
+
+      - name: Save seed sentinel
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/apple-seed
+          key: ${{ steps.seed_key.outputs.key }}
