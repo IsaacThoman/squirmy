@@ -325,6 +325,7 @@ final class Engine {
   /// A seek waits for its first frames.
   private var seeking = false
   private var buffering = false
+  private let maxRebuilds = 3
   private var rebuilds = 0
   /// The route's latency, in seconds (`OutputRoute.latency`).
   private var latency = 0.0
@@ -489,6 +490,7 @@ final class Engine {
   /// The media services were reset: a new output, carrying on where it was.
   func mediaServicesReset() {
     perform(ordered: true) {
+      self.rebuilds = 0
       self.log("media services reset")
       self.session?.invalidateConfiguration()
       self.resetActivationRetry()
@@ -764,13 +766,13 @@ final class Engine {
       publish()
     }
     if let failure = output.failure {
-      log("output failed: \(failure); rebuilding it")
-      rebuilds += 1
-      if rebuilds > 3, let current {
-        // A renderer that fails again at once will not be fixed by another.
-        fail(current, EngineError.wrapping(failure))
+      // Rebuilding ticks again synchronously, even while holding for a pending load.
+      guard rebuilds < maxRebuilds else {
+        if let current, state != .error { fail(current, EngineError.wrapping(failure)) }
         return
       }
+      log("output failed: \(failure); rebuilding it")
+      rebuilds += 1
       return rebuildOutput()
     }
     noteLateTick()
@@ -1817,6 +1819,8 @@ final class Engine {
        (state == .idle || state == .paused || state == .ended || state == .error) {
       return false
     }
+    // A hold alone cannot repair the renderer. A new load or a media reset can.
+    if rebuilds >= maxRebuilds, output.failure != nil { return false }
     return true
   }
 
