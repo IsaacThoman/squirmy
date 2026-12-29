@@ -2,15 +2,13 @@ package com.squirmy.audio
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
 import android.os.Looper
-import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -20,12 +18,15 @@ import kotlin.math.abs
 import kotlin.math.sin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.ArgumentCaptor
 import org.mockito.Mockito.*
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -42,11 +43,13 @@ class CrossfadeTest {
   private var incomingListener: Player.Listener? = null
   private val ended = mutableListOf<String>()
   private val interrupted = mutableListOf<String>()
+  private val resumed = mutableListOf<String>()
 
   private fun song(id: String) = mock(AudioItem::class.java).apply {
     `when`(entryId).thenReturn(id)
     `when`(url).thenReturn("file:///$id")
     `when`(autoplay).thenReturn(true)
+    `when`(gain).thenReturn(1.0)
   }
 
   private fun player(initialId: String) = mock(ExoPlayer::class.java).apply {
@@ -64,16 +67,38 @@ class CrossfadeTest {
     shadowOf(Looper.getMainLooper()).idleFor(delay, TimeUnit.MILLISECONDS)
   }
 
-  // Simulates Media3 ExoPlayerImpl.updatePlaybackInfo auto-advancing primary to fallback item at 0:00.
-  private fun primaryAutoAdvance(toId: String, stateAfter: Int = Player.STATE_READY) {
+  // Simulates Media3 1.9.1 ExoPlayerImpl.updatePlaybackInfo flush ordering:
+  // PlaybackInfo is updated first, then ListenerSet.flushEvents() delivers onMediaItemTransition,
+  // followed by any playWhenReady / playbackSuppressionReason callbacks in the same flush (only if
+  // outgoing was not released during onMediaItemTransition), and finally onEvents.
+  private fun primaryAutoAdvance(
+    toId: String,
+    stateAfter: Int = Player.STATE_READY,
+    playWhenReadyChangeReason: Int? = null,
+    suppressionReason: Int? = null,
+  ) {
     val item = MediaItem.Builder().setMediaId(toId).build()
     `when`(outgoing.currentMediaItem).thenReturn(item)
     `when`(outgoing.currentMediaItemIndex).thenReturn(1)
     `when`(outgoing.currentPosition).thenReturn(0L)
     `when`(outgoing.playbackState).thenReturn(stateAfter)
+    var released = false
+    doAnswer {
+      released = true
+      null
+    }.`when`(outgoing).release()
     val listener = requireNotNull(outgoingListener)
     listener.onMediaItemTransition(item, Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
-    listener.onEvents(outgoing, mock(Player.Events::class.java))
+    // Media3 ListenerSet.release() marks holders released so remaining queued flush callbacks are skipped.
+    if (!released && playWhenReadyChangeReason != null) {
+      listener.onPlayWhenReadyChanged(outgoing.playWhenReady, playWhenReadyChangeReason)
+    }
+    if (!released && suppressionReason != null) {
+      listener.onPlaybackSuppressionReasonChanged(suppressionReason)
+    }
+    if (!released) {
+      listener.onEvents(outgoing, mock(Player.Events::class.java))
+    }
   }
 
   private fun writeQuietWav(file: File, durationMs: Int, freqHz: Double) {
@@ -102,8 +127,11 @@ class CrossfadeTest {
       `when`(builder.build()).thenReturn(if (context.count == 1) outgoing else incoming)
     }.use { builders ->
       engine.listeners.add { event, payload ->
-        if (event == "ended") ended.add(payload["entryId"] as String)
-        if (event == "interrupted") interrupted.add(payload["entryId"] as String)
+        when (event) {
+          "ended" -> ended.add(payload["entryId"] as String)
+          "interrupted" -> interrupted.add(payload["entryId"] as String)
+          "resumed" -> resumed.add(payload["entryId"] as String)
+        }
       }
       engine.setCrossfade(4.0)
       engine.load(song("a"))
@@ -228,76 +256,10 @@ class CrossfadeTest {
     verify(incoming).setVolume(1f)
   }
 
-  @Test fun pausedPrimaryWithStandbyStillPlayingPausesPromotedStandbyBeforeFocus() = withPreload { engine ->
-    outgoing.tick(6_000)
-    outgoing.tick(9_970)
-    `when`(incoming.currentPosition).thenReturn(3_995L)
-    doAnswer {
-      `when`(incoming.playWhenReady).thenReturn(false)
-      `when`(incoming.isPlaying).thenReturn(false)
-      null
-    }.`when`(incoming).pause()
-
-    // Primary is already paused (e.g. pause or noisy route) while standby still has playWhenReady=true.
-    `when`(outgoing.playWhenReady).thenReturn(false)
-    `when`(outgoing.isPlaying).thenReturn(false)
-    primaryAutoAdvance("b")
-    // Late noisy callback on the released outgoing deck must be ignored.
-    requireNotNull(outgoingListener).onPlayWhenReadyChanged(
-      false,
-      Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY,
-    )
-
-    assertSame(incoming, engine.existingPlayer)
-    assertEquals(3_995L, engine.status()["positionMs"])
-    assertEquals("paused", engine.status()["state"])
-    assertEquals(false, engine.status()["playing"])
-    assertEquals(listOf("a"), ended)
-    assertEquals(emptyList<String>(), interrupted)
-    val order = inOrder(outgoing, incoming)
-    order.verify(outgoing).release()
-    order.verify(incoming).pause()
-    order.verify(incoming).setAudioAttributes(any(), eq(true))
-    verify(incoming, times(1)).play()
-    verify(incoming, never()).release()
-  }
-
-  @Test fun suppressedPrimaryWithStandbyStillPlayingPausesPromotedStandby() = withPreload { engine ->
-    outgoing.tick(6_000)
-    outgoing.tick(9_970)
-    `when`(incoming.currentPosition).thenReturn(3_995L)
-    doAnswer {
-      `when`(incoming.playWhenReady).thenReturn(false)
-      `when`(incoming.isPlaying).thenReturn(false)
-      null
-    }.`when`(incoming).pause()
-
-    // Suppression reason updated in PlaybackInfo in the same batch before onPlaybackSuppressionReasonChanged.
-    `when`(outgoing.playbackSuppressionReason)
-      .thenReturn(Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS)
-    `when`(outgoing.isPlaying).thenReturn(false)
-    primaryAutoAdvance("b")
-    requireNotNull(outgoingListener).onPlaybackSuppressionReasonChanged(
-      Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS,
-    )
-
-    assertSame(incoming, engine.existingPlayer)
-    assertEquals(3_995L, engine.status()["positionMs"])
-    assertEquals("paused", engine.status()["state"])
-    assertEquals(false, engine.status()["playing"])
-    assertEquals(listOf("a"), ended)
-    assertEquals(emptyList<String>(), interrupted)
-    val order = inOrder(outgoing, incoming)
-    order.verify(outgoing).release()
-    order.verify(incoming).pause()
-    order.verify(incoming).setAudioAttributes(any(), eq(true))
-    verify(incoming, times(1)).play()
-    verify(incoming, never()).release()
-  }
-
-  @Test fun primaryBufferingPausedStandbyThenAutoAdvancedResumesStandby() = withPreload { engine ->
+  @Test fun primaryBufferingPausedStandbyThenAutoAdvancedStillPromotesAndResumesStandby() = withPreload { engine ->
     outgoing.tick(6_000)
     outgoing.tick(9_950)
+    // Primary briefly buffers -> advanceOverlap pauses standby while playWhenReady remains true.
     `when`(outgoing.isPlaying).thenReturn(false)
     `when`(outgoing.playWhenReady).thenReturn(true)
     outgoing.tick(9_960)
@@ -305,7 +267,8 @@ class CrossfadeTest {
     `when`(incoming.playWhenReady).thenReturn(false)
     `when`(incoming.isPlaying).thenReturn(false)
 
-    `when`(outgoing.isPlaying).thenReturn(true)
+    // Even if primary.isPlaying is still false when AUTO transition arrives, playWhenReady is true
+    // and primary is not suppressed, so healthy standby is promoted and resumed.
     `when`(incoming.currentPosition).thenReturn(3_960L)
     primaryAutoAdvance("b")
 
@@ -318,6 +281,131 @@ class CrossfadeTest {
     order.verify(incoming).play()
     verify(incoming, times(2)).play()
     verify(incoming, never()).release()
+  }
+
+  @Test fun autoTransitionCombinedWithNoisyRouteKeepsOutgoingAndEmitsInterruptedOnce() = withPreload { engine ->
+    outgoing.tick(6_000)
+    outgoing.tick(9_970)
+    `when`(incoming.currentPosition).thenReturn(3_995L)
+
+    // Same PlaybackInfoUpdate combines AUTO transition + AUDIO_BECOMING_NOISY (playWhenReady=false)
+    // while standby still had playWhenReady=true. Keeping primary preserves its queued interruption
+    // callback so JS pauses instead of playing over the noisy route; fallback starts at 0:00.
+    `when`(outgoing.playWhenReady).thenReturn(false)
+    `when`(outgoing.isPlaying).thenReturn(false)
+    primaryAutoAdvance(
+      "b",
+      playWhenReadyChangeReason = Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY,
+    )
+
+    assertSame(outgoing, engine.existingPlayer)
+    assertEquals("b", engine.status()["entryId"])
+    assertEquals(0L, engine.status()["positionMs"])
+    assertEquals("paused", engine.status()["state"])
+    assertEquals(false, engine.status()["playing"])
+    assertEquals(listOf("a"), ended)
+    assertEquals(listOf("b"), interrupted)
+    assertEquals(emptyList<String>(), resumed)
+    verify(incoming, times(1)).release()
+    verify(outgoing, never()).release()
+  }
+
+  @Test fun autoTransitionCombinedWithPermanentFocusLossKeepsOutgoingAndEmitsInterruptedOnce() = withPreload { engine ->
+    outgoing.tick(6_000)
+    outgoing.tick(9_970)
+    `when`(incoming.currentPosition).thenReturn(3_995L)
+
+    `when`(outgoing.playWhenReady).thenReturn(false)
+    `when`(outgoing.isPlaying).thenReturn(false)
+    primaryAutoAdvance(
+      "b",
+      playWhenReadyChangeReason = Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS,
+    )
+
+    assertSame(outgoing, engine.existingPlayer)
+    assertEquals("b", engine.status()["entryId"])
+    assertEquals(0L, engine.status()["positionMs"])
+    assertEquals("paused", engine.status()["state"])
+    assertEquals(false, engine.status()["playing"])
+    assertEquals(listOf("a"), ended)
+    assertEquals(listOf("b"), interrupted)
+    assertEquals(emptyList<String>(), resumed)
+    verify(incoming, times(1)).release()
+    verify(outgoing, never()).release()
+  }
+
+  @Test fun autoTransitionCombinedWithTransientFocusLossEmitsInterruptedAndLaterResumedOnce() = withPreload { engine ->
+    outgoing.tick(6_000)
+    outgoing.tick(9_970)
+    `when`(incoming.currentPosition).thenReturn(3_995L)
+
+    // Same PlaybackInfoUpdate combines AUTO transition + TRANSIENT_AUDIO_FOCUS_LOSS while
+    // playWhenReady remains true. Keeping primary lets onPlaybackSuppressionReasonChanged set
+    // focusInterrupted, emit interrupted("b"), keep focus request alive through JS pause(), and
+    // emit resumed("b") once focus returns (fallback starts at 0:00).
+    `when`(outgoing.playbackSuppressionReason)
+      .thenReturn(Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS)
+    `when`(outgoing.isPlaying).thenReturn(false)
+    primaryAutoAdvance(
+      "b",
+      suppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS,
+    )
+
+    assertSame(outgoing, engine.existingPlayer)
+    assertEquals("b", engine.status()["entryId"])
+    assertEquals(0L, engine.status()["positionMs"])
+    assertEquals("paused", engine.status()["state"])
+    assertEquals(false, engine.status()["playing"])
+    assertEquals(listOf("a"), ended)
+    assertEquals(listOf("b"), interrupted)
+    assertEquals(emptyList<String>(), resumed)
+    verify(incoming, times(1)).release()
+    verify(outgoing, never()).release()
+
+    // JS mirrors interrupted("b") with pause(); primary must keep playWhenReady so Android can signal resume.
+    engine.pause()
+    verify(outgoing, never()).pause()
+
+    // Transient focus returns on the retained primary deck.
+    `when`(outgoing.playbackSuppressionReason).thenReturn(Player.PLAYBACK_SUPPRESSION_REASON_NONE)
+    `when`(outgoing.isPlaying).thenReturn(true)
+    val listener = requireNotNull(outgoingListener)
+    listener.onPlaybackSuppressionReasonChanged(Player.PLAYBACK_SUPPRESSION_REASON_NONE)
+    listener.onEvents(outgoing, mock(Player.Events::class.java))
+
+    assertEquals(listOf("a"), ended)
+    assertEquals(listOf("b"), interrupted)
+    assertEquals(listOf("b"), resumed)
+    assertEquals("playing", engine.status()["state"])
+    assertEquals(true, engine.status()["playing"])
+  }
+
+  @Test fun truePauseAtBoundaryCancelsStandbyWithoutInterruptedOrResume() = withPreload { engine ->
+    outgoing.tick(6_000)
+    outgoing.tick(9_970)
+    `when`(incoming.currentPosition).thenReturn(3_995L)
+
+    // User paused primary (playWhenReady=false) even if standby still had playWhenReady=true when
+    // an in-flight AUTO transition arrived. Standby is released (stops immediately) and primary
+    // remains paused on fallback B at 0:00 with no spurious interrupted event.
+    `when`(outgoing.playWhenReady).thenReturn(false)
+    `when`(outgoing.isPlaying).thenReturn(false)
+    primaryAutoAdvance(
+      "b",
+      playWhenReadyChangeReason = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
+    )
+
+    assertSame(outgoing, engine.existingPlayer)
+    assertEquals("b", engine.status()["entryId"])
+    assertEquals(0L, engine.status()["positionMs"])
+    assertEquals("paused", engine.status()["state"])
+    assertEquals(false, engine.status()["playing"])
+    assertEquals(listOf("a"), ended)
+    assertEquals(emptyList<String>(), interrupted)
+    assertEquals(emptyList<String>(), resumed)
+    verify(incoming, times(1)).release()
+    verify(incoming, times(1)).play()
+    verify(outgoing, never()).release()
   }
 
   @Test fun preparedOnlyStandbyBeforeOverlapKeepsPrimaryGaplessFallback() = withPreload { engine ->
@@ -380,85 +468,80 @@ class CrossfadeTest {
     verify(outgoing, never()).release()
   }
 
-  @Test fun noisyRouteBeforeTransitionCancelsOverlapWithoutPromotingStandby() = withPreload { engine ->
-    outgoing.tick(6_000)
-    outgoing.tick(8_000)
-    `when`(outgoing.playWhenReady).thenReturn(false)
-    `when`(outgoing.isPlaying).thenReturn(false)
-    requireNotNull(outgoingListener).onPlayWhenReadyChanged(
-      false,
-      Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY,
-    )
-    assertEquals(listOf("a"), interrupted)
-    verify(incoming, times(1)).release()
-
-    // Even if a queued transition later arrived, standby was already cancelled and is not promoted.
-    primaryAutoAdvance("b")
-    assertSame(outgoing, engine.existingPlayer)
-    assertEquals(listOf("a"), ended)
-    verify(outgoing, never()).release()
-    verify(incoming, times(1)).play()
-  }
-
-  @Test fun realMedia3ReleaseInsideOnMediaItemTransitionIsReentrantSafe() {
+  @Test fun realEngineAndSessionPlayerPromoteStandbyOnLateTickAutoTransition() {
     val ctx = RuntimeEnvironment.getApplication()
-    val wavA = File(ctx.cacheDir, "crossfade-a.wav").also { writeQuietWav(it, 200, 220.0) }
-    val wavB = File(ctx.cacheDir, "crossfade-b.wav").also { writeQuietWav(it, 400, 330.0) }
-    val ds = DefaultDataSource.Factory(ctx)
-    val p1 = ExoPlayer.Builder(ctx).build()
-    val p2 = ExoPlayer.Builder(ctx).build()
-    val wrapper = object : ForwardingSimpleBasePlayer(p1) {
-      fun swapTo(next: Player) {
-        setPlayer(next)
-        invalidateState()
-      }
+    ReflectionHelpers.setStaticField(AndroidAudioEngine::class.java, "instance", null)
+    val service = Robolectric.buildService(SquirmyMediaService::class.java).create().get()
+    val engine = AndroidAudioEngine.get(ctx)
+    val wavA = File(ctx.cacheDir, "crossfade-real-a.wav").also { writeQuietWav(it, 600, 220.0) }
+    val wavB = File(ctx.cacheDir, "crossfade-real-b.wav").also { writeQuietWav(it, 900, 330.0) }
+    val realEnded = mutableListOf<String>()
+    val sink: AudioEventSink = { event, payload ->
+      if (event == "ended") realEnded.add(payload["entryId"] as String)
     }
-    var transitions = 0
-    var postReleaseEvents = 0
-    var released = false
+    engine.listeners.add(sink)
     try {
-      p1.addListener(object : Player.Listener {
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-          if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && mediaItem?.mediaId == "b") {
-            transitions++
-            released = true
-            wrapper.swapTo(p2)
-            p1.release()
-            p2.volume = 1f
-          }
-        }
-        override fun onEvents(player: Player, events: Player.Events) {
-          if (released) postReleaseEvents++
-        }
-      })
-      val a = ProgressiveMediaSource.Factory(ds)
-        .createMediaSource(MediaItem.Builder().setMediaId("a").setUri(Uri.fromFile(wavA)).build())
-      val b1 = ProgressiveMediaSource.Factory(ds)
-        .createMediaSource(MediaItem.Builder().setMediaId("b").setUri(Uri.fromFile(wavB)).build())
-      val b2 = ProgressiveMediaSource.Factory(ds)
-        .createMediaSource(MediaItem.Builder().setMediaId("b").setUri(Uri.fromFile(wavB)).build())
-      p1.setMediaSources(listOf(a, b1))
-      p1.prepare()
-      p1.play()
-      p2.setMediaSource(b2)
-      p2.prepare()
-      p2.play()
+      engine.setCrossfade(2.0) // Capped to outgoingHalf = 300 ms on 600 ms wavA.
+      val itemA = mock(AudioItem::class.java).apply {
+        `when`(entryId).thenReturn("a")
+        `when`(url).thenReturn(Uri.fromFile(wavA).toString())
+        `when`(autoplay).thenReturn(true)
+        `when`(gain).thenReturn(1.0)
+      }
+      val itemB = mock(AudioItem::class.java).apply {
+        `when`(entryId).thenReturn("b")
+        `when`(url).thenReturn(Uri.fromFile(wavB).toString())
+        `when`(autoplay).thenReturn(true)
+        `when`(gain).thenReturn(1.0)
+      }
+      engine.load(itemA)
+      engine.preload(itemB)
+      val primary = requireNotNull(engine.existingPlayer)
 
-      val deadline = System.currentTimeMillis() + 5_000L
-      while (transitions == 0 && System.currentTimeMillis() < deadline) {
-        shadowOf(Looper.getMainLooper()).idleFor(25, TimeUnit.MILLISECONDS)
+      // Pump main-loop ticks until the real 300 ms overlap has started and standby is playing.
+      var standbyPlayer: ExoPlayer? = null
+      val startDeadline = System.currentTimeMillis() + 5_000L
+      while (System.currentTimeMillis() < startDeadline) {
+        shadowOf(Looper.getMainLooper()).idleFor(20, TimeUnit.MILLISECONDS)
+        if (ReflectionHelpers.getField<Any?>(engine, "fade") != null) {
+          val standbyDeck = ReflectionHelpers.getField<Any?>(engine, "standby")
+          standbyPlayer = standbyDeck?.let { ReflectionHelpers.getField<ExoPlayer>(it, "player") }
+          break
+        }
+        Thread.sleep(10)
+      }
+      val activeStandby = requireNotNull(standbyPlayer) { "Real overlap never started" }
+      assertNotSame(primary, activeStandby)
+
+      // Simulate a >25 ms main-loop tick stall by starving tick callbacks while advancing Robolectric's
+      // clock so Media3's real AUTO transition on primary fires before advanceOverlap() can promote.
+      val mainHandler = ReflectionHelpers.getField<Handler>(engine, "main")
+      val tickRunnable = ReflectionHelpers.getField<Runnable>(engine, "tick")
+      mainHandler.removeCallbacks(tickRunnable)
+      ReflectionHelpers.setField(engine, "tickScheduled", true)
+
+      val transitionDeadline = System.currentTimeMillis() + 5_000L
+      while (realEnded.isEmpty() && System.currentTimeMillis() < transitionDeadline) {
+        shadowOf(Looper.getMainLooper()).idleFor(40, TimeUnit.MILLISECONDS)
         Thread.sleep(15)
       }
       shadowOf(Looper.getMainLooper()).idle()
-      assertEquals(1, transitions)
-      assertTrue(p1.isReleased)
-      assertFalse(p2.isReleased)
-      assertEquals("b", wrapper.currentMediaItem?.mediaId)
-      assertTrue(postReleaseEvents <= 1)
+
+      assertEquals(listOf("a"), realEnded)
+      assertSame("Real engine must promote audible standby, not primary fallback", activeStandby, engine.existingPlayer)
+      assertTrue("Outgoing real ExoPlayer must be released", primary.isReleased)
+      assertFalse("Promoted real ExoPlayer must remain alive", activeStandby.isReleased)
+      val promotedPos = engine.status()["positionMs"] as Long
+      assertTrue("Promoted standby must keep overlap progress (>150 ms), got $promotedPos", promotedPos > 150L)
+
+      val sessionPlayer = ReflectionHelpers.getField<Player>(service, "player")
+      assertNotNull(sessionPlayer)
+      assertEquals("b", sessionPlayer.currentMediaItem?.mediaId)
     } finally {
-      wrapper.release()
-      if (!p1.isReleased) p1.release()
-      if (!p2.isReleased) p2.release()
+      engine.listeners.remove(sink)
+      engine.stop()
+      service.onDestroy()
+      ReflectionHelpers.setStaticField(AndroidAudioEngine::class.java, "instance", null)
       wavA.delete()
       wavB.delete()
     }
