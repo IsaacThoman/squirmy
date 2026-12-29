@@ -149,6 +149,13 @@ export function startSpeaker(options: SpeakerOptions): Speaker {
     if (keys.some(key => key[0] === settingsKey)) void loadSettings()
   })
   socket.on('connect', () => void loadSettings())
+  // Socket.IO leaves a server-disconnected socket closed. Reauthenticate so a role
+  // change rejoins the session and a revoked token sends the speaker back to pairing.
+  const reconnect = (reason: string) => {
+    if (reason === 'io server disconnect' && !signedOut) socket.connect()
+  }
+  socket.on('disconnect', reconnect)
+  cleanup.push(() => socket.off('disconnect', reconnect))
   socket.on('connect_error', error => {
     if (error.message === 'unauthorized') signOut()
     else onLog(`Could not reach ${server}: ${error.message}`)
