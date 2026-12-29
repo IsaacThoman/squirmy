@@ -11,7 +11,7 @@ import UIKit
  * and the app keeps the session's figure for this device in step with it.
  *
  * `getVolume` reads it, `isAvailable` reports whether the current route exposes controllable
- * output volume (always true on iOS; follows the route on Apple TV, false for fixed-level HDMI),
+ * output volume (excluding headless iOS, car audio and fixed-level HDMI),
  * `onVolumeChange` and `onAvailabilityChange` report changes, and `setVolume` moves it (for
  * another device changing this device's volume). Neither iOS nor tvOS has a direct API for that
  * last one; the slider inside an `MPVolumeView` is the sanctioned way to move it, and the system
@@ -23,11 +23,13 @@ public class SystemVolumeModule: Module {
   private var setter: MPVolumeView?
   /** Counts moves, so only the last one's timer detaches the setter. */
   private var moves = 0
-  #if os(tvOS)
-  private var enabledObservation: NSKeyValueObservation?
   private let stateLock = NSLock()
-  private var observing = false
   private var available = false
+  #if os(iOS)
+  private var routeObservers: [NSObjectProtocol] = []
+  #else
+  private var enabledObservation: NSKeyValueObservation?
+  private var observing = false
   private var sliderVolume: Double?
   #endif
 
@@ -46,7 +48,16 @@ public class SystemVolumeModule: Module {
 
     OnStartObserving { [weak self] in
       guard let self else { return }
-      #if os(tvOS)
+      #if os(iOS)
+      let changes = [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification,
+                     UIScene.didDisconnectNotification, AVAudioSession.routeChangeNotification]
+      self.routeObservers = changes.map { name in
+        NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+          DispatchQueue.main.async { self?.refreshAvailability() }
+        }
+      }
+      DispatchQueue.main.async { [weak self] in self?.refreshAvailability() }
+      #else
       self.withStateLock { self.observing = true }
       DispatchQueue.main.async { [weak self] in
         self?.prepareTvObserver()
@@ -57,7 +68,9 @@ public class SystemVolumeModule: Module {
           return
         }
         let level = Double(volume)
-        #if os(tvOS)
+        #if os(iOS)
+        guard self.stateLock.withLock({ self.available }) else { return }
+        #else
         let shouldEmit = self.withStateLock {
           guard self.available else { return false }
           self.sliderVolume = level
@@ -72,7 +85,10 @@ public class SystemVolumeModule: Module {
     }
 
     OnStopObserving {
-      #if os(tvOS)
+      #if os(iOS)
+      self.routeObservers.forEach { NotificationCenter.default.removeObserver($0) }
+      self.routeObservers.removeAll()
+      #else
       self.withStateLock { self.observing = false }
       #endif
       self.observation?.invalidate()
@@ -80,11 +96,7 @@ public class SystemVolumeModule: Module {
     }
 
     Function("isAvailable") { () -> Bool in
-      #if os(iOS)
-      true
-      #else
-      self.withStateLock { self.available }
-      #endif
+      self.stateLock.withLock { self.available }
     }
 
     Function("getVolume") { () -> Double in
@@ -97,7 +109,7 @@ public class SystemVolumeModule: Module {
     }
 
     AsyncFunction("setVolume") { (volume: Double) in
-      self.move(to: Float(min(1, max(0, volume))))
+      MainActor.assumeIsolated { self.move(to: Float(min(1, max(0, volume)))) }
     }.runOnQueue(.main)
 
     #if os(iOS)
@@ -115,7 +127,10 @@ public class SystemVolumeModule: Module {
     #endif
 
     OnDestroy {
-      #if os(tvOS)
+      #if os(iOS)
+      self.routeObservers.forEach { NotificationCenter.default.removeObserver($0) }
+      self.routeObservers.removeAll()
+      #else
       self.withStateLock { self.observing = false }
       #endif
       self.observation?.invalidate()
@@ -132,7 +147,21 @@ public class SystemVolumeModule: Module {
   }
 
   #if os(iOS)
-  private func move(to volume: Float) {
+  @MainActor private func refreshAvailability() {
+    setAvailable(VolumeRoute.window() != nil)
+  }
+
+  private func setAvailable(_ next: Bool) {
+    let changed = stateLock.withLock {
+      guard available != next else { return false }
+      available = next
+      return true
+    }
+    if changed { sendEvent("onAvailabilityChange", ["available": next]) }
+  }
+
+  @MainActor private func move(to volume: Float) {
+    guard let window = VolumeRoute.window() else { return setAvailable(false) }
     moves += 1
     let move = moves
     // Attached only around a move: a volume view in the window keeps the system's volume
@@ -143,26 +172,23 @@ public class SystemVolumeModule: Module {
       }
       self.setter?.removeFromSuperview()
     }
-    if let setter, let slider = setter.volumeSlider, setter.window != nil {
+    if let setter, let slider = setter.volumeSlider, slider.isEnabled, setter.window === window {
       slider.value = volume
       return
     }
     // The volume view only drives the system volume while it is in a window, and builds its
     // slider lazily: add it off screen, and move the slider on the next turn.
-    guard let window = UIApplication.shared.connectedScenes
-      .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
-    else {
-      return
-    }
     let view = setter ?? MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 120, height: 40))
     view.alpha = 0.01
     view.isUserInteractionEnabled = false
-    if view.superview == nil {
-      window.addSubview(view)
-    }
+    if view.superview !== window { window.addSubview(view) }
     setter = view
-    DispatchQueue.main.async {
-      view.volumeSlider?.value = volume
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.moves == move else { return }
+      guard let slider = view.volumeSlider, slider.isEnabled, VolumeRoute.window() === window else {
+        return self.setAvailable(false)
+      }
+      slider.value = volume
     }
   }
   #else

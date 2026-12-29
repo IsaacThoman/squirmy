@@ -5,6 +5,8 @@ import type { ViewProps } from 'react-native';
 export type RemoteCommand =
   /** `favorite` is the star (the like command), which stands for the heart. */
   | { command: 'play' | 'pause' | 'togglePlayPause' | 'next' | 'previous' | 'favorite' }
+  | { command: 'shuffle'; value: boolean }
+  | { command: 'repeat'; value: 'off' | 'one' | 'all' }
   | { command: 'seek'; positionMs: number };
 
 export type NowPlayingItem = {
@@ -28,9 +30,9 @@ export type WindowRect = { x: number; y: number; width: number; height: number }
 export type AudioRouteChange = { reason: 'oldDeviceUnavailable' | 'other' };
 
 type NowPlayingModule = {
-  setItem(item: NowPlayingItem): Promise<void>;
+  setItem(item: NowPlayingItem & { entryId: string }): Promise<void>;
   setPlayback(playing: boolean, positionMs: number, rate?: number): Promise<void>;
-  setQueuePosition(index: number | null, count: number | null): Promise<void>;
+  setQueue(index: number | null, count: number | null, shuffle: boolean, repeat: 'off' | 'one' | 'all'): Promise<void>;
   setCarPlayConnected(connected: boolean): Promise<void>;
   /**
    * The star beside the transport controls: shown while `available`, filled while `active`.
@@ -44,8 +46,11 @@ type NowPlayingModule = {
    * bottom middle of the screen.
    */
   showRoutePicker(anchor?: WindowRect | null): Promise<void>;
-  /** Asks iOS for background running time (about 30 s) while `hold`, or gives it back. */
-  holdBackgroundTime(hold: boolean): Promise<void>;
+  /** Asks iOS for background running time (about 30 s) for a loading entry, or gives it back. */
+  holdBackgroundTime(entryId: string | null): Promise<void>;
+  addListener(event: 'onBackgroundTimeExpired', listener: (event: { entryId: string }) => void): EventSubscription;
+  /** Idle Play and Toggle share a listener that outlives the engine connection. */
+  addListener(event: 'onIdlePlay', listener: () => void): EventSubscription;
   /** Where the sound goes now. */
   currentOutputs(): AudioOutput[];
   /** Reads the audio route off the JS thread so cold launch does not block on AVAudioSession XPC. */
@@ -102,9 +107,8 @@ type SystemVolumeModule = {
   /** This device's output volume, 0 to 1. */
   getVolume(): number;
   /**
-   * Whether the current audio route exposes controllable system output volume. Always true on
-   * iOS; on Apple TV, true for HomePod, AirPlay and Bluetooth outputs and false for fixed-level
-   * HDMI outputs (where Squirmy falls back to engine gain).
+   * Whether this route and scene can control system volume. Headless iOS, car audio and
+   * fixed-level HDMI on Apple TV use session gain instead.
    */
   isAvailable(): boolean;
   /** Moves the output volume; the system shows its volume indicator. */

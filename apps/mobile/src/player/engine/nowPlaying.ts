@@ -1,15 +1,27 @@
-import type { EngineStatus, PlayerEngine } from '@squirmy/client-core';
+import type { EngineStatus, PlayerEngine, SessionClientSnapshot } from '@squirmy/client-core';
 import NowPlaying, { type NowPlayingItem } from '../../../modules/now-playing';
 import { noFavorite, sameFavorite, type FavoriteState } from './favorite';
 import { NativeEngine } from './NativeEngine';
 
 export type { NowPlayingItem };
 
+type PlaybackSnapshot = Pick<SessionClientSnapshot, 'isActiveDevice' | 'session' | 'queue'>;
+
+function localEntry({ isActiveDevice, session: { current } }: PlaybackSnapshot) {
+  return isActiveDevice && current && !current.blocked && current.state !== 'failed' ? current : null;
+}
+
 /**
  * What the lock screen and Control Center buttons ask for. The caller maps each one to a
  * session command; nothing here touches the engine.
  */
 export type RemoteControls = {
+  /** An inactive Connect receiver may already have a muted engine prepared for handoff. */
+  snapshot?: () => PlaybackSnapshot;
+  carPlayConnected?: () => boolean;
+  onHide?: () => void;
+  onShuffle?: (value: boolean) => void;
+  onRepeat?: (value: 'off' | 'one' | 'all') => void;
   onPlay: () => void;
   onPause: () => void;
   onNext: () => void;
@@ -34,13 +46,34 @@ export function connectNowPlaying(
   engine: PlayerEngine,
   itemFor: (entryId: string) => NowPlayingItem | null,
   controls: RemoteControls,
-): { refresh: () => void; refreshFavorite: () => void; hold: (entryId: string | null) => void; disconnect: () => void } {
+): {
+  readonly waitingForItem: boolean;
+  refresh: () => void;
+  refreshFavorite: () => void;
+  hold: (entryId: string | null) => void;
+  disconnect: () => void;
+} {
   const native = NowPlaying;
   const mediaSession = engine instanceof NativeEngine ? engine.androidNowPlaying : undefined;
   const remoteSource = mediaSession ?? native;
-  if (!remoteSource) return { refresh: () => undefined, refreshFavorite: () => undefined, hold: () => undefined, disconnect: () => undefined };
+  if (!remoteSource) return { waitingForItem: false, refresh: () => undefined, refreshFavorite: () => undefined, hold: () => undefined, disconnect: () => undefined };
   let shown: string | null = null;
   let held: string | null = null;
+  let queueKey = '';
+  let waiting: string | null = null;
+  const syncQueue = () => {
+    if (!shown || mediaSession || !native) return;
+    const snapshot = controls.snapshot?.();
+    if (!snapshot || snapshot.session.current?.id !== shown) return;
+    const { session, queue } = snapshot;
+    const index = controls.carPlayConnected?.() ? queue.playedInCycle.length : null;
+    const count = index === null ? null
+      : index + 1 + queue.manual.length + queue.queue.length + (session.autoplay ? queue.autoplayQueue.length : 0);
+    const key = `${shown}:${index}:${count}:${session.shuffle}:${session.repeat}`;
+    if (queueKey === key) return;
+    queueKey = key;
+    void native.setQueue(index, count, session.shuffle, session.repeat);
+  };
   // What the star shows, so a heart change sends only what changed.
   let favorite = noFavorite;
 
@@ -56,36 +89,57 @@ export function connectNowPlaying(
       if (mediaSession) void mediaSession.clearNowPlaying();
       else void native?.clear();
     }
+    if (shown || waiting) controls.onHide?.();
     shown = null;
+    waiting = null;
+    queueKey = '';
     // Clearing hides the star too.
     favorite = noFavorite;
   };
 
   const show = (engineStatus: EngineStatus, force = false) => {
-    const status: EngineStatus = !engineStatus.entryId && held ? { entryId: held, state: 'loading', positionMs: 0 } : engineStatus;
-    if (!status.entryId) return hide();
+    const snapshot = controls.snapshot?.();
+    const current = snapshot && localEntry(snapshot);
+    if (snapshot && !current) return hide();
+    const loading = held && (!engineStatus.entryId || (current && current.id !== engineStatus.entryId));
+    const status: EngineStatus = loading ? { entryId: held, state: 'loading', positionMs: 0 } : engineStatus;
+    if (!status.entryId || (current && current.id !== status.entryId)) return hide();
     if (force || status.entryId !== shown) {
       const item = itemFor(status.entryId);
-      if (!item) return;
+      if (!item) {
+        if (shown && shown !== status.entryId) hide();
+        waiting = status.entryId;
+        return;
+      }
+      waiting = null;
       if (mediaSession) {
         if (shown !== status.entryId) favorite = noFavorite;
         void mediaSession.setNowPlayingItem(status.entryId, item);
-      } else void native?.setItem(item);
+      } else void native?.setItem({ ...item, entryId: status.entryId });
       shown = status.entryId;
       showFavorite();
+      syncQueue();
     }
     // While buffering the clock stands still, so the lock screen should not run ahead.
     if (!mediaSession) void native?.setPlayback(status.state === 'playing', status.positionMs, status.rate);
   };
 
   const commands = remoteSource.addListener('onRemoteCommand', remote => {
+    if (remote.command === 'play') return controls.onPlay();
+    const snapshot = controls.snapshot?.();
+    if (snapshot && !snapshot.isActiveDevice) return;
     switch (remote.command) {
-      case 'play': return controls.onPlay();
       case 'pause': return controls.onPause();
       case 'togglePlayPause': {
+        // A restored paused song also loads. Only a request to play makes a load pausable.
+        if (snapshot) return snapshot.session.playing ? controls.onPause() : controls.onPlay();
         const { state } = engine.getStatus();
-        return held || state === 'playing' || state === 'buffering' || state === 'loading' ? controls.onPause() : controls.onPlay();
+        const playing = held !== null || state === 'playing' || state === 'buffering'
+          || (state === 'loading' && engine instanceof NativeEngine && engine.isTryingToPlay());
+        return playing ? controls.onPause() : controls.onPlay();
       }
+      case 'shuffle': return controls.onShuffle?.(remote.value);
+      case 'repeat': return controls.onRepeat?.(remote.value);
       case 'next': return controls.onNext();
       case 'previous': return controls.onPrevious();
       case 'seek': return controls.onSeek(remote.positionMs);
@@ -103,12 +157,18 @@ export function connectNowPlaying(
   show(engine.getStatus());
 
   return {
+    get waitingForItem() { return waiting !== null; },
     refresh: () => show(engine.getStatus(), true),
     refreshFavorite: showFavorite,
     hold: entryId => {
-      if (entryId === held) return;
-      held = entryId;
-      show(engine.getStatus());
+      const snapshot = controls.snapshot?.();
+      // Ownership can change with no new engine event (already prepared or paused).
+      const expected = snapshot ? localEntry(snapshot)?.id ?? null : null;
+      if (entryId !== held || (snapshot && expected !== (shown ?? waiting))) {
+        held = entryId;
+        show(engine.getStatus());
+      }
+      syncQueue();
     },
     disconnect: () => {
       commands.remove();
