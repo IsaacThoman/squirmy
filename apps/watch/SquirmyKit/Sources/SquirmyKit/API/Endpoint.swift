@@ -97,12 +97,17 @@ extension Endpoint where Response == Page<LibraryItem> {
 }
 
 extension Endpoint where Response == Page<AlbumSummary> {
-  /// Albums the user liked.
+  /// The Library's Albums screen, including subsequent pages and changes of sort.
+  static func albumListPage(sort: LibrarySort = .title, cursor: String?) -> Self {
+    .libraryAlbums(sort: sort, limit: 100, cursor: cursor)
+  }
+
+  /// The listener's saved albums and, if enabled, the server's collection.
   public static func libraryAlbums(sort: LibrarySort = .recent, limit count: Int? = nil, cursor: String? = nil) -> Self {
     Endpoint("/library/albums", query: ["sort": sort.rawValue, "limit": limit(count), "cursor": cursor])
   }
 
-  /// Every album the user's library holds, liked or from a liked artist or playlist.
+  /// The server's collection alone, independent of personal saves.
   public static func collectionAlbums(sort: LibrarySort = .recent, limit count: Int? = nil, cursor: String? = nil) -> Self {
     Endpoint("/collection/albums", query: ["sort": sort.rawValue, "limit": limit(count), "cursor": cursor])
   }
@@ -210,6 +215,11 @@ extension Endpoint where Response == Lyrics {
 }
 
 extension Endpoint where Response == SearchResponse {
+  /// Siri and Shortcuts match playable server items, including playlists.
+  static func intentSearch(_ query: String) -> Self {
+    .search(query, limit: 4, scope: "server", catalog: false)
+  }
+
   /// Searches the library and the catalog. `limit` is per kind (at most 50). `type` asks for one
   /// kind only (`track`, `album`, `artist`, `playlist`), `offset` skips that many of it (the next
   /// page, up to 450); `catalog: false` leaves the online catalog out (a library-only search).

@@ -70,6 +70,18 @@ struct EndpointTests {
     #expect(Endpoint<Ok>.unblockTrack("x").method == "DELETE")
   }
 
+  @Test(arguments: LibrarySort.allCases)
+  func albumListUsesPersonalLibraryAcrossSortsAndPages(_ sort: LibrarySort) {
+    #expect(Endpoint<Page<AlbumSummary>>.albumListPage(cursor: nil).cacheKey == "/library/albums?limit=100&sort=title")
+    let page = Endpoint<Page<AlbumSummary>>.albumListPage(sort: sort, cursor: "next")
+    #expect(page.cacheKey == "/library/albums?cursor=next&limit=100&sort=\(sort.rawValue)")
+  }
+
+  @Test func intentSearchIncludesPlaylistsWithoutRequestingTheOnlineCatalog() {
+    let endpoint = Endpoint<SearchResponse>.intentSearch("Road Trips")
+    #expect(api.url(endpoint).absoluteString == "https://music.test/root/api/v1/search?catalog=false&limit=4&q=Road%20Trips&scope=server")
+  }
+
   @Test func buildsArtworkAndStreamURLs() {
     let artwork = Artwork(id: "art1")
     #expect(api.artworkURL(artwork, pixels: 161)?.absoluteString == "https://music.test/root/api/v1/art/art1/300.jpg")
