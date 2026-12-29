@@ -4,7 +4,7 @@ import { queryKeys } from '@squirmy/contracts/runtime';
 import { useQueryClient } from '@tanstack/react-query';
 import * as Linking from 'expo-linking';
 import { router, useRootNavigationState } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { scheduleOnUI } from 'react-native-worklets';
 import AppIntents, { type IntentRequest } from '../../modules/app-intents';
 import { useAccount, useAccountKey, useServerUrl, useSignedInApi } from '../account/AccountProvider';
@@ -47,6 +47,7 @@ const nowPlayingLinkWaitMs = 5000;
 type PendingWidgetLink = { link: WidgetLink; expiresAt?: number };
 
 type NavRoute = { name: string; params?: Record<string, unknown>; state?: NavState };
+type PendingIntents = Map<string, { account: string | null; cancel: () => void; abortAccount: () => void }>;
 type NavState = { key?: string; index?: number; routes?: readonly NavRoute[] };
 
 /**
@@ -99,10 +100,20 @@ export function SystemSurfaces({ phoneMounted }: { phoneMounted: boolean }) {
     });
   }, [ready]);
 
+  // A disk read can unmount Surfaces mid-switch. Answer the old requests before its
+  // passive cleanup stops the bridge. A full shutdown still cancels without a reply.
+  const [pending] = useState<PendingIntents>(() => new Map());
+  useLayoutEffect(() => {
+    if (state.status === 'restoring') {
+      for (const entry of pending.values()) entry.abortAccount();
+    }
+  }, [pending, state.status]);
+
   if (!AppIntents || state.status === 'restoring') return null;
   return (
     <Surfaces
       native={AppIntents}
+      pending={pending}
       rootNavState={ready ? navigation : null}
       incomingLink={incomingLink}
       onConsumeIncomingLink={consumedSeq => {
@@ -114,11 +125,13 @@ export function SystemSurfaces({ phoneMounted }: { phoneMounted: boolean }) {
 
 function Surfaces({
   native,
+  pending,
   rootNavState,
   incomingLink,
   onConsumeIncomingLink,
 }: {
   native: Native;
+  pending: PendingIntents;
   rootNavState: NavState | null | undefined;
   incomingLink: { link: WidgetLink; seq: number } | null;
   onConsumeIncomingLink: (seq: number) => void;
@@ -185,6 +198,12 @@ function Surfaces({
   const signedIn = state.status === 'signedIn';
   const written = useRef<string | null>(null);
   const hadMissingArtwork = useRef(false);
+  const suggestionsWritten = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    written.current = null;
+    suggestionsWritten.current = null;
+    hadMissingArtwork.current = false;
+  }, [account]);
   const writeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const writeWidgets = useRef(async (_force = false) => undefined as void);
   writeWidgets.current = async (force = false) => {
@@ -235,19 +254,18 @@ function Surfaces({
     if (!force && key === written.current) return;
     written.current = key;
     await native.setSnapshot(built.snapshot, built.artwork).catch(() => {
-      if (written.current === key) written.current = null;
+      if (live.current.account === cur.account && written.current === key) written.current = null;
     });
   };
 
-  const pendingIntentsRef = useRef(new Map<string, { account: string | null; cancel: () => void; abortAccount: () => void }>());
-  useEffect(() => {
-    for (const entry of [...pendingIntentsRef.current.values()]) {
+  // An in-memory restore can skip the restoring render and keep this listener mounted.
+  useLayoutEffect(() => {
+    for (const entry of pending.values()) {
       if (entry.account !== account) entry.abortAccount();
     }
-  }, [account]);
+  }, [account, pending]);
 
   useEffect(() => {
-    const pending = pendingIntentsRef.current;
     const answer = async ({ id, action, payload, expiresAt }: IntentRequest) => {
       const controller = new AbortController();
       const release = live.current.holdOpen();
@@ -382,7 +400,7 @@ function Surfaces({
       cancellation.remove();
       for (const entry of [...pending.values()]) entry.cancel();
     };
-  }, [native, queryClient, waiters]);
+  }, [native, pending, queryClient, waiters]);
 
   useEffect(() => {
     clearTimeout(writeTimer.current);
@@ -394,7 +412,7 @@ function Surfaces({
       clearTimeout(writeTimer.current);
       writeTimer.current = undefined;
     };
-  }, [anchorAt, cache, current, downloads, home, native, offline, playing, positionMs, remoteDevice, serverUrl, signedIn, stalled, state.status, track]);
+  }, [account, anchorAt, cache, current, downloads, home, native, offline, playing, positionMs, remoteDevice, serverUrl, signedIn, stalled, state.status, track]);
 
   // Flush any pending debounced snapshot when the app leaves the foreground so widgets stay current.
   useEffect(() => {
@@ -445,6 +463,8 @@ function Surfaces({
 
   // What the session plays from, for Siri's suggestions; not what a relaunch restored.
   const donated = useRef<string | null | undefined>(undefined);
+  // The previous runtime may survive for a render while the next account starts.
+  useEffect(() => { donated.current = undefined; }, [account, runtime]);
   const donationMeta = useRef({ current, track, home, serverUrl, downloads, cache });
   donationMeta.current = { current, track, home, serverUrl, downloads, cache };
   const sessionHydrated = Boolean(runtime && (connection === 'online' || offline));
@@ -477,17 +497,18 @@ function Surfaces({
       native.donate(item).catch(() => undefined);
       if (suggestionsEnabled) native.donateMediaSuggestion?.(item).catch(() => undefined);
     }
-  }, [context, native, sessionHydrated, signedIn, suggestionsEnabled]);
+  }, [account, context, native, runtime, sessionHydrated, signedIn, suggestionsEnabled]);
 
   // SiriKit Lock Screen and Control Center media suggestions: Jump back in and Made for you when
   // opted in from Settings; cleared whenever turned off or signed out.
-  const suggestionsWritten = useRef<string | null>(null);
   useEffect(() => {
     if (!native.hasMediaSuggestions || state.status === 'restoring') return;
     if (!signedIn || !mediaSuggestions) {
       if (suggestionsWritten.current !== 'cleared') {
         suggestionsWritten.current = 'cleared';
-        native.clearMediaSuggestions?.().catch(() => { suggestionsWritten.current = null; });
+        native.clearMediaSuggestions?.().catch(() => {
+          if (live.current.account === account && suggestionsWritten.current === 'cleared') suggestionsWritten.current = null;
+        });
       }
       return;
     }
@@ -500,10 +521,12 @@ function Surfaces({
       const key = suggestedMediaKey(items);
       if (key === suggestionsWritten.current) return;
       suggestionsWritten.current = key;
-      native.setMediaSuggestions?.(items).catch(() => { suggestionsWritten.current = null; });
+      native.setMediaSuggestions?.(items).catch(() => {
+        if (live.current.account === account && suggestionsWritten.current === key) suggestionsWritten.current = null;
+      });
     }, writeDelayMs);
     return () => clearTimeout(timer);
-  }, [cache, downloads, home, mediaSuggestions, native, serverUrl, signedIn, state.status]);
+  }, [account, cache, downloads, home, mediaSuggestions, native, serverUrl, signedIn, state.status]);
 
   // The downloads Live Activity, from the manager's counts.
   // Starts `undefined` so cold launch still sends `null` once to dismiss any activity left behind.

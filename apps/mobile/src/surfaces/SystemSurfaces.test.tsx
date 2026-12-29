@@ -15,6 +15,7 @@ import { getCarPlayState, publishCarPlayState } from '../carplay/state';
 import { isShownQuery, ownQuery } from '../screenVisibility';
 import type { CollectionDownload } from '../downloads/model';
 import type { SettleOptions, SettleRuntime } from '../playback';
+import { intentText } from './intents';
 import { inspectRootNav, SystemSurfaces } from './SystemSurfaces';
 
 type FakeDownloads = {
@@ -1489,5 +1490,178 @@ it('dispatches once on reconnect and releases the wait before its deadline', asy
     expect(fake.native.respond).toHaveBeenCalledExactlyOnceWith('req', {}, null);
     expect(stop).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(before);
+  });
+});
+
+it('starts Siri donations with the first new play after each profile or runtime change', async () => {
+  fake.native.hasWidgets = false;
+  fake.native.hasMediaSuggestions = true;
+  fake.mediaSuggestions = true;
+  const runtime = {
+    thisDeviceId: 'd1',
+    snapshot: () => fakePlayback.snapshot,
+    subscribe: () => () => undefined,
+    positionMs: () => 0,
+    settled: async () => true,
+  };
+  fake.runtime = runtime;
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), { sections: [] });
+  const root = createRoot(document.createElement('div'));
+  const render = async (album: string | null) => {
+    const context = album && { type: 'album', id: album, title: album };
+    fakePlayback.snapshot.session = { ...fakePlayback.snapshot.session, context: context as never };
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>));
+  };
+  try {
+    await render('restored-a');
+    await render('played-a');
+    fake.accountKey = 'account-2';
+    await render('restored-b');
+    await render('played-b');
+
+    // The old runtime can still be visible for the first render of the next account.
+    fake.accountKey = 'account-3';
+    await render('played-b');
+    fake.runtime = null;
+    await render(null);
+    fake.runtime = { ...runtime };
+    await render('restored-c');
+    await render('played-c');
+
+    fake.accountKey = 'account-4';
+    await render(null);
+    await render('played-d');
+    const expected = ['a', 'b', 'c', 'd'].map(id => [expect.objectContaining({ id: 'album:played-' + id })]);
+    expect(fake.native.donate.mock.calls).toEqual(expected);
+    expect(fake.native.donateMediaSuggestion.mock.calls).toEqual(expected);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('refreshes identical media suggestions and widget snapshots on a fast account switch without restoring render', async () => {
+  fake.native.hasWidgets = true;
+  fake.native.hasMediaSuggestions = true;
+  fake.mediaSuggestions = true;
+  const home: HomeResponse = {
+    sections: [{ kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [{ kind: 'liked' }] }],
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), home);
+  const root = createRoot(document.createElement('div'));
+  const render = () => root.render(<QueryClientProvider client={client}><SystemSurfaces phoneMounted /></QueryClientProvider>);
+  try {
+    await act(async () => render());
+    await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+    expect(fake.native.setMediaSuggestions).toHaveBeenCalledTimes(1);
+    expect(fake.native.setSnapshot).toHaveBeenCalledTimes(1);
+    fake.native.setMediaSuggestions.mockClear();
+    fake.native.setSnapshot.mockClear();
+
+    // Fast switch directly to account-2 with identical Home/suggestion payload after native clear.
+    fake.accountKey = 'account-2';
+    await act(async () => render());
+    await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+    expect(fake.native.setMediaSuggestions).toHaveBeenCalledTimes(1);
+    expect(fake.native.setMediaSuggestions).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'liked', kind: 'liked', title: 'Liked Songs' }),
+    ]);
+    expect(fake.native.setSnapshot).toHaveBeenCalledTimes(1);
+
+    // Staying on account-2 with unchanged payload stays deduplicated.
+    fake.native.setMediaSuggestions.mockClear();
+    fake.native.setSnapshot.mockClear();
+    await act(async () => render());
+    await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+    expect(fake.native.setMediaSuggestions).not.toHaveBeenCalled();
+    expect(fake.native.setSnapshot).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it.each(['switch', 'shutdown'])('releases pending intents once on %s and only answers on a profile switch', async mode => {
+  await withRealSession(async ({ client, pendingRequests, send, rerender, unmount }) => {
+    const disposeSpy = vi.fn();
+    const realTrack = client.trackCommands.bind(client);
+    fake.runtime!.trackCommands = () => {
+      const tracker = realTrack();
+      return {
+        ...tracker,
+        get count() { return tracker.count; },
+        dispose: () => { disposeSpy(); tracker.dispose(); },
+      };
+    };
+
+    // Pending intent 1: waiting in async catalog lookup.
+    let resolveLookup!: (t: TrackSummary) => void;
+    let lookupSignal: AbortSignal | undefined;
+    fake.catalog.track.mockImplementationOnce((_id: string, _q?: unknown, opts?: { signal?: AbortSignal }) => {
+      lookupSignal = opts?.signal;
+      return new Promise<TrackSummary>(resolve => { resolveLookup = resolve; });
+    });
+    await send('playSuggestion', { item: { id: `track:${trackB.id}`, kind: 'track', title: trackB.title } }, 'req-lookup');
+    expect(lookupSignal?.aborted).toBe(false);
+
+    // Pending intent 2: waiting in session.settled with an active command tracker.
+    fake.catalog.track.mockResolvedValueOnce(trackA);
+    await send('playSuggestion', { item: { id: `track:${trackA.id}`, kind: 'track', title: trackA.title } }, 'req-settled');
+    expect(pendingRequests).toHaveLength(1);
+    const inFlightReq = pendingRequests.pop()!;
+
+    fake.native.respond.mockClear();
+    fake.native.setListening.mockClear();
+    fake.release.mockClear();
+
+    if (mode === 'switch') {
+      fake.accountStatus = 'restoring';
+      await rerender();
+    } else unmount();
+
+    expect(lookupSignal?.aborted).toBe(true);
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+    expect(fake.release).toHaveBeenCalledTimes(2);
+    if (mode === 'switch') {
+      expect(fake.native.respond).toHaveBeenCalledTimes(2);
+      expect(fake.native.respond).toHaveBeenCalledWith('req-lookup', null, intentText.failed);
+      expect(fake.native.respond).toHaveBeenCalledWith('req-settled', null, intentText.failed);
+    } else expect(fake.native.respond).not.toHaveBeenCalled();
+    expect(fake.native.setListening).toHaveBeenCalledExactlyOnceWith(false);
+    const stopOrder = fake.native.setListening.mock.invocationCallOrder[0]!;
+    for (const respondOrder of fake.native.respond.mock.invocationCallOrder) {
+      expect(respondOrder).toBeLessThan(stopOrder);
+    }
+
+    // Late resolution of old lookup and late ack produce no duplicate response or delayed actions.
+    fake.native.respond.mockClear();
+    fake.native.setListening.mockClear();
+    await act(async () => {
+      resolveLookup(trackB);
+      inFlightReq.callback(null, { ok: true, version: 50 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(pendingRequests).toHaveLength(0);
+    expect(fake.native.respond).not.toHaveBeenCalled();
+
+    if (mode === 'shutdown') return;
+    // Only a new request can play on the next account.
+    fake.accountKey = 'account-2';
+    fake.accountStatus = 'signedIn';
+    await rerender();
+    expect(fake.native.setListening).toHaveBeenCalledExactlyOnceWith(true);
+    expect(fake.native.respond).not.toHaveBeenCalled();
+
+    fake.catalog.track.mockResolvedValueOnce(trackC);
+    await send('playSuggestion', { item: { id: `track:${trackC.id}`, kind: 'track', title: trackC.title } }, 'req-account-b');
+    expect(pendingRequests).toHaveLength(1);
+    await act(async () => {
+      pendingRequests.pop()!.callback(null, { ok: true, version: 51 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(fake.native.respond).toHaveBeenCalledExactlyOnceWith('req-account-b', {}, null);
+    expect(disposeSpy).toHaveBeenCalledTimes(2);
   });
 });
