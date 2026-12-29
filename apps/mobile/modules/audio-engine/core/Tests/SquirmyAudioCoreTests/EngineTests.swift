@@ -504,6 +504,39 @@ final class EngineTests: XCTestCase {
     XCTAssertLessThan(steps.max()!, 0.015, "the gain jumped")
   }
 
+  func testRendererRetriesAreBoundedWhileHoldingForTheFirstEntry() {
+    let output = FakeOutput(sampleRate: Fixtures.rate)
+    let engine = Engine(output: output, factory: TestFactory(), config: EngineConfig())
+    engine.listener = { event in
+      // Keep a regression from recursively rebuilding until the test process crashes.
+      if case .log = event, output.rebuilt >= 5 { output.persistentFailure = nil }
+      if case .error = event { XCTFail("No entry was loaded") }
+    }
+    engine.holdAudioSession(true)
+    XCTAssertTrue(engine.isTicking)
+    engine.queue.sync {
+      let failure = EngineError(message: "renderer lost")
+      output.persistentFailure = failure
+      output.failure = failure
+    }
+    engine.tickNow()
+    engine.tickNow()
+    XCTAssertFalse(engine.isTicking)
+    XCTAssertEqual(engine.status().state, .idle)
+    engine.queue.sync {
+      XCTAssertEqual(output.rebuilt, 3)
+      XCTAssertEqual(output.rate, 0)
+      output.persistentFailure = nil
+    }
+
+    let url = Fixtures.pair("flac", "flac").a
+    engine.load(EngineItem(entryId: "a", url: url, startMs: 0, gain: 1, decoder: .file), autoplay: true)
+    engine.settle()
+    engine.tickNow()
+    XCTAssertEqual(engine.status().state, .playing)
+    XCTAssertTrue(engine.isTicking)
+  }
+
   func testLoadingANewEntryRecoversAfterRepeatedOutputFailures() {
     let flac = Fixtures.pair("flac", "flac")
     let harness = Harness()
