@@ -40,6 +40,7 @@ export function connectNowPlaying(
   const remoteSource = mediaSession ?? native;
   if (!remoteSource) return { refresh: () => undefined, refreshFavorite: () => undefined, hold: () => undefined, disconnect: () => undefined };
   let shown: string | null = null;
+  let shownOnSilence = false;
   let held: string | null = null;
   // What the star shows, so a heart change sends only what changed.
   let favorite = noFavorite;
@@ -57,6 +58,7 @@ export function connectNowPlaying(
       else void native?.clear();
     }
     shown = null;
+    shownOnSilence = false;
     // Clearing hides the star too.
     favorite = noFavorite;
   };
@@ -64,14 +66,19 @@ export function connectNowPlaying(
   const show = (engineStatus: EngineStatus, force = false) => {
     const status: EngineStatus = !engineStatus.entryId && held ? { entryId: held, state: 'loading', positionMs: 0 } : engineStatus;
     if (!status.entryId) return hide();
-    if (force || status.entryId !== shown) {
+    // Media3 replaces the silence source on load. Even for the same entry, the new item
+    // needs its own metadata and favorite. Apple's lock screen survives that handoff.
+    const onSilence = Boolean(mediaSession && !engineStatus.entryId);
+    const changed = status.entryId !== shown || onSilence !== shownOnSilence;
+    if (force || changed) {
       const item = itemFor(status.entryId);
       if (!item) return;
       if (mediaSession) {
-        if (shown !== status.entryId) favorite = noFavorite;
+        if (changed) favorite = noFavorite;
         void mediaSession.setNowPlayingItem(status.entryId, item);
       } else void native?.setItem(item);
       shown = status.entryId;
+      shownOnSilence = onSilence;
       showFavorite();
     }
     // While buffering the clock stands still, so the lock screen should not run ahead.

@@ -37,6 +37,35 @@ beforeEach(() => {
 });
 
 describe('Android playback', () => {
+  it('publishes the held song and heart to its new Media3 item once it loads', async () => {
+    const { connectNowPlaying, createPlayerEngine } = await import('./index');
+    const engine = createPlayerEngine();
+    const item = { title: 'First', artist: 'Artist', durationMs: 22_000 };
+    const connection = connectNowPlaying(engine, () => item, {
+      onPlay: vi.fn(), onPause: vi.fn(), onNext: vi.fn(), onPrevious: vi.fn(), onSeek: vi.fn(),
+      favoriteFor: () => ({ available: true, active: true, label: 'Remove from library' }),
+    });
+    const report = (status: NativeStatus) => {
+      fake.native.getStatus.mockReturnValue(status);
+      fake.listeners.get('status')?.forEach(callback => callback(status));
+    };
+
+    connection.hold('first');
+    report(fake.defaultStatus);
+    expect(fake.native.setNowPlayingItem).toHaveBeenCalledOnce();
+    expect(fake.native.setNowPlayingFavorite).toHaveBeenCalledOnce();
+
+    // load() replaces the silence source, and the new player item starts without either.
+    report({ entryId: 'first', state: 'loading', playing: true, positionMs: 0 });
+    report({ entryId: 'first', state: 'playing', playing: true, positionMs: 100 });
+    expect(fake.native.setNowPlayingItem).toHaveBeenCalledTimes(2);
+    expect(fake.native.setNowPlayingItem).toHaveBeenLastCalledWith('first', item);
+    expect(fake.native.setNowPlayingFavorite).toHaveBeenCalledTimes(2);
+    expect(fake.native.setNowPlayingFavorite).toHaveBeenLastCalledWith('first', true, true, 'Remove from library');
+    connection.disconnect();
+    engine.dispose?.();
+  });
+
   it('selects Media3 and negotiates native delivery', async () => {
     const { connectAudioSession, createPlayerEngine, NativeEngine, playbackRequest, startEngine } = await import('./index');
     await expect(startEngine()).resolves.toBe(true);
