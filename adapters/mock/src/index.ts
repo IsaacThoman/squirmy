@@ -22,6 +22,8 @@ export type MockSettings = {
   kinds: ('recording' | 'album')[]
   /** Wait this long after accepting a job before delivering it. */
   delayMs: number
+  /** Optional gate awaited before delivering `item`, for deterministic test synchronization. */
+  beforeFetch?: (item: ProviderResolveItem, context: { signal: AbortSignal }) => Promise<void> | void
   /** Accept jobs, then report them failed. */
   fail: boolean
   /** Deliver a tone with a different title and length than the one asked for. */
@@ -162,6 +164,7 @@ export function createMockProvider(overrides: Partial<MockSettings> = {}): MockP
     async fetch(offerId, { signal }) {
       const item = offers.get(offerId)
       if (!item) throw new Error(`Unknown offer ${offerId}`)
+      if (settings.beforeFetch) await settings.beforeFetch(item, { signal })
       if (settings.delayMs > 0) await sleep(settings.delayMs, undefined, { signal })
       if (settings.fail) throw new Error('The mock provider was told to fail')
       if (settings.rateLimitedTimes > 0 && (settings.rateLimits?.(item) ?? true)) {

@@ -6,7 +6,7 @@ import { createMockProvider, type MockProvider, type MockTrack } from '@squirmy/
 import { AcquireResponse, AlbumDetail, AlbumPage, ArtistDetail, MatchReviewList, Ok } from '@squirmy/contracts'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
 import { acquisitionJobs, acquisitionMisses, albumArtists, albums, artists, externalIds, imports, likes, mediaFiles, recordingArtists, recordings, releases, releaseTracks } from '../../database/schema.js'
@@ -17,6 +17,7 @@ import { creditKey, matchKey } from '../../lib/text.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
+import { attachFetchGate, type FetchGate } from '../../test/mock-sync.js'
 import { resolveOne } from '../catalog/redirects.js'
 import { importsModule } from '../imports/index.js'
 import { libraryModule } from '../library/index.js'
@@ -65,6 +66,8 @@ describe('acquired tracks and their album', () => {
   let rootDir = ''
   let fan: User
   let admin: User
+  const gates: FetchGate[] = []
+  const holdFetch = (match?: Parameters<typeof attachFetchGate>[2]) => attachFetchGate(mock, gates, match)
 
   beforeAll(async () => {
     await updateServerSettings({ musicBrainzEnabled: false, deezerEnabled: false, coverArtArchiveEnabled: false, wikidataEnabled: false, lrclibEnabled: false })
@@ -88,7 +91,11 @@ describe('acquired tracks and their album', () => {
   }, 60_000)
 
   beforeEach(() => {
-    Object.assign(mock.settings, { delayMs: 0, fail: false, wrongFile: false, priced: false, retag: likeAStore, kinds: ['recording', 'album'], busyTimes: 0, has: () => true })
+    Object.assign(mock.settings, { beforeFetch: undefined, delayMs: 0, fail: false, wrongFile: false, priced: false, retag: likeAStore, kinds: ['recording', 'album'], busyTimes: 0, has: () => true })
+  })
+  afterEach(() => {
+    mock.settings.beforeFetch = undefined
+    for (const gate of gates.splice(0)) gate.abort()
   })
   afterAll(async () => {
     await acquisitionModule.stop!()
@@ -224,8 +231,14 @@ describe('acquired tracks and their album', () => {
       mock.settings.retag = tags
       const album = await createAlbum({ title: `Side By Side ${newId()}`, tracks: [{ title: 'Left', durationMs: 3000 }, { title: 'Right', durationMs: 2000 }, { title: 'Middle', durationMs: 2000 }] })
       const ids = album.tracks.slice(0, 2).map((track) => track.recordingId)
-      mock.settings.delayMs = 200
-      await Promise.all(ids.map(async (id) => body(await app.inject({ method: 'POST', url: `/api/v1/tracks/${id}/acquire?albumId=${album.albumId}`, headers: fan.headers }), AcquireResponse, 202)))
+      const gate = holdFetch()
+      try {
+        await Promise.all(ids.map(async (id) => body(await app.inject({ method: 'POST', url: `/api/v1/tracks/${id}/acquire?albumId=${album.albumId}`, headers: fan.headers }), AcquireResponse, 202)))
+        // Hold both fetches until both have entered the provider so their deliveries overlap deterministically.
+        await gate.waitEntered(2)
+      } finally {
+        gate.release()
+      }
       for (const id of ids) await settle(id)
       for (const id of ids) expect((await jobsFor(id)).at(-1)).toMatchObject({ status: 'completed', error: null })
       expect((await albumsWithFiles(album.artist.id)).map((item) => [item.id, item.trackCount, item.ownedTrackCount])).toEqual([[album.albumId, 3, 2]])
@@ -397,20 +410,37 @@ describe('acquired tracks and their album', () => {
       // the provider takes at once. Two against a provider that takes one: each running import
       // holds a connection of the test database's four, and filing reserves one more for its
       // root lock, so three imports filing at once would leave none for their queries.
-      mock.settings.delayMs = 400
       mock.settings.maxConcurrent = 1
       expect((await app.inject({ method: 'POST', url: `/api/v1/admin/acquisition/providers/${providerId}/test`, headers: admin.headers })).statusCode).toBe(200)
       const rest = album.tracks.slice(1, 3).map((track) => track.recordingId)
       let peak = 0
-      const watch = setInterval(() => {
-        void db.select({ count: sql<number>`count(*)::int` }).from(acquisitionJobs)
+      const activeCount = async () => {
+        const [row] = await db.select({ count: sql<number>`count(*)::int` }).from(acquisitionJobs)
           .where(and(eq(acquisitionJobs.providerId, providerId), sql`${acquisitionJobs.status} in ('queued', 'downloading')`))
-          .then(([row]) => { peak = Math.max(peak, row!.count) }).catch(() => {})
-      }, 20)
+        peak = Math.max(peak, row!.count)
+        return row!.count
+      }
+      let gatedFirst = false
+      const gate = holdFetch(() => {
+        if (gatedFirst) return false
+        gatedFirst = true
+        return true
+      })
+      const watch = setInterval(() => { void activeCount().catch(() => {}) }, 20)
       try {
         await Promise.all(rest.map(async (id) => body(await app.inject({ method: 'POST', url: `/api/v1/tracks/${id}/acquire?albumId=${album.albumId}`, headers: fan.headers }), AcquireResponse, 202)))
+        await gate.waitEntered(1)
+        // Wait until the second request has chosen the provider and is queued behind the single slot.
+        await eventually(async () => {
+          const rows = await Promise.all(rest.map(async (id) => (await jobsFor(id))[0]))
+          expect(rows.some((row) => row?.status === 'queued' || row?.status === 'downloading')).toBe(true)
+          expect(rows.some((row) => row?.status === 'resolving' && row.offer !== null)).toBe(true)
+        }, 10_000)
+        expect(await activeCount()).toBe(1)
+        gate.release()
         for (const id of rest) await settle(id)
       } finally {
+        gate.release()
         clearInterval(watch)
       }
       for (const id of rest) expect((await jobsFor(id)).at(-1)).toMatchObject({ status: 'completed', error: null })

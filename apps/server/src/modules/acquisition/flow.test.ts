@@ -26,6 +26,7 @@ import { subsonicClient, tokenAuth } from '../../test/subsonic-client.js'
 import { makeTone } from '../../test/audio.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum } from '../../test/factories.js'
+import { attachFetchGate, type FetchGate } from '../../test/mock-sync.js'
 import { trackAvailability } from '../catalog/availability.js'
 import { resolveOne } from '../catalog/redirects.js'
 import { importsModule } from '../imports/index.js'
@@ -78,6 +79,8 @@ describe('acquisition end to end', () => {
   let fixtures = ''
   let fan: User
   const devices: Device[] = []
+  const gates: FetchGate[] = []
+  const holdFetch = (match?: Parameters<typeof attachFetchGate>[2]) => attachFetchGate(mock, gates, match)
 
   beforeAll(async () => {
     await updateServerSettings({ musicBrainzEnabled: false, deezerEnabled: false, coverArtArchiveEnabled: false, wikidataEnabled: false, lrclibEnabled: false })
@@ -103,8 +106,18 @@ describe('acquisition end to end', () => {
     fan = await signIn({ canAcquire: true })
   }, 60_000)
 
+  async function drainHeldWork() {
+    mock.settings.beforeFetch = undefined
+    const open = await db.select({ id: acquisitionJobs.id }).from(acquisitionJobs).where(isNull(acquisitionJobs.completedAt))
+    for (const job of open) await finishJob(job.id, { status: 'failed', error: 'Ended by the test' })
+    for (const gate of gates.splice(0)) gate.abort()
+    await Promise.allSettled([...mock.jobs.values()].map((job) => job.done))
+    await db.execute(sql`delete from pgboss.job where name = 'acquisition.start' and state = 'created' and start_after > now()`)
+    await drainJobs()
+  }
+
   beforeEach(() => {
-    Object.assign(mock.settings, { delayMs: 0, fail: false, wrongFile: false, priced: false })
+    Object.assign(mock.settings, { beforeFetch: undefined, delayMs: 0, fail: false, wrongFile: false, priced: false })
   })
   afterEach(async () => {
     for (const device of devices.splice(0)) {
@@ -112,8 +125,11 @@ describe('acquisition end to end', () => {
       device.socket.disconnect()
     }
     await sessionsModule.stop!()
+    mock.settings.beforeFetch = undefined
+    if (gates.length > 0) await drainHeldWork()
   })
   afterAll(async () => {
+    await drainHeldWork()
     await acquisitionModule.stop!()
     await stopJobs()
     await mock.close()
@@ -194,11 +210,15 @@ describe('acquisition end to end', () => {
     expect((await summary()).availability).toBe('on_demand')
 
     const phone = await device(fan)
-    mock.settings.delayMs = 300
+    const gate = holdFetch((item) => item.kind === 'recording' && item.recording.title === 'Quiet Song')
     const started = Date.now()
-    play(phone, [wanted], album.albumId)
-    await eventually(() => expect(phone.client.getSnapshot().session.current).toMatchObject({ trackId: wanted, state: 'preparing' }), 5000)
-    expect(phone.client.getSnapshot().session.stalled).toBe(true)
+    try {
+      play(phone, [wanted], album.albumId)
+      await eventually(() => expect(phone.client.getSnapshot().session.current).toMatchObject({ trackId: wanted, state: 'preparing' }), 5000)
+      expect(phone.client.getSnapshot().session.stalled).toBe(true)
+    } finally {
+      gate.release()
+    }
 
     await eventually(() => expect(phone.client.getSnapshot().session.current).toMatchObject({ trackId: wanted, state: 'ready' }))
     await eventually(() => expect(phone.engine.getStatus().state).toBe('playing'), 5000)
@@ -348,11 +368,15 @@ describe('acquisition end to end', () => {
     const album = await createAlbum({ tracks: [{ title: 'Popular', durationMs: 3000 }] })
     const wanted = album.tracks[0]!.recordingId
     const other = await signIn({ canAcquire: true })
-    mock.settings.delayMs = 500
-    const responses = await Promise.all([acquire(fan, wanted), acquire(other, wanted), acquire(fan, wanted)])
-    const ids = responses.map((response) => body(response, AcquireResponse, 202).items[0]!.id)
-    expect(new Set(ids).size).toBe(1)
-    expect(await jobsFor(wanted)).toHaveLength(1)
+    const gate = holdFetch()
+    try {
+      const responses = await Promise.all([acquire(fan, wanted), acquire(other, wanted), acquire(fan, wanted)])
+      const ids = responses.map((response) => body(response, AcquireResponse, 202).items[0]!.id)
+      expect(new Set(ids).size).toBe(1)
+      expect(await jobsFor(wanted)).toHaveLength(1)
+    } finally {
+      gate.release()
+    }
     await settle(wanted)
     expect((await jobsFor(wanted))[0]!.status).toBe('completed')
     expect(errorCode(await acquire(fan, wanted), 409)).toBe('already_available')
@@ -396,7 +420,7 @@ describe('acquisition end to end', () => {
     const album = await createAlbum({ tracks: [{ title: 'Delivered', durationMs: 3000 }, { title: 'Owned Fallback', durationMs: 3000 }], owned: [1] })
     const [wanted, owned] = album.tracks.map((track) => track.recordingId) as [string, string]
     const tone = await makeTone(fixtures, { path: `${code}.flac`, durationSec: 3, tags: { title: 'Delivered', artist: album.artist.name, album: album.title } })
-    mock.settings.delayMs = 120_000
+    holdFetch()
     const phone = await device(await signIn({ canAcquire: true }))
     phone.client.dispatch({ type: 'setAutoplay', value: false })
     play(phone, [wanted, owned], album.albumId)
@@ -436,7 +460,7 @@ describe('acquisition end to end', () => {
     const wanted = album.tracks[0]!.recordingId
     const tone = await makeTone(fixtures, { path: 'unreadable.flac' })
     await truncate(tone, 3)
-    mock.settings.delayMs = 120_000
+    holdFetch()
     body(await acquire(fan, wanted), AcquireResponse, 202)
     await eventually(async () => expect((await jobsFor(wanted))[0]?.status).toBe('queued'), 10_000)
     const [queued] = await jobsFor(wanted)
@@ -452,7 +476,7 @@ describe('acquisition end to end', () => {
     const album = await createAlbum({ tracks: [{ title: 'Unidentified', durationMs: 3000 }] })
     const wanted = album.tracks[0]!.recordingId
     const tone = await makeTone(fixtures, { path: 'unidentified.flac', durationSec: 3, frequency: 325 })
-    mock.settings.delayMs = 120_000
+    holdFetch()
     body(await acquire(fan, wanted), AcquireResponse, 202)
     await eventually(async () => expect((await jobsFor(wanted))[0]?.status).toBe('queued'), 10_000)
     const [queued] = await jobsFor(wanted)
@@ -474,7 +498,7 @@ describe('acquisition end to end', () => {
     const album = await createAlbum({ tracks: [{ title: 'The Right One', durationMs: 4000 }, { title: 'Owned Next', durationMs: 3000 }], owned: [1] })
     const [wanted, owned] = album.tracks.map((track) => track.recordingId) as [string, string]
     const tone = await makeTone(fixtures, { path: 'wrong.flac', durationSec: 4, tags: { title: 'A Different Recording', artist: 'A Different Artist' } })
-    mock.settings.delayMs = 120_000
+    holdFetch()
     const watching = await observe(await signIn())
     const phone = await device(fan)
     play(phone, [wanted, owned], album.albumId)
@@ -505,7 +529,7 @@ describe('acquisition end to end', () => {
     await updateAcquisitionPolicy({ timeoutSeconds: 30 })
     const album = await createAlbum({ tracks: [{ title: 'Slowpoke', durationMs: 3000 }] })
     const wanted = album.tracks[0]!.recordingId
-    mock.settings.delayMs = 120_000
+    holdFetch()
     const phone = await device(fan)
     play(phone, [wanted], album.albumId)
     await eventually(async () => expect((await jobsFor(wanted))[0]?.status).toBe('queued'), 10_000)
@@ -524,7 +548,7 @@ describe('acquisition end to end', () => {
   it('accepts a delivery token only for its own job, and fails the job on an oversized file', async () => {
     const album = await createAlbum({ tracks: [{ title: 'First Token', durationMs: 3000 }, { title: 'Second Token', durationMs: 3000 }] })
     const [first, second] = album.tracks.map((track) => track.recordingId) as [string, string]
-    mock.settings.delayMs = 120_000
+    holdFetch()
     body(await acquire(fan, first), AcquireResponse, 202)
     body(await acquire(fan, second), AcquireResponse, 202)
     await eventually(async () => expect([(await jobsFor(first))[0]?.status, (await jobsFor(second))[0]?.status]).toEqual(['queued', 'queued']), 10_000)
@@ -563,7 +587,7 @@ describe('acquisition end to end', () => {
   it('holds a delivery to what its job may receive: no empty audio, and no more files than the request needs', async () => {
     const album = await createAlbum({ tracks: [{ title: 'Budgeted', durationMs: 3000 }] })
     const wanted = album.tracks[0]!.recordingId
-    mock.settings.delayMs = 120_000
+    holdFetch()
     body(await acquire(fan, wanted), AcquireResponse, 202)
     await eventually(async () => expect((await jobsFor(wanted))[0]?.status).toBe('queued'), 10_000)
     const [job] = await jobsFor(wanted)
@@ -590,12 +614,13 @@ describe('acquisition end to end', () => {
 
     // A delivery that was imported just before the restart; its `acquisition.finish` job was lost.
     const tone = await makeTone(fixtures, { path: 'interrupted.flac', durationSec: 3, frequency: 530, tags: { title: 'Interrupted', artist: album.artist.name, album: album.title } })
-    mock.settings.delayMs = 120_000
+    const holdInterrupted = holdFetch((item) => item.kind === 'recording' && item.recording.title === 'Interrupted')
     const response = body(await acquire(fan, interrupted), AcquireResponse, 202)
     const jobId = response.items[0]!.id
     await eventually(async () => expect((await jobsFor(interrupted))[0]?.status).toBe('queued'), 10_000)
     await deliver({ delivery: mock.jobs.get(jobId)!.delivery }, [{ path: tone, name: 'interrupted.flac' }])
     await settle(interrupted)
+    holdInterrupted.abort()
     expect((await jobsFor(interrupted))[0]).toMatchObject({ status: 'completed', error: null })
     // Put it back as a restart would have left it: imported, but the job still `importing`.
     await db.update(acquisitionJobs).set({ status: 'importing', completedAt: null, idempotencyKey: `recording:${interrupted}` }).where(eq(acquisitionJobs.id, jobId))
@@ -607,19 +632,18 @@ describe('acquisition end to end', () => {
     expect(await jobsFor(interrupted)).toHaveLength(1)
 
     // A job whose start was lost, and one whose provider went quiet and then failed.
-    mock.settings.delayMs = 0
     await db.insert(acquisitionJobs).values({
       id: newId(), providerId, requestedBy: fan.id, recordingId: stuck, recordingIds: [stuck], status: 'resolving',
       idempotencyKey: `recording:${stuck}`, updatedAt: new Date(Date.now() - 10 * 60_000),
     })
-    mock.settings.delayMs = 120_000
+    const holdQuiet = holdFetch((item) => item.kind === 'recording' && item.recording.title === 'Gone Quiet')
     body(await acquire(fan, quiet), AcquireResponse, 202)
     await eventually(async () => expect((await jobsFor(quiet))[0]?.status).toBe('queued'), 10_000)
     const [quietJob] = await jobsFor(quiet)
     Object.assign(mock.jobs.get(quietJob!.id)!, { status: 'failed', error: 'disk on fire' })
-    mock.settings.delayMs = 0
 
     await sweepJobs(Date.now() + 2 * 60_000)
+    holdQuiet.abort()
     await drainJobs()
     await settle(stuck)
     expect((await jobsFor(interrupted))[0]).toMatchObject({ status: 'completed' })
@@ -808,7 +832,7 @@ describe('acquisition end to end', () => {
   it('hands a job back as busy even when the provider fails it before its acceptance is recorded', async () => {
     // A fast provider rate limited at once can report the job failed before the server has
     // moved it from resolving to queued. It must go back to waiting, not fail.
-    mock.settings.delayMs = 120_000
+    holdFetch()
     const album = await createAlbum({ title: 'Too Quick', tracks: [{ title: 'At Once', durationMs: 3000 }] })
     const wanted = album.tracks[0]!.recordingId
     body(await acquire(fan, wanted), AcquireResponse, 202)
@@ -834,18 +858,23 @@ describe('acquisition end to end', () => {
     try {
       const album = await createAlbum({ title: 'One At A Time', tracks: ['Holder', 'Saved', 'Ahead', 'Playing'].map((title) => ({ title, durationMs: 2000 })) })
       const [holder, saved, ahead, playing] = album.tracks.map((track) => track.recordingId) as [string, string, string, string]
-      mock.settings.delayMs = 1500
-      body(await app.inject({ method: 'POST', url: `/api/v1/tracks/${holder}/acquire`, headers: fan.headers }), AcquireResponse, 202)
-      await eventually(async () => expect((await jobsFor(holder))[0]).toMatchObject({ status: 'queued' }), 10_000)
+      const gate = holdFetch((item) => item.kind === 'recording' && item.recording.title === 'Holder')
+      try {
+        body(await app.inject({ method: 'POST', url: `/api/v1/tracks/${holder}/acquire`, headers: fan.headers }), AcquireResponse, 202)
+        await eventually(async () => expect((await jobsFor(holder))[0]).toMatchObject({ status: 'queued' }), 10_000)
+        await gate.waitEntered(1)
 
-      body(await app.inject({ method: 'POST', url: `/api/v1/tracks/${saved}/acquire?origin=library`, headers: fan.headers }), AcquireResponse, 202)
-      await requestRecording({ userId: fan.id, recordingId: ahead, albumId: album.albumId, origin: 'prefetch' })
-      await requestRecording({ userId: fan.id, recordingId: playing, albumId: album.albumId, origin: 'play' })
-      // All three have chosen the provider and wait for its one slot.
-      await eventually(async () => {
-        for (const id of [saved, ahead, playing]) expect((await jobsFor(id))[0]).toMatchObject({ status: 'resolving', offer: expect.anything() })
-      }, 10_000)
-      expect((await jobsFor(holder))[0]!.completedAt).toBeNull()
+        body(await app.inject({ method: 'POST', url: `/api/v1/tracks/${saved}/acquire?origin=library`, headers: fan.headers }), AcquireResponse, 202)
+        await requestRecording({ userId: fan.id, recordingId: ahead, albumId: album.albumId, origin: 'prefetch' })
+        await requestRecording({ userId: fan.id, recordingId: playing, albumId: album.albumId, origin: 'play' })
+        // All three have chosen the provider and wait for its one slot.
+        await eventually(async () => {
+          for (const id of [saved, ahead, playing]) expect((await jobsFor(id))[0]).toMatchObject({ status: 'resolving', offer: expect.anything() })
+        }, 10_000)
+        expect((await jobsFor(holder))[0]!.completedAt).toBeNull()
+      } finally {
+        gate.release()
+      }
 
       for (const id of [holder, saved, ahead, playing]) await settle(id)
       const order = (await Promise.all([holder, playing, ahead, saved].map(async (id) => (await jobsFor(id))[0]!.id)))
@@ -861,9 +890,13 @@ describe('acquisition end to end', () => {
   it('moves a job up when the track it fetches is played', async () => {
     const album = await createAlbum({ title: 'Promoted', tracks: [{ title: 'Saved First', durationMs: 2000 }] })
     const wanted = album.tracks[0]!.recordingId
-    mock.settings.delayMs = 500
-    body(await app.inject({ method: 'POST', url: `/api/v1/tracks/${wanted}/acquire?origin=library`, headers: fan.headers }), AcquireResponse, 202)
-    await requestRecording({ userId: fan.id, recordingId: wanted, albumId: album.albumId, origin: 'play' })
+    const gate = holdFetch()
+    try {
+      body(await app.inject({ method: 'POST', url: `/api/v1/tracks/${wanted}/acquire?origin=library`, headers: fan.headers }), AcquireResponse, 202)
+      await requestRecording({ userId: fan.id, recordingId: wanted, albumId: album.albumId, origin: 'play' })
+    } finally {
+      gate.release()
+    }
     await settle(wanted)
     expect(await jobsFor(wanted)).toMatchObject([{ status: 'completed', origin: 'play' }])
   })
@@ -871,7 +904,7 @@ describe('acquisition end to end', () => {
   it('caps how many fetches a member may have running, but not an admin', async () => {
     // Two jobs at most: each import holds one of the test database's four connections.
     configureAcquisition({ memberJobLimit: 1 })
-    mock.settings.delayMs = 1000
+    const gate = holdFetch()
     try {
       const album = await createAlbum({ title: 'Many At Once', tracks: ['One', 'Two'].map((title) => ({ title, durationMs: 2000 })) })
       const [first, second] = album.tracks.map((track) => track.recordingId) as [string, string]
@@ -882,9 +915,11 @@ describe('acquisition end to end', () => {
       expect(body(await acquire(member, first), AcquireResponse, 202).items).toHaveLength(1)
       const admin = await signIn({ role: 'admin' })
       body(await acquire(admin, second), AcquireResponse, 202)
+      gate.release()
       for (const id of [first, second]) await settle(id)
       expect((await jobsFor(second))[0]).toMatchObject({ status: 'completed', requestedBy: admin.id })
     } finally {
+      gate.release()
       configureAcquisition({ memberJobLimit: 100 })
     }
   })
@@ -892,12 +927,16 @@ describe('acquisition end to end', () => {
   it("does not show a member who may not fetch anything about other users' jobs", async () => {
     const album = await createAlbum({ title: 'Private Fetch', tracks: [{ title: 'Mine', durationMs: 2000 }] })
     const wanted = album.tracks[0]!.recordingId
-    mock.settings.delayMs = 1000
-    body(await acquire(fan, wanted), AcquireResponse, 202)
-    const member = await signIn()
-    const refused = await acquire(member, wanted)
-    expect(errorCode(refused, 403)).toBe('acquire_not_allowed')
-    expect(refused.body).not.toContain(fan.username)
+    const gate = holdFetch()
+    try {
+      body(await acquire(fan, wanted), AcquireResponse, 202)
+      const member = await signIn()
+      const refused = await acquire(member, wanted)
+      expect(errorCode(refused, 403)).toBe('acquire_not_allowed')
+      expect(refused.body).not.toContain(fan.username)
+    } finally {
+      gate.release()
+    }
     await settle(wanted)
   })
 
@@ -968,18 +1007,20 @@ describe('acquisition end to end', () => {
     const listener = await signIn({ canAcquire: true })
     const credentials = { username: listener.username, secret: (await createAppPassword(listener.id, 'player')).secret! }
     const client = subsonicClient(app, credentials)
-    mock.settings.delayMs = 6500
+    const gate = holdFetch()
     await updateAcquisitionPolicy({ subsonicOnDemand: true, subsonicStreamWaitSeconds: 5 })
     try {
       const replies = await Promise.all(Array.from({ length: 7 }, () => client.json('stream', { id })))
       expect(replies.every((reply) => reply.error?.code === 0)).toBe(true)
       expect(replies.filter((reply) => reply.error.message.includes('Too many'))).toHaveLength(1)
       expect(replies.filter((reply) => reply.error.message.includes('Try again'))).toHaveLength(6)
+      gate.release()
       const retry = await client.raw('stream', { id }, { headers: { range: 'bytes=0-1' } })
       expect(retry.statusCode).toBe(206)
       await settle(track)
       expect(await jobsFor(track)).toHaveLength(1)
     } finally {
+      gate.release()
       await updateAcquisitionPolicy({ subsonicOnDemand: false, subsonicStreamWaitSeconds: 30 })
     }
   })
@@ -1003,22 +1044,39 @@ describe('acquisition end to end', () => {
       expect(await denied.error('stream', { id })).toBe(70)
       expect(await jobsFor(track)).toHaveLength(0)
 
-      mock.settings.delayMs = 700
+      let gatedFirst = false
+      const gate = holdFetch((item) => {
+        if (gatedFirst || item.kind !== 'recording' || item.recording.title !== 'First probe') return false
+        gatedFirst = true
+        return true
+      })
       const controller = new AbortController()
       const query = new URLSearchParams({ ...tokenAuth(credentials), id, c: 'player', v: '1.16.1' })
       const first = fetch(`${url}/rest/stream?${query}`, { signal: controller.signal, headers: { range: 'bytes=0-1' } }).catch(() => null)
-      await eventually(async () => expect(await jobsFor(track)).toHaveLength(1))
-      controller.abort()
-      await first
-      const [probe, download, decision, head, timeout] = await Promise.all([
-        client.raw('stream', { id }, { headers: { range: 'bytes=0-1' } }),
-        client.raw('download', { id }),
-        client.json('getTranscodeDecision', { mediaId: id, mediaType: 'song' }, {
-          jsonBody: { name: 'test', platform: 'test', transcodingProfiles: [{ container: 'mp3', audioCodec: 'mp3', protocol: 'http' }] },
-        }),
-        app.inject({ method: 'HEAD', url: `/rest/stream?${query}` }),
-        acquireAndWait(listener.id, track, 10, new AbortController().signal),
-      ])
+      let probe!: Awaited<ReturnType<typeof client.raw>>
+      let download!: Awaited<ReturnType<typeof client.raw>>
+      let decision!: Awaited<ReturnType<typeof client.json>>
+      let head!: Awaited<ReturnType<typeof app.inject>>
+      let timeout!: Awaited<ReturnType<typeof acquireAndWait>>
+      try {
+        await eventually(async () => expect(await jobsFor(track)).toHaveLength(1))
+        await gate.waitEntered(1)
+        controller.abort()
+        await first
+        const waiters = Promise.all([
+          client.raw('stream', { id }, { headers: { range: 'bytes=0-1' } }),
+          client.raw('download', { id }),
+          client.json('getTranscodeDecision', { mediaId: id, mediaType: 'song' }, {
+            jsonBody: { name: 'test', platform: 'test', transcodingProfiles: [{ container: 'mp3', audioCodec: 'mp3', protocol: 'http' }] },
+          }),
+          app.inject({ method: 'HEAD', url: `/rest/stream?${query}` }),
+        ])
+        timeout = await acquireAndWait(listener.id, track, 10, new AbortController().signal)
+        gate.release()
+        ;[probe, download, decision, head] = await waiters
+      } finally {
+        gate.release()
+      }
       expect(timeout).toBe('timeout')
       expect(probe.statusCode).toBe(206)
       expect(probe.rawPayload).toEqual(download.rawPayload.subarray(0, 2))

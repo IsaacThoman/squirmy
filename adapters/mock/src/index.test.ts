@@ -51,7 +51,7 @@ describe('mock provider', () => {
   beforeEach(() => {
     uploads = []
     completions = []
-    Object.assign(mock.settings, { delayMs: 0, fail: false, wrongFile: false, priced: false })
+    Object.assign(mock.settings, { beforeFetch: undefined, delayMs: 0, fail: false, wrongFile: false, priced: false })
   })
   afterAll(async () => {
     await mock.close()
@@ -116,5 +116,47 @@ describe('mock provider', () => {
     const resolved = await post('/resolve', { items: [{ ref: '1', kind: 'recording', recording }, { ref: '2', kind: 'recording', recording: { ...recording, title: 'Buzz' } }] }) as { items: { ref: string; offers: unknown[] }[] }
     expect(resolved.items.map((item) => item.offers.length)).toEqual([0, 1])
     mock.settings.has = () => true
+  })
+
+  it('waits on beforeFetch until released and aborts it on close', async () => {
+    let entered!: () => void
+    let release!: () => void
+    const reached = new Promise<void>((resolve) => { entered = resolve })
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    mock.settings.beforeFetch = async () => {
+      entered()
+      await gate
+    }
+    const offer = await offerFor()
+    const jobId = `01937f0e-0000-7000-8000-${String(++serial).padStart(12, '0')}`
+    await post('/acquire', { jobId, offerId: offer.offerId, delivery: { uploadUrl: `${sinkUrl}/files`, completeUrl: `${sinkUrl}/complete`, token: 'token' } })
+    await reached
+    expect(mock.jobs.get(jobId)?.status).toBe('running')
+    expect(uploads).toEqual([])
+    release()
+    await mock.jobs.get(jobId)!.done
+    expect(mock.jobs.get(jobId)?.status).toBe('completed')
+    expect(uploads).toHaveLength(1)
+
+    let aborted = false
+    const closable = createMockProvider({
+      secret: 'mock-close-secret',
+      onError: () => {},
+      beforeFetch: (_item, { signal }) => new Promise<void>((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          aborted = true
+          reject(signal.reason)
+        }, { once: true })
+      }),
+    })
+    const closableBase = await closable.listen()
+    const closablePost = async (route: string, body: unknown) => (await fetch(`${closableBase}${route}`, {
+      method: 'POST', headers: { authorization: 'Bearer mock-close-secret', 'content-type': 'application/json' }, body: JSON.stringify(body),
+    })).json() as Promise<Record<string, unknown>>
+    const resolved = await closablePost('/resolve', { items: [{ ref: '1', kind: 'recording', recording }] }) as { items: { offers: { offerId: string }[] }[] }
+    const closeJobId = `01937f0e-0000-7000-8000-${String(++serial).padStart(12, '0')}`
+    await closablePost('/acquire', { jobId: closeJobId, offerId: resolved.items[0]!.offers[0]!.offerId, delivery: { uploadUrl: `${sinkUrl}/files`, completeUrl: `${sinkUrl}/complete`, token: 'token' } })
+    await closable.close()
+    expect(aborted).toBe(true)
   })
 })
