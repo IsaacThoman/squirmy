@@ -65,10 +65,13 @@ function isQueueEntry(v: unknown): v is QueueEntry {
     && (v.addedBy === undefined || isUuid(v.addedBy))
     && (v.blocked === undefined || typeof v.blocked === 'boolean')
     && (v.autoplay === undefined || v.autoplay === true)
+    && (v.skipped === undefined || v.skipped === true)
 }
 
-function isQueueEntryRef(v: unknown): v is { ref: string } {
-  return isObj(v) && typeof v.ref === 'string'
+function isQueueEntryRef(v: unknown): v is { ref: string; skipped?: boolean } {
+  return isObj(v)
+    && typeof v.ref === 'string'
+    && (v.skipped === undefined || typeof v.skipped === 'boolean')
 }
 
 /**

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { PlaybackDescriptor } from './playback.js'
-import { ServerEvent, SessionCommand, SessionHelloAck, SignalReport, VisualizerSync } from './session.js'
+import { QueueEntry, QueueEntryRef, ServerEvent, SessionCommand, SessionHelloAck, SignalReport, VisualizerSync } from './session.js'
 
 const id = '00000000-0000-4000-8000-000000000001'
 
@@ -88,5 +88,23 @@ describe('VisualizerSync', () => {
     expect(VisualizerSync.parse(withFade)).toEqual(withFade)
     expect(VisualizerSync.safeParse({ ...sync, rate: 3 }).success).toBe(false)
     expect(VisualizerSync.safeParse({ ...sync, positionMs: -1 }).success).toBe(false)
+  })
+})
+
+describe('QueueEntry and QueueEntryRef skipped mark', () => {
+  const base = { id: 'c1.0', trackId: id, albumId: null, durationMs: 200_000, state: 'ready' as const }
+
+  it('accepts optional skipped: true on QueueEntry and rejects false or non-booleans', () => {
+    expect(QueueEntry.parse(base)).toEqual(base)
+    expect(QueueEntry.parse({ ...base, skipped: true })).toEqual({ ...base, skipped: true })
+    expect(QueueEntry.safeParse({ ...base, skipped: false }).success).toBe(false)
+    expect(QueueEntry.safeParse({ ...base, skipped: 'yes' }).success).toBe(false)
+  })
+
+  it('accepts optional boolean skipped delta on QueueEntryRef', () => {
+    expect(QueueEntryRef.parse({ ref: 'c1.0' })).toEqual({ ref: 'c1.0' })
+    expect(QueueEntryRef.parse({ ref: 'c1.0', skipped: true })).toEqual({ ref: 'c1.0', skipped: true })
+    expect(QueueEntryRef.parse({ ref: 'c1.0', skipped: false })).toEqual({ ref: 'c1.0', skipped: false })
+    expect(QueueEntryRef.safeParse({ ref: 'c1.0', skipped: 'yes' }).success).toBe(false)
   })
 })

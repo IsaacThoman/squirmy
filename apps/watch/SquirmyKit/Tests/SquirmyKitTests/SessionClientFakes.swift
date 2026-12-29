@@ -858,7 +858,13 @@ func diffQueue(_ before: SessionQueue, _ after: SessionQueue) -> [QueueOp] {
     while suffix < a.count - prefix, suffix < b.count - prefix, a[a.count - 1 - suffix] == b[b.count - 1 - suffix] { suffix += 1 }
     ops.append(.splice(list: list, at: prefix, remove: a.count - prefix - suffix, insert: b[prefix..<(b.count - suffix)].map(item)))
   }
-  let entry = { (entry: QueueEntry) -> QueueOpItem in known[entry.id] == entry ? .ref(entry.id) : .entry(entry) }
+  let entry = { (entry: QueueEntry) -> QueueOpItem in
+    guard let held = known[entry.id] else { return .entry(entry) }
+    if held == entry { return .ref(entry.id) }
+    var normalized = held
+    normalized.skipped = entry.skipped
+    return normalized == entry ? .ref(entry.id, skipped: entry.skipped == true) : .entry(entry)
+  }
   splice(.manual, before.manual, after.manual, entry)
   splice(.queue, before.queue, after.queue, entry)
   splice(.history, before.history, after.history, entry)

@@ -150,7 +150,17 @@ function applyOp(op: QueueOp, base: readonly Item[], entries: Entries, copy?: It
 function resolve(list: QueueListName, item: QueueOpItem, entries: Entries): Item | undefined {
   if (list === 'playOrder') return typeof item === 'string' ? item : undefined
   if (typeof item === 'string') return undefined
-  if ('ref' in item) return entries.get(item.ref)
+  if ('ref' in item) {
+    const held = entries.get(item.ref)
+    if (held === undefined) return undefined
+    if (item.skipped === true) return held.skipped ? held : { ...held, skipped: true }
+    if (item.skipped === false) {
+      if (!held.skipped) return held
+      const { skipped: _skipped, ...rest } = held
+      return rest
+    }
+    return held
+  }
   entries.inline(item)
   return item
 }
@@ -186,7 +196,7 @@ export function diffQueue(previous: SessionQueue, next: SessionQueue, limits: Qu
         if (typeof item === 'string') {
           budget.minBytes += item.length + 2
         } else if ('ref' in item) {
-          budget.minBytes += item.ref.length + 9
+          budget.minBytes += item.ref.length + (item.skipped === undefined ? 9 : 25)
         } else {
           budget.inlined += 1
           budget.minBytes += item.id.length + item.trackId.length + 20
@@ -200,7 +210,7 @@ export function diffQueue(previous: SessionQueue, next: SessionQueue, limits: Qu
       }
     } else if (op.op === 'patch') {
       if ('ref' in op.entry) {
-        budget.minBytes += op.entry.ref.length + 9
+        budget.minBytes += op.entry.ref.length + (op.entry.skipped === undefined ? 9 : 25)
       } else {
         budget.inlined += 1
         budget.minBytes += op.entry.id.length + op.entry.trackId.length + 20
@@ -337,7 +347,7 @@ function reshape(
         bytes += encoded.length + 2
       } else if ('ref' in encoded) {
         if (sawInline) sawRefAfterInline = true
-        bytes += encoded.ref.length + 9
+        bytes += encoded.ref.length + (encoded.skipped === undefined ? 9 : 25)
       } else {
         sawInline = true
         inlined += 1
@@ -508,19 +518,21 @@ function removedIds(
   return removed
 }
 
-/** An entry as an operation carries it: a ref when the client holds an equal entry under its id. */
+/** An entry as an operation carries it: a ref when the client holds an equal entry (or one differing only in `skipped`) under its id. */
 function itemOf(item: Item, entries: Entries): QueueOpItem {
   if (typeof item === 'string') return item
   const held = entries.get(item.id)
-  return held && (held === item || sameEntry(held, item)) ? { ref: item.id } : item
+  if (!held) return item
+  if (held === item || sameEntry(held, item)) return { ref: item.id }
+  if (sameEntryIgnoringSkipped(held, item)) return { ref: item.id, skipped: item.skipped === true }
+  return item
 }
 
 function keyOf(item: Item): string {
   return typeof item === 'string' ? item : item.id
 }
 
-/** Same fields with the same values; a field left out equals one that is undefined. */
-function sameEntry(a: QueueEntry, b: QueueEntry): boolean {
+function sameEntryIgnoringSkipped(a: QueueEntry, b: QueueEntry): boolean {
   return a.id === b.id
     && a.trackId === b.trackId
     && a.albumId === b.albumId
@@ -529,4 +541,9 @@ function sameEntry(a: QueueEntry, b: QueueEntry): boolean {
     && a.addedBy === b.addedBy
     && a.blocked === b.blocked
     && a.autoplay === b.autoplay
+}
+
+/** Same fields with the same values; a field left out equals one that is undefined. */
+function sameEntry(a: QueueEntry, b: QueueEntry): boolean {
+  return sameEntryIgnoringSkipped(a, b) && a.skipped === b.skipped
 }

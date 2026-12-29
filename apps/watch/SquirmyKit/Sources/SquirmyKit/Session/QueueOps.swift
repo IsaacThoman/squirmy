@@ -74,7 +74,10 @@ public func applyQueueOps(_ base: SessionQueue, _ ops: [QueueOp], lengths: Queue
           case .entry(let entry):
             resolver.inline(entry)
             return entry
-          case .ref(let id): return resolver.get(id)
+          case .ref(let id, let skipped):
+            guard var entry = resolver.get(id) else { return nil }
+            if let skipped { entry.skipped = skipped ? true : nil }
+            return entry
           case .id: return nil
           }
         }
