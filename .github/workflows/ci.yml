@@ -136,11 +136,11 @@ jobs:
         uses: ./.github/actions/setup-node
 
       - name: Wait for audio tools
-        timeout-minutes: 8
+        timeout-minutes: 10
         run: |
-          for _ in $(seq 460); do test -s "$RUNNER_TEMP/audio-tools.status" && break; sleep 1; done
+          for _ in $(seq 540); do test -s "$RUNNER_TEMP/audio-tools.status" && break; sleep 1; done
           cat "$RUNNER_TEMP/audio-tools.log"
-          test -s "$RUNNER_TEMP/audio-tools.status" || { echo "::error::setup-audio-tools.sh did not finish in 460s"; exit 1; }
+          test -s "$RUNNER_TEMP/audio-tools.status" || { echo "::error::setup-audio-tools.sh did not finish in 540s"; exit 1; }
           exit "$(cat "$RUNNER_TEMP/audio-tools.status")"
 
       # Single-writer save on push keeps PR fan-out from evicting shared caches.

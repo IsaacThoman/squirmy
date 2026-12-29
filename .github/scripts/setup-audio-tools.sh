@@ -18,17 +18,20 @@ runner_apt_options=(
 
 verify_tools() {
   # Avoid `ffmpeg -version | head -1` under pipefail: head closes the pipe early and
-  # causes ffmpeg to exit 141 (SIGPIPE).
+  # causes ffmpeg to exit 141 (SIGPIPE). Propagate every failure explicitly because
+  # bash disables `set -e` when functions run inside an `if` condition.
   local ffmpeg_ver
-  ffmpeg_ver=$(ffmpeg -version)
-  printf '%s\n' "${ffmpeg_ver%%$'\n'*}"
-  fpcalc -version
+  ffmpeg_ver=$(ffmpeg -version) || return $?
+  printf '%s\n' "${ffmpeg_ver%%$'\n'*}" || return $?
+  fpcalc -version || return $?
 }
 
 reset_cache_dir() {
+  # Propagate failures explicitly because `download` runs inside `if` conditions
+  # where bash disables `set -e`.
   if [[ -n "$cache_dir" ]]; then
-    sudo rm -f "$cache_dir"/*.deb "$cache_dir"/partial/*
-    mkdir -p "$cache_dir/partial"
+    sudo rm -f "$cache_dir"/*.deb "$cache_dir"/partial/* || return $?
+    mkdir -p "$cache_dir/partial" || return $?
   fi
 }
 
@@ -45,7 +48,7 @@ if [[ -n "$cache_dir" ]]; then
       exit 0
     fi
     echo '::warning::Cached audio-tool packages failed to install; clearing cache and falling back to apt mirrors.'
-    sudo rm -f "$cache_dir"/*.deb
+    reset_cache_dir
     fix_broken=(--fix-broken)
   fi
   mkdir -p "$cache_dir/partial"
@@ -55,7 +58,7 @@ fi
 download() {
   # Clear any partial or older-mirror .deb archives before each mirror attempt so a
   # failover cannot leave mixed package versions in AUDIO_TOOLS_CACHE_DIR.
-  reset_cache_dir
+  reset_cache_dir || return $?
   # Bound the total fetch time even if the mirror keeps transferring slowly.
   # Finish downloading before letting apt start dpkg.
   sudo timeout --kill-after=5s 45s apt-get "${apt_options[@]}" update &&

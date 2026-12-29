@@ -17,7 +17,7 @@ function writeExecutable(filePath, content) {
 
 /**
  * Builds an isolated mock bin directory for running setup-audio-tools.sh without touching
- * system apt/dpkg. Mock `ffmpeg` emits 1,500 lines (>64 KiB pipe buffer) so any early
+ * system apt/dpkg. Mock `ffmpeg` emits 1,500 lines (>100 KiB pipe buffer) so any early
  * pipe close (`| head -1`) reliably triggers SIGPIPE (141) under `set -o pipefail`.
  */
 function createMockEnv(scenario = {}) {
@@ -26,17 +26,24 @@ function createMockEnv(scenario = {}) {
   const cacheDir = path.join(dir, 'cache')
   const stateDir = path.join(dir, 'state')
   const logFile = path.join(stateDir, 'calls.log')
+  const installedMarker = path.join(stateDir, 'apt-installed')
   mkdirSync(binDir, { recursive: true })
   mkdirSync(cacheDir, { recursive: true })
   mkdirSync(stateDir, { recursive: true })
 
   // Mock sudo strips leading VAR=VAL env assignments and executes the target command.
+  // Optional `failRm` fails `rm` calls on cacheDir to test reset_cache_dir error propagation.
   writeExecutable(path.join(binDir, 'sudo'), `#!/usr/bin/env bash
 set -euo pipefail
 while [[ $# -gt 0 && "$1" == *=* ]]; do
   export "$1"
   shift
 done
+if [[ "${scenario.failRm ? '1' : '0'}" == "1" && "$1" == "rm" ]]; then
+  printf 'sudo-rm-failed %s\n' "$*" >> "${logFile}"
+  echo "rm: permission denied" >&2
+  exit 1
+fi
 exec "$@"
 `)
 
@@ -101,13 +108,22 @@ if [[ " $* " == *" --no-download "* ]]; then
     echo "missing --fix-broken on recovery install" >&2
     exit 98
   fi
+  touch "${installedMarker}"
 fi
 exit 0
 `)
 
   // Emit >100 KiB of output to overflow OS pipe buffers if piped to `head -1`.
+  // Supports failing before apt install (`ffmpegFailBeforeInstall`) or persistently (`ffmpegExitCode`).
   writeExecutable(path.join(binDir, 'ffmpeg'), `#!/usr/bin/env bash
 set -euo pipefail
+printf 'ffmpeg %s\n' "$*" >> "${logFile}"
+if [[ "${scenario.ffmpegAlwaysFail ? '1' : '0'}" == "1" ]]; then
+  exit ${scenario.ffmpegExitCode ?? 127}
+fi
+if [[ "${scenario.ffmpegFailUntilAptInstall ? '1' : '0'}" == "1" && ! -f "${installedMarker}" ]]; then
+  exit ${scenario.ffmpegExitCode ?? 127}
+fi
 echo "ffmpeg version 6.1.1-3ubuntu5 mock"
 for i in $(seq 1 1500); do
   printf 'configuration: --enable-mock-feature-%04d --padding=0123456789abcdef0123456789abcdef\n' "$i"
@@ -116,6 +132,13 @@ done
 
   writeExecutable(path.join(binDir, 'fpcalc'), `#!/usr/bin/env bash
 set -euo pipefail
+printf 'fpcalc %s\n' "$*" >> "${logFile}"
+if [[ "${scenario.fpcalcAlwaysFail ? '1' : '0'}" == "1" ]]; then
+  exit ${scenario.fpcalcExitCode ?? 127}
+fi
+if [[ "${scenario.fpcalcFailUntilAptInstall ? '1' : '0'}" == "1" && ! -f "${installedMarker}" ]]; then
+  exit ${scenario.fpcalcExitCode ?? 127}
+fi
 echo "fpcalc version 1.5.1"
 `)
 
@@ -150,6 +173,85 @@ describe('setup-audio-tools.sh', () => {
       assert.match(calls, /^dpkg -i /m)
       assert.doesNotMatch(calls, /^apt-get /m)
       assert.deepEqual(readdirSync(mock.cacheDir).sort(), ['ffmpeg_6.1.deb', 'libchromaprint_1.5.deb'])
+    } finally {
+      rmSync(mock.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('falls back to fresh apt install when cached dpkg -i succeeds but ffmpeg exits 127 while fpcalc exits 0', () => {
+    const mock = createMockEnv({
+      ffmpegFailUntilAptInstall: true,
+      ffmpegExitCode: 127,
+      requireNonInteractiveInstall: true,
+      requireFixBroken: true,
+    })
+    try {
+      writeFileSync(path.join(mock.cacheDir, 'incomplete_1.0.deb'), 'partial-cache')
+
+      const result = runSetup(mock)
+      assert.equal(result.status, 0, result.stderr || result.stdout)
+      assert.match(result.stdout, /Cached audio-tool packages failed to install/)
+      assert.match(result.stdout, /ffmpeg version 6\.1\.1-3ubuntu5 mock/)
+      assert.match(result.stdout, /fpcalc version 1\.5\.1/)
+
+      const calls = readFileSync(mock.logFile, 'utf8')
+      assert.match(calls, /^dpkg -i /m)
+      assert.match(calls, /^apt-get /m)
+      assert.deepEqual(readdirSync(mock.cacheDir).sort(), ['ffmpeg_6.1-mirror1.deb', 'libchromaprint_1.5-mirror1.deb'])
+    } finally {
+      rmSync(mock.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed when ffmpeg remains broken after fresh apt fallback', () => {
+    const mock = createMockEnv({
+      ffmpegAlwaysFail: true,
+      ffmpegExitCode: 127,
+    })
+    try {
+      writeFileSync(path.join(mock.cacheDir, 'incomplete_1.0.deb'), 'partial-cache')
+
+      const result = runSetup(mock)
+      assert.equal(result.status, 127, `expected exit 127, got ${result.status}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`)
+
+      const calls = readFileSync(mock.logFile, 'utf8')
+      assert.match(calls, /^dpkg -i /m)
+      assert.match(calls, /^apt-get /m)
+    } finally {
+      rmSync(mock.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed when fpcalc remains broken after fresh apt fallback', () => {
+    const mock = createMockEnv({
+      fpcalcAlwaysFail: true,
+      fpcalcExitCode: 127,
+    })
+    try {
+      writeFileSync(path.join(mock.cacheDir, 'incomplete_1.0.deb'), 'partial-cache')
+
+      const result = runSetup(mock)
+      assert.equal(result.status, 127, `expected exit 127, got ${result.status}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`)
+
+      const calls = readFileSync(mock.logFile, 'utf8')
+      assert.match(calls, /^dpkg -i /m)
+      assert.match(calls, /^apt-get /m)
+    } finally {
+      rmSync(mock.dir, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed and never runs apt-get over stale packages when reset_cache_dir fails', () => {
+    const mock = createMockEnv({
+      failRm: true,
+    })
+    try {
+      const result = runSetup(mock)
+      assert.notEqual(result.status, 0, 'expected non-zero exit when reset_cache_dir cannot clear stale packages')
+
+      const calls = readFileSync(mock.logFile, 'utf8')
+      assert.match(calls, /^sudo-rm-failed /m)
+      assert.doesNotMatch(calls, /^apt-get /m)
     } finally {
       rmSync(mock.dir, { recursive: true, force: true })
     }
@@ -198,19 +300,21 @@ describe('setup-audio-tools.sh', () => {
     }
   })
 
-  it('keeps workflow Wait for audio tools budget above worst-case 3-mirror timeout', () => {
+  it('keeps workflow Wait for audio tools budget above worst-case failed dpkg, 3-mirror network, unpack, and logs', () => {
     const script = readFileSync(scriptPath, 'utf8')
     const workflow = readFileSync(workflowPath, 'utf8')
 
-    const updateMatch = /timeout --kill-after=(\d+)s (\d+)s apt-get[\s\S]*?update/.exec(script)
-    const downloadMatch = /timeout --kill-after=(\d+)s (\d+)s apt-get[\s\S]*?--download-only/.exec(script)
-    assert.ok(updateMatch, 'expected bounded apt-get update timeout')
-    assert.ok(downloadMatch, 'expected bounded apt-get download timeout')
+    const timeoutsMatch = /sudo timeout --kill-after=(\d+)s (\d+)s apt-get[^\n]*update\s*&&\s*\n\s*sudo timeout --kill-after=(\d+)s (\d+)s apt-get[\s\S]*?--download-only/.exec(script)
+    assert.ok(timeoutsMatch, 'expected bounded apt-get update and download timeouts')
 
     const worstCaseThreeMirrorsSec = 3 * (
-      Number(updateMatch[1]) + Number(updateMatch[2]) +
-      Number(downloadMatch[1]) + Number(downloadMatch[2])
+      Number(timeoutsMatch[1]) + Number(timeoutsMatch[2]) +
+      Number(timeoutsMatch[3]) + Number(timeoutsMatch[4])
     )
+    // Reserve >=90s beyond the 3-mirror network ceiling (435s; >=510s floor) for failed
+    // cached dpkg, final dpkg unpack/configure, verification, and log printing without
+    // relying on setup-node overlap duration.
+    const requiredMinPollSec = Math.max(510, worstCaseThreeMirrorsSec + 90)
 
     const waitSeqMatch = /Wait for audio tools[\s\S]*?timeout-minutes:\s*(\d+)[\s\S]*?seq\s+(\d+)/.exec(workflow)
     assert.ok(waitSeqMatch, 'expected Wait for audio tools step with timeout-minutes and seq')
@@ -218,12 +322,12 @@ describe('setup-audio-tools.sh', () => {
     const pollLimitSec = Number(waitSeqMatch[2])
 
     assert.ok(
-      pollLimitSec > worstCaseThreeMirrorsSec,
-      `Wait poll limit (${pollLimitSec}s) must exceed worst-case 3-mirror download timeout (${worstCaseThreeMirrorsSec}s)`,
+      pollLimitSec >= requiredMinPollSec,
+      `Wait poll limit (${pollLimitSec}s) must be >= ${requiredMinPollSec}s (3-mirror ${worstCaseThreeMirrorsSec}s + 90s failed-dpkg/unpack/log margin)`,
     )
     assert.ok(
-      stepTimeoutSec > pollLimitSec,
-      `Step timeout (${stepTimeoutSec}s) must exceed poll limit (${pollLimitSec}s) so logs print before cutoff`,
+      stepTimeoutSec >= pollLimitSec + 30,
+      `Step timeout (${stepTimeoutSec}s) must exceed poll limit (${pollLimitSec}s) by >=30s so logs print before cutoff`,
     )
   })
 })
