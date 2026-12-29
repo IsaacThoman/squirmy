@@ -2806,6 +2806,47 @@ describe('SessionClient engine', () => {
     expect(engine.getStatus()).toMatchObject({ entryId: session.current!.id, state: 'playing' })
   })
 
+  it.each(['success', 'error'])('ignores a late %s after abandoning a load and promoting the same song gaplessly', async outcome => {
+    const onLoadError = vi.fn()
+    const { client, server, engine, resolvePlayback, calls, settle } = setup({ onLoadError })
+    server.applyReports = true
+    await settle()
+    client.dispatch({ type: 'playTracks', tracks: seeds(1, 2, 3), seed: 1 })
+    await settle()
+    const first = client.getSnapshot().session.current!
+    const second = client.getSnapshot().queue.queue[0]!
+
+    // Force the skip to request a new descriptor while the engine still has the next song buffered.
+    let answerLate!: () => void
+    resolvePlayback.mockImplementationOnce(entry => new Promise((resolve, reject) => {
+      answerLate = () => outcome === 'success' ? resolve(descriptor(entry)) : reject(new ApiError(403, 'forbidden', 'Unavailable'))
+    }))
+    client.forgetPlayback(second.trackId)
+    client.dispatch({ type: 'next' })
+    client.dispatch({ type: 'previous' })
+    await settle()
+    expect(engine.loaded?.entryId).toBe(first.id)
+    expect(engine.preloaded?.entryId).toBe(second.id)
+
+    // Promote before the abandoned lookup's stall timer fires.
+    await vi.advanceTimersByTimeAsync(200)
+    const loads = calls('load').length
+    const reports = server.reports.length
+    engine.finish()
+    await settle()
+    await vi.advanceTimersByTimeAsync(15_000)
+    await settle()
+    expect(engine.getStatus()).toMatchObject({ entryId: second.id, state: 'playing', positionMs: 15_000 })
+
+    answerLate()
+    await settle()
+    expect(calls('load')).toHaveLength(loads)
+    expect(onLoadError).not.toHaveBeenCalled()
+    expect(engine.getStatus()).toMatchObject({ entryId: second.id, state: 'playing', positionMs: 15_000 })
+    expect(server.session.stalled).toBe(false)
+    expect(server.reports.slice(reports).filter(r => r.entryId === second.id && ['buffering', 'error'].includes(r.status))).toEqual([])
+  })
+
   it('keeps the newer preload when an older resolve of the same entry answers late', async () => {
     const { client, engine, resolvePlayback } = await playingHere()
     let answerLate: (value: PlaybackDescriptor) => void = () => undefined

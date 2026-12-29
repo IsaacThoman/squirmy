@@ -1748,6 +1748,8 @@ export class SessionClient {
     const running = status.state === 'playing' || waiting
     const trackChanged = this.loadedTrack !== null && this.loadedTrack.entryId === current.id && this.loadedTrack.trackId !== current.trackId
     const alreadyLoading = this.loadingTarget?.entryId === current.id && this.loadingTarget.trackId === current.trackId
+    // Returning to a loaded song can leave a lookup alive until that next song is playing gaplessly.
+    if (this.loadingTarget && !alreadyLoading) this.cancelPendingLoad()
     if (status.entryId !== current.id || trackChanged) {
       // Jumping past the preload must disarm it before the new song's lookup.
       // Keep it when the engine can promote it directly into the requested load.
@@ -1831,9 +1833,7 @@ export class SessionClient {
       this.takeover = null
       this.player.engine.preload(null)
     }
-    this.loadToken += 1
-    this.clearDescribeStallTimer()
-    this.loadingTarget = null
+    this.cancelPendingLoad()
     this.loadedTrack = null
     this.refusedEntryId = null
     this.deferredRefusalEntryId = null
@@ -1877,6 +1877,12 @@ export class SessionClient {
     }
   }
 
+  private cancelPendingLoad(): void {
+    this.loadToken += 1
+    this.clearDescribeStallTimer()
+    this.loadingTarget = null
+  }
+
   private clearDescribeStallTimer(): void {
     if (this.describeStallTimer === null) return
     clearTimer(this.describeStallTimer)
@@ -1917,7 +1923,6 @@ export class SessionClient {
       if (token === this.loadToken) this.clearDescribeStallTimer()
       if (token !== this.loadToken) return
       this.loadingTarget = null
-      // Returning to an already loaded entry starts no new lookup to supersede this one.
       if (this.local.current?.id !== entry.id || this.local.current.trackId !== entry.trackId) return
       const refused = isRefusal(error)
       // Whatever the engine still holds is the entry before this one; it must not go on playing.
