@@ -134,18 +134,78 @@ jobs:
           echo "App Clip size is $bytes bytes out of 15000000"
           test "$bytes" -lt 15000000
 
+      # Build SquirmyPlaybackControls before booting the simulator so SwiftPM resolution and
+      # compilation do not overlap first-boot simulator work on the 3-vCPU runner.
+      - name: Build SquirmyPlaybackControls for simulator testing
+        if: matrix.tv == '0'
+        id: playback_build
+        working-directory: apps/mobile/modules/now-playing
+        run: |
+          set -euo pipefail
+          dd="$RUNNER_TEMP/playback-controls-dd"
+          rm -rf "$dd"
+          arch=$(uname -m)
+          xcodebuild build-for-testing \
+            -scheme SquirmyPlaybackControls \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath "$dd" \
+            ARCHS="$arch" \
+            DEBUG_INFORMATION_FORMAT=dwarf
+          shopt -s nullglob
+          runs=("$dd/Build/Products/"*.xctestrun)
+          test "${#runs[@]}" -eq 1
+          test_bin="$dd/Build/Products/Debug-iphonesimulator/SquirmyPlaybackControlsTests.xctest/SquirmyPlaybackControlsTests"
+          test -x "$test_bin"
+          lipo -archs "$test_bin" | grep -qw "$arch"
+          echo "xctestrun=${runs[0]}" >> "$GITHUB_OUTPUT"
+
       # Only now: a new simulator's first boot keeps the runner busy for minutes, which more
       # than doubled the compile's time when it booted alongside.
-      - name: Open the app in a simulator and check that it starts
+      - name: Boot ${{ matrix.name }} simulator
+        id: sim_boot
         run: |
+          set -euo pipefail
           udid=$(bash .github/scripts/launch-check.sh boot ${{ matrix.platform }})
-          if [ "${{ matrix.tv }}" = 0 ]; then
-            (cd apps/mobile/modules/now-playing && xcodebuild test -scheme SquirmyPlaybackControls \
-              -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO)
-            bash .github/scripts/launch-check.sh clip "$udid" \
-              apps/mobile/ios/build/Build/Products/Release-iphonesimulator/Squirmy.app/AppClips/SquirmyClip.app
-          fi
-          bash .github/scripts/launch-check.sh run "$udid" apps/mobile/ios/build/Build/Products/Release-${{ matrix.sdk }}/Squirmy.app
+          test -n "$udid"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          xcrun simctl bootstatus "$udid" -b
+
+      - name: Run SquirmyPlaybackControls simulator tests
+        if: matrix.tv == '0'
+        id: playback_test
+        run: |
+          set -euo pipefail
+          dd="$RUNNER_TEMP/playback-controls-dd"
+          test_log="$RUNNER_TEMP/playback-controls-test.log"
+          trap 'rm -rf "$dd" "$test_log"' EXIT
+          xcodebuild test-without-building \
+            -xctestrun "${{ steps.playback_build.outputs.xctestrun }}" \
+            -destination "platform=iOS Simulator,id=${{ steps.sim_boot.outputs.udid }}" \
+            -derivedDataPath "$dd" \
+            -parallel-testing-enabled NO 2>&1 | tee "$test_log"
+          summary=$(grep -E "Executed [0-9]+ tests?, with 0 failures" "$test_log" | tail -n 1 || true)
+          executed=$(awk '{print $2}' <<< "$summary")
+          test -n "$executed" && test "$executed" -ge 1
+
+      - name: Check App Clip launch in simulator
+        if: matrix.tv == '0'
+        id: clip_launch
+        run: |
+          bash .github/scripts/launch-check.sh clip "${{ steps.sim_boot.outputs.udid }}" \
+            apps/mobile/ios/build/Build/Products/Release-iphonesimulator/Squirmy.app/AppClips/SquirmyClip.app
+
+      - name: Check ${{ matrix.name }} app launch in simulator
+        id: app_launch
+        run: |
+          bash .github/scripts/launch-check.sh run "${{ steps.sim_boot.outputs.udid }}" \
+            apps/mobile/ios/build/Build/Products/Release-${{ matrix.sdk }}/Squirmy.app
+
+      - name: Clean up simulator on failure
+        if: (failure() || cancelled()) && steps.sim_boot.outputs.udid != ''
+        run: |
+          udid="${{ steps.sim_boot.outputs.udid }}"
+          xcrun simctl shutdown "$udid" 2>/dev/null || true
+          xcrun simctl delete "$udid" 2>/dev/null || true
 
       # The job sets SQUIRMY_IOS_APP_CLIP_DOMAINS, so `#if !SQUIRMY_APP_CLIP` paths in the
       # app target (SquirmyReactHost.swift) would otherwise never compile in CI. Strip the App Clip
