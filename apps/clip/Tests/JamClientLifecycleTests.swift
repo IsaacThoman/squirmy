@@ -259,8 +259,8 @@ struct JamClientLifecycleTests {
     defer { session.invalidateAndCancel() }
 
     let client = JamClient(invite(), memory: env.memory, session: session, heartSettleDelay: .milliseconds(120))
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    // Scope the poll to the test so cancellation finishes before the session is invalidated.
+    async let _: Void = client.follow()
     try await eventually { client.canEditLibrary }
     try await eventually { LifecycleProtocol.held.withLock { $0.contains { $0.request.path == "/api/v1/jam/session" } } }
 
@@ -316,8 +316,7 @@ struct JamClientLifecycleTests {
     defer { session.invalidateAndCancel() }
 
     let client = JamClient(invite(), memory: env.memory, session: session, heartSettleDelay: .milliseconds(80))
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.canEditLibrary }
 
     let track = JamSave.track(TrackSummary(id: songA, title: "One", artistCredit: "Band", liked: false))
@@ -364,8 +363,7 @@ struct JamClientLifecycleTests {
     defer { session.invalidateAndCancel() }
 
     let client = JamClient(invite(), memory: env.memory, session: session, heartSettleDelay: .seconds(5))
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.canEditLibrary }
 
     let track = JamSave.track(TrackSummary(id: songA, title: "One", artistCredit: "Band", liked: false))
@@ -397,8 +395,7 @@ struct JamClientLifecycleTests {
     defer { session.invalidateAndCancel() }
 
     let client = JamClient(invite(), memory: env.memory, session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.canEditLibrary }
     try await eventually { LifecycleProtocol.held.withLock { $0.contains { $0.request.path == "/api/v1/jam/session" } } }
 
@@ -444,8 +441,7 @@ struct JamClientLifecycleTests {
     defer { session.invalidateAndCancel() }
 
     let client = JamClient(invite(), memory: env.memory, session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.connected }
 
     // Queue three commands: first hangs on HTTP, second & third wait behind it.
@@ -531,8 +527,7 @@ struct JamClientLifecycleTests {
     defer { session.invalidateAndCancel() }
 
     let client = JamClient(invite(), memory: env.memory, session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.connected }
 
     let track = TrackSummary(id: songA, title: "Sunrise", artistCredit: "June", durationMs: 16_000)
@@ -560,8 +555,7 @@ struct JamClientLifecycleTests {
     defer { session.invalidateAndCancel() }
 
     let client = JamClient(invite(), memory: env.memory, session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.connected }
 
     let track = TrackSummary(id: songA, title: "Sunrise", artistCredit: "June", durationMs: 16_000)
@@ -616,8 +610,7 @@ struct JamClientLifecycleTests {
     defer { session.invalidateAndCancel() }
 
     let client = JamClient(invite(), memory: env.memory, session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.canEditLibrary }
 
     let res: Void? = await client.editLibrary { try await $0.like(.track(TrackSummary(id: songA, title: "A", artistCredit: "")), liked: true) }
@@ -668,8 +661,7 @@ struct JamClientLifecycleTests {
     defer { session.invalidateAndCancel() }
 
     let client = JamClient(invite(), memory: env.memory, session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.canEditLibrary }
 
     let _: Void? = await client.editLibrary { try await $0.like(.track(TrackSummary(id: songA, title: "A", artistCredit: "")), liked: true) }
@@ -724,8 +716,7 @@ struct JamClientLifecycleTests {
     defer { session.invalidateAndCancel() }
 
     let client = JamClient(invite(), memory: env.memory, session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.connected }
 
     let curEntry = QueueEntry(id: "cur-1", trackId: "t-cur", durationMs: 10_000, state: .preparing)
@@ -833,8 +824,7 @@ struct JamClientLifecycleTests {
     defer { session.invalidateAndCancel() }
 
     let client = JamClient(invite(), memory: env.memory, session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.connected }
 
     // 7a: Count mismatch must NOT shift t2 onto t1 or t3 onto t2!
@@ -888,8 +878,7 @@ struct JamClientLifecycleTests {
       defer { session.invalidateAndCancel() }
 
       let client = JamClient(invite(), memory: env.memory, session: session, leaveTimeout: .seconds(5))
-      let loop = Task { await client.follow() }
-      defer { loop.cancel() }
+      async let _: Void = client.follow()
       try await eventually { client.connected }
 
       let leaveTask = Task { await client.leave() }
@@ -924,8 +913,7 @@ struct JamClientLifecycleTests {
       defer { session.invalidateAndCancel() }
 
       let client = JamClient(invite(), memory: env.memory, session: session, leaveTimeout: .milliseconds(80))
-      let loop = Task { await client.follow() }
-      defer { loop.cancel() }
+      async let _: Void = client.follow()
       try await eventually { client.connected }
 
       let started = ContinuousClock.now
@@ -956,8 +944,7 @@ struct JamClientLifecycleTests {
     defer { session.invalidateAndCancel() }
 
     let client = JamClient(invite(), memory: env.memory, session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.connected }
     try await eventually { LifecycleProtocol.held.withLock { $0.contains { $0.request.path == "/api/v1/jam/session" } } }
 
@@ -1012,8 +999,7 @@ struct JamClientLifecycleTests {
 
     let pendingEntry = QueueEntry(id: "row-a", trackId: "a", durationMs: 5_000)
     client.request(pendingEntry)
-    let resumedLoop = Task { await client.follow() }
-    defer { resumedLoop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { LifecycleProtocol.held.withLock { $0.contains { $0.request.path == "/api/v1/jam/session" } } }
 
     // Wait longer than the 20ms hydration debounce: summaries MUST NOT be fetched before the fresh snapshot returns!
@@ -1042,8 +1028,7 @@ struct JamClientLifecycleTests {
     defer { session.invalidateAndCancel() }
 
     let client = JamClient(invite(), memory: env.memory, session: session)
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
 
     try await eventually { LifecycleProtocol.held.withLock { $0.contains { $0.request.path == "/api/v1/jam/join" } } }
     // Delay the immediate join response by ~80ms so half-RTT is ~40ms.
@@ -1113,8 +1098,7 @@ struct JamClientLifecycleTests {
       hydrationMaxBackoff: .seconds(40),
       hydrationRetrySleep: { try await gate.sleep(from: $0, delay: $1) }
     )
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.connected }
 
     let entryA = QueueEntry(id: "e-a", trackId: "a", durationMs: 5_000)
@@ -1232,8 +1216,7 @@ struct JamClientLifecycleTests {
       hydrationBaseBackoff: .seconds(5),
       hydrationMaxBackoff: .seconds(30)
     )
-    let loop = Task { await client.follow() }
-    defer { loop.cancel() }
+    async let _: Void = client.follow()
     try await eventually { client.connected }
     try await eventually { LifecycleProtocol.held.withLock { $0.contains { $0.request.path == "/api/v1/jam/session" } } }
 
