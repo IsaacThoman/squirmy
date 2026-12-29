@@ -92,6 +92,9 @@ const RUNS_EVERYTHING = [
   // Referenced by root package.json (`"image-size": "file:apps/desktop/vendor/appdmg-image-size"`)
   // and copied directly by Dockerfile.
   /^apps\/desktop\/vendor\//,
+  // scripts/ci-test-lanes.test.mjs (which runs inside test-client) asserts include/exclude
+  // parity with apps/server/vitest.config.ts.
+  /^apps\/server\/vitest\.config\.ts$/,
 ]
 
 function isSafeRepoPath(file) {

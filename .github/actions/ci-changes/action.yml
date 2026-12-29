@@ -27,12 +27,12 @@ runs:
         BASE_REF: ${{ github.base_ref }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
-        set -uo pipefail
+        set -euo pipefail
 
         decide() {
           local output
           output="$(node scripts/ci-changes.mjs "$@")" || exit $?
-          printf '%s\n' "$output" | tee -a "$GITHUB_OUTPUT"
+          printf '%s\n' "$output" | tee -a "$GITHUB_OUTPUT" || exit $?
           exit 0
         }
 

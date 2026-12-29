@@ -319,6 +319,7 @@ describe('ci-changes routing decision matrix', () => {
     ['ci-changes action', ['.github/actions/ci-changes/action.yml']],
     ['audio tools script', ['.github/scripts/setup-audio-tools.sh']],
     ['apps/desktop/vendor/', ['apps/desktop/vendor/appdmg-image-size/index.cjs']],
+    ['apps/server/vitest.config.ts (asserted by ci-test-lanes.test.mjs in test-client)', ['apps/server/vitest.config.ts']],
     ['packaging/ (conservative fail-open)', ['packaging/macos/build-dmg.sh']],
     ['site/ (conservative fail-open)', ['site/index.html']],
     ['Dockerfile.site (conservative fail-open)', ['Dockerfile.site']],
@@ -432,6 +433,12 @@ describe('repository and workflow contracts', () => {
     assert.equal(visualizerDecision.outputs.test_web, true)
     assert.equal(visualizerDecision.outputs.test_client, true)
     assert.equal(visualizerDecision.outputs.image, true)
+
+    const lanesTest = readFileSync(path.join(repoRoot, 'scripts/ci-test-lanes.test.mjs'), 'utf8')
+    assert.match(lanesTest, /apps\/server\/vitest\.config\.ts/)
+    const vitestConfigDecision = decide(['apps/server/vitest.config.ts'], workspaces)
+    assert.equal(vitestConfigDecision.everything, true)
+    assert.equal(vitestConfigDecision.outputs.test_client, true)
   })
 
   it('preserves job names, lint t=0 start, PR-to-dev-only routing, cache writers, permissions, and release gate', () => {
@@ -448,6 +455,7 @@ describe('repository and workflow contracts', () => {
     assert.match(changesJob, /persist-credentials: false/)
     assert.doesNotMatch(changesJob, /GITHUB_TOKEN|GH_TOKEN|gh api|api\.github\.com/)
     assert.doesNotMatch(actionYaml, /GITHUB_TOKEN|GH_TOKEN|gh api|api\.github\.com/)
+    assert.match(actionYaml, /set -euo pipefail/)
     for (const key of OUTPUT_KEYS) {
       assert.match(changesJob, new RegExp(`${key}: \\$\\{\\{ steps\\.detect\\.outputs\\.${key} \\}\\}`))
     }
@@ -490,6 +498,12 @@ describe('repository and workflow contracts', () => {
 
     // test-client runs ci-changes.test.mjs alongside ci-test-lanes and setup-audio-tools tests.
     assert.match(extractJobBlock(workflow, 'test-client'), /scripts\/ci-changes\.test\.mjs/)
+    // test-server shard 1 also runs ci-test-lanes.test.mjs so server-only PRs still verify
+    // server test-file discovery and shard invariants when test-client is intentionally skipped.
+    assert.match(
+      extractJobBlock(workflow, 'test-server'),
+      /if: matrix\.shard == 1\n\s+run: node --test scripts\/ci-test-lanes\.test\.mjs/,
+    )
 
     // Release gate remains untouched.
     const releaseJob = extractJobBlock(workflow, 'release')
@@ -973,6 +987,55 @@ exec "${realGit}" "$@"
       })
       assert.notEqual(brokenRes.status, 0)
       assert.equal(brokenRes.outputText, '')
+    } finally {
+      rmSync(work, { recursive: true, force: true })
+    }
+  })
+
+  it('propagates failure when GITHUB_OUTPUT is unwritable (directory path) in routed and fail-open modes', () => {
+    const work = mkdtempSync(path.join(tmpdir(), 'squirmy-git-output-fail-'))
+    const originDir = path.join(work, 'origin')
+    const unwritableOutputDir = path.join(work, 'github-output-dir')
+    const runnerTemp = path.join(work, 'runner-temp')
+
+    try {
+      mkdirSync(originDir, { recursive: true })
+      mkdirSync(unwritableOutputDir, { recursive: true })
+      mkdirSync(runnerTemp, { recursive: true })
+      seedGitFixtureRepo(originDir)
+
+      runGit(originDir, ['checkout', '-b', 'pr-docs'])
+      writeFileSync(path.join(originDir, 'docs/unwritable.md'), '# Test\n')
+      runGit(originDir, ['add', 'docs/unwritable.md'])
+      runGit(originDir, ['commit', '-m', 'docs: unwritable output test'])
+      const headSha = runGit(originDir, ['rev-parse', 'HEAD'])
+
+      runGit(originDir, ['checkout', 'dev'])
+      runGit(originDir, ['merge', '--no-ff', '-m', 'Merge docs PR', 'pr-docs'])
+
+      const actionYaml = readFileSync(actionPath, 'utf8')
+      const script = extractBlockScalar(actionYaml, /run:\s*\|\n/)
+
+      for (const env of [
+        { EVENT_NAME: 'pull_request', BASE_REF: 'dev', PR_HEAD_SHA: headSha },
+        { EVENT_NAME: 'pull_request', BASE_REF: 'main', PR_HEAD_SHA: headSha },
+      ]) {
+        const res = spawnSync('bash', ['-c', script], {
+          cwd: originDir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            GITHUB_OUTPUT: unwritableOutputDir,
+            RUNNER_TEMP: runnerTemp,
+            ...env,
+          },
+        })
+        assert.notEqual(
+          res.status,
+          0,
+          `expected non-zero exit when GITHUB_OUTPUT is an unwritable directory (BASE_REF=${env.BASE_REF})`,
+        )
+      }
     } finally {
       rmSync(work, { recursive: true, force: true })
     }

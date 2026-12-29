@@ -211,6 +211,10 @@ jobs:
       - name: Set up Node.js and install dependencies
         uses: ./.github/actions/setup-node
 
+      - name: Verify test lane coverage
+        if: matrix.shard == 1
+        run: node --test scripts/ci-test-lanes.test.mjs
+
       - name: Wait for audio tools
         timeout-minutes: 10
         run: |
