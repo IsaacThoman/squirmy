@@ -71,20 +71,27 @@ function createMockEnv(opts = {}) {
   }
   put('sleep', '[[ "${1:-}" == "1" ]] && /bin/sleep 0.01\nexit 0')
   put('timeout', 'while [[ $# -gt 0 && "$1" == -* ]]; do shift; done\nshift\nexec "$@"')
+  if (opts.readyAttempts) {
+    put('seq', `n="\${1:-1}"; [[ "$n" == "120" ]] && n=${opts.readyAttempts}; for ((i=1; i<=n; i++)); do echo "$i"; done`)
+  }
   put('docker', `set -euo pipefail
 printf 'docker %s\\n' "$*" >> "${callsLog}"
 case "\${1:-}" in
-  image) exit ${opts.imagePresent ? 0 : 1} ;;
   pull)
     n=$(($(cat "${dir}/pulls" 2>/dev/null || echo 0) + 1)); printf '%s' "$n" > "${dir}/pulls"
     (( n <= ${opts.failPulls ?? 0} )) && { echo "transient pull failure $n" >&2; exit ${opts.pullExit ?? 1}; }
     echo "docker.io/library/postgres:17" ;;
   run) touch "${containerFlag}"; echo "mock-cid" ;;
-  inspect) [[ -f "${containerFlag}" ]] || exit 1; echo "${opts.state ?? 'running'}" ;;
+  inspect)
+    [[ -f "${containerFlag}" ]] || exit 1
+    n=$(($(cat "${dir}/inspects" 2>/dev/null || echo 0) + 1)); printf '%s' "$n" > "${dir}/inspects"
+    if (( ${opts.dieOnInspect ?? 0} > 0 && n >= ${opts.dieOnInspect ?? 0} )); then echo "exited"; else echo "${opts.state ?? 'running'}"; fi ;;
   logs) echo "mock-pg-log-line" ;;
   rm) rm -f "${containerFlag}" ;;
 esac`)
-  put('psql', `set -euo pipefail
+  put('psql', opts.printThenFail
+    ? 'echo 1; echo "psql failed after output" >&2; exit 2'
+    : `set -euo pipefail
 n=$(($(cat "${dir}/psqls" 2>/dev/null || echo 0) + 1)); printf '%s' "$n" > "${dir}/psqls"
 (( n <= ${opts.failPsql ?? 0} )) && { echo "connection refused" >&2; exit 2; }
 printf '%s\\n' '${opts.psqlOut ?? '1'}'`)
@@ -92,8 +99,8 @@ printf '%s\\n' '${opts.psqlOut ?? '1'}'`)
   const env = {
     ...process.env, PATH: `${binDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
     DOCKER_HOST: 'unix:///nonexistent/squirmy-mock.sock', RUNNER_TEMP: runnerTemp,
-    PG_PORT: '55432', PG_CONTAINER_NAME: 'squirmy-ci-pg-mock-1',
-    SQUIRMY_TEST_DATABASE_URL: 'postgres://postgres:squirmy@127.0.0.1:55432/postgres',
+    PG_CONTAINER_NAME: 'squirmy-ci-pg-mock-1',
+    SQUIRMY_TEST_DATABASE_URL: 'postgres://postgres:squirmy@127.0.0.1:5432/postgres',
   }
   return { dir, callsLog, containerFlag, run: script => spawnSync('bash', ['-c', script], { encoding: 'utf8', env }) }
 }
@@ -118,13 +125,14 @@ describe('ci.yml test-server Postgres prefetch', () => {
     assert.ok(startStep.timeoutMinutes >= 7)
 
     for (const token of [
-      '--pull=never', '-p "127.0.0.1:${PG_PORT:-5432}:5432"',
+      '--pull=never', '-p 127.0.0.1:5432:5432',
       '--tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=2g',
       '-e POSTGRES_USER=postgres', '-e POSTGRES_DB=postgres', '-e POSTGRES_PASSWORD=squirmy',
       '-c fsync=off', '-c synchronous_commit=off', '-c full_page_writes=off',
       '-c checkpoint_timeout=1h', '-c work_mem=32MB',
     ]) assert.ok(startStep.run.includes(token), `Start step missing ${token}`)
-    assert.doesNotMatch(startStep.run, /\bpg_isready\b/)
+    assert.doesNotMatch(prefetchStep.run, /docker image inspect/)
+    assert.doesNotMatch(startStep.run, /\bpg_isready\b|PG_PORT/)
     assert.match(startStep.run, /current_database\(\) = 'postgres'.*BETWEEN 170000 AND 179999/)
     for (const lane of ['test-server', 'test-web', 'test-client']) {
       assert.match(extractJob('test'), new RegExp(`^\\s+- ${lane}$`, 'm'))
@@ -140,18 +148,19 @@ describe('ci.yml test-server Postgres prefetch', () => {
       assert.match(res.stdout.trim(), /^Disposable Postgres ready \(squirmy-ci-pg-mock-1, \d+s\)\.$/)
       const calls = readFileSync(mock.callsLog, 'utf8')
       assert.equal((calls.match(/^docker pull --quiet postgres:17$/gm) ?? []).length, 3)
-      assert.match(calls, /^docker run -d --pull=never --name squirmy-ci-pg-mock-1 -p 127\.0\.0\.1:55432:5432/m)
+      assert.match(calls, /^docker run -d --pull=never --name squirmy-ci-pg-mock-1 -p 127\.0\.0\.1:5432:5432/m)
       assert.equal(existsSync(mock.containerFlag), true)
       assert.equal(mock.run(cleanupStep.run).status, 0)
       assert.equal(existsSync(mock.containerFlag), false)
     } finally { rmSync(mock.dir, { recursive: true, force: true }) }
   })
 
-  it('fails closed with logs on pull failure, SQL predicate failure, or exited container', { skip: isWindows }, () => {
+  it('fails closed fast on pull error, wrong SQL result, partial output with nonzero exit, or dead container', { skip: isWindows }, () => {
     for (const [opts, expectedStatus, pattern] of [
       [{ failPulls: 5, pullExit: 22 }, 22, /postgres:17 prefetch failed \(status=22\)[\s\S]*transient pull failure 3/],
-      [{ imagePresent: true, psqlOut: '' }, null, /did not become ready over TCP[\s\S]*mock-pg-log-line/],
-      [{ imagePresent: true, state: 'exited' }, null, /stopped \(state=exited\)[\s\S]*mock-pg-log-line/],
+      [{ psqlOut: '' }, null, /unexpected result \(empty\)[\s\S]*mock-pg-log-line/],
+      [{ printThenFail: true, readyAttempts: 3 }, null, /after 120 attempts[\s\S]*psql failed after output[\s\S]*mock-pg-log-line/],
+      [{ printThenFail: true, dieOnInspect: 2 }, null, /stopped \(state=exited\)[\s\S]*mock-pg-log-line/],
     ]) {
       const mock = createMockEnv(opts)
       try {

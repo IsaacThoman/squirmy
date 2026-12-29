@@ -109,14 +109,10 @@ jobs:
           (
             set +e
             status=1
-            if timeout --kill-after=5s 15s docker image inspect postgres:17 >/dev/null 2>&1; then
-              status=0
-            else
-              for attempt in 1 2 3; do
-                if timeout --kill-after=5s 60s docker pull --quiet postgres:17; then status=0; break; else status=$?; fi
-                (( attempt < 3 )) && sleep $(( attempt * 3 ))
-              done
-            fi
+            for attempt in 1 2 3; do
+              if timeout --kill-after=5s 60s docker pull --quiet postgres:17; then status=0; break; else status=$?; fi
+              (( attempt < 3 )) && sleep $(( attempt * 3 ))
+            done
             printf '%s\n' "$status" > "$RUNNER_TEMP/postgres-pull.status.tmp"
             mv "$RUNNER_TEMP/postgres-pull.status.tmp" "$RUNNER_TEMP/postgres-pull.status"
           ) > "$RUNNER_TEMP/postgres-pull.log" 2>&1 < /dev/null &
@@ -182,7 +178,7 @@ jobs:
           fi
 
           timeout --kill-after=5s 30s docker run -d --pull=never \
-            --name "$PG_CONTAINER_NAME" -p "127.0.0.1:${PG_PORT:-5432}:5432" \
+            --name "$PG_CONTAINER_NAME" -p 127.0.0.1:5432:5432 \
             --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=2g \
             -e POSTGRES_USER=postgres -e POSTGRES_DB=postgres -e POSTGRES_PASSWORD=squirmy \
             postgres:17 \
@@ -202,13 +198,18 @@ jobs:
                 exit 1
                 ;;
             esac
-            if [[ "$(PGCONNECT_TIMEOUT=3 timeout --kill-after=2s 5s "$psql_bin" "$SQUIRMY_TEST_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "$ready_sql" 2>"$RUNNER_TEMP/postgres-ready.err" || true)" == "1" ]]; then
-              echo "Disposable Postgres ready (${PG_CONTAINER_NAME}, ${SECONDS}s)."
-              exit 0
+            if ready_out=$(PGCONNECT_TIMEOUT=3 timeout --kill-after=2s 5s "$psql_bin" "$SQUIRMY_TEST_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "$ready_sql" 2>"$RUNNER_TEMP/postgres-ready.err"); then
+              if [[ "$ready_out" == "1" ]]; then
+                echo "Disposable Postgres ready (${PG_CONTAINER_NAME}, ${SECONDS}s)."
+                exit 0
+              fi
+              echo "::error::Disposable Postgres readiness query returned unexpected result (${ready_out:-empty})"
+              timeout --kill-after=5s 10s docker logs --tail 200 "$PG_CONTAINER_NAME" 2>&1 || true
+              exit 1
             fi
             sleep 0.5
           done
-          echo "::error::Disposable Postgres did not become ready over TCP within 60s"
+          echo "::error::Disposable Postgres did not become ready over TCP after 120 attempts"
           cat "$RUNNER_TEMP/postgres-ready.err" 2>/dev/null || true
           timeout --kill-after=5s 10s docker logs --tail 200 "$PG_CONTAINER_NAME" 2>&1 || true
           exit 1
