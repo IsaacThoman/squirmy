@@ -30,6 +30,7 @@ function makeRuntime(initial: {
     entryId: initial.entryId === undefined ? 'e1' : initial.entryId,
     entryState: initial.entryState ?? 'ready',
     unacked: initial.unacked ?? false,
+    disposed: false,
     offline: initial.offline ?? false,
     engineState: initial.engineState ?? 'paused',
     engineEntryId: initial.engineEntryId === undefined ? 'e1' : initial.engineEntryId,
@@ -55,6 +56,7 @@ function makeRuntime(initial: {
       },
       save: () => ({ pending: state.unacked ? [{ ackVersion: null }] : [] } as never),
       hasUnackedCommands: () => state.unacked,
+      isDisposed: () => state.disposed,
       onCommandSettled: listener => {
         commandListeners.add(listener);
         return () => commandListeners.delete(listener);
@@ -104,6 +106,16 @@ describe('settled()', () => {
     harness.emitCommandSettled();
 
     await expect(promise).resolves.toBe(true);
+  });
+
+  it.each(['command', 'playback'] as const)('aborts a pending %s wait when teardown discards the command', async wait => {
+    vi.useFakeTimers();
+    const harness = makeRuntime({ unacked: true, playing: false });
+    const promise = settled(harness.runtime, wait, 6000);
+    harness.update({ unacked: false, disposed: true });
+    harness.emitCommandSettled();
+    await expect(promise).resolves.toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('resolves immediately for offline local commands without waiting for server acks', async () => {

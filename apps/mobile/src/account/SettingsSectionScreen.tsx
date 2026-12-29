@@ -51,7 +51,7 @@ const copy = {
   serverMusic: { label: 'Include all server music', supporting: 'Adds every album on this server to your library' },
   libraryFooter: 'Your library is what you heart and what you upload. Everything on this server is on Home either way.',
   ratings: 'Rate songs from 1 to 5 stars in their menus',
-  explicit: 'Skip explicit songs and use clean versions when available',
+  explicit: 'Turn off to skip explicit songs and play clean versions when available',
   explicitRestricted: 'Turned off for your account by an admin',
   shareActivity: 'Others on this server see what you play',
   shareNowPlaying: { label: 'Now playing in other apps', supporting: 'Other users can see it in Subsonic apps' },

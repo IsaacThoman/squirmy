@@ -13,7 +13,7 @@ import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createUser } from '../../test/factories.js'
 import { createSession } from '../auth/service.js'
 import { sessionsModule } from './index.js'
-import { configureSessions, getSnapshot } from './service.js'
+import { configureSessions, getSnapshot, type SessionTimers } from './service.js'
 
 /**
  * End to end: real `SessionClient`s from client-core, each with a `FakeEngine`, talking
@@ -56,7 +56,7 @@ describe('sessions end to end', () => {
   })
   beforeEach(async () => {
     time = 1_800_000_000_000
-    configureSessions({ now, deviceGraceMs: 20_000 })
+    configureSessions({ now, deviceGraceMs: 20_000, timers: null })
     const user = await createUser()
     userId = user.id
     token = (await createSession(db, { userId, clientKind: 'test' })).token
@@ -67,6 +67,7 @@ describe('sessions end to end', () => {
       device.socket.disconnect()
     }
     await sessionsModule.stop!()
+    configureSessions({ timers: null })
   })
   afterAll(async () => {
     await app.close()
@@ -523,7 +524,21 @@ describe('sessions end to end', () => {
   })
 
   it('hands playback and signal path to a new tab that plays within the closed tab’s grace period', async () => {
-    configureSessions({ deviceGraceMs: 250 })
+    const pending = new Map<number, { callback: () => void; ms: number }>()
+    const cleared: number[] = []
+    let handles = 0
+    const timers: SessionTimers = {
+      set: (callback, ms) => {
+        const handle = ++handles
+        pending.set(handle, { callback, ms })
+        return handle
+      },
+      clear: (handle) => {
+        cleared.push(handle as number)
+        pending.delete(handle as number)
+      },
+    }
+    configureSessions({ deviceGraceMs: 250, timers })
     const first = await device('tab-grace-1')
     first.client.dispatch(playAlbum())
     await settled()
@@ -532,6 +547,9 @@ describe('sessions end to end', () => {
     // Close the first tab; its grace timer is still running.
     await offline(first)
     first.client.dispose()
+    await eventually(() => expect(pending.size).toBe(1))
+    const [graceHandle, graceTimer] = [...pending][0]!
+    expect(graceTimer.ms).toBe(250)
 
     const second = await device('tab-grace-2')
     await eventually(() => expect(second.client.getSnapshot().away?.id).toBe('tab-grace-1'))
@@ -539,6 +557,7 @@ describe('sessions end to end', () => {
     second.client.dispatch({ type: 'setRepeat', value: 'all' })
     await settled()
     expect(second.client.getSnapshot().session.activeDeviceId).toBe('tab-grace-1')
+    expect(pending.has(graceHandle)).toBe(true)
 
     // Starting playback on the new tab takes over immediately, loads audio, and reports its signal path.
     second.client.dispatch({ ...playAlbum(), startIndex: 1 })
@@ -551,7 +570,8 @@ describe('sessions end to end', () => {
     }))
 
     // The first tab's grace timer was cancelled and never pauses the new tab.
-    await new Promise((resolve) => setTimeout(resolve, 350))
+    expect(cleared).toContain(graceHandle)
+    expect(pending.size).toBe(0)
     expect(second.client.getSnapshot()).toMatchObject({
       isActiveDevice: true,
       away: null,

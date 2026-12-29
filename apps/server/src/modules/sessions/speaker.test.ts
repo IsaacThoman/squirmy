@@ -6,16 +6,16 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { SessionClient } from '@squirmy/client-core'
 import { createSocketTransport, subscribeVisualizer, type SquirmySocket, type VisualizerSample } from '@squirmy/client-core/socket'
-import type { SessionCommand } from '@squirmy/contracts'
-import { FakeSink, ffmpegDecoder, outputFormat, PcmEngine, startSpeaker, type Speaker } from '@squirmy/speaker'
+import { PlaybackDescriptor, type SessionCommand } from '@squirmy/contracts'
+import { bytesPerFrame, FakeSink, ffmpegDecoder, outputFormat, PcmEngine, SPEAKER_CODECS, startSpeaker, type Speaker } from '@squirmy/speaker'
 import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { io as connect } from 'socket.io-client'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
 import { mediaFiles, recordings } from '../../database/schema.js'
-import { startRealtime } from '../../realtime/index.js'
+import { disconnectSockets, startRealtime } from '../../realtime/index.js'
 import { makeSplitTone } from '../../test/audio.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createLibraryRoot, createUser } from '../../test/factories.js'
@@ -102,7 +102,7 @@ describe('a Squirmy speaker', () => {
     return { user, token }
   }
 
-  function speaker(token: string, id: string): { speaker: Speaker; sink: FakeSink } {
+  function speaker(token: string, id: string, onSignedOut = () => {}): { speaker: Speaker; sink: FakeSink } {
     const sink = new FakeSink(now)
     const engine = new PcmEngine({
       decoder: ffmpegDecoder(),
@@ -116,8 +116,7 @@ describe('a Squirmy speaker', () => {
     })
     const created = startSpeaker({
       server: url, token, device: { id, name: 'Living room', kind: 'speaker' }, engine, now,
-      onSignedOut: () => {}, onLog: () => {}, reportIntervalMs: 3_600_000,
-      socket: (server, auth) => connect(server, { path: '/socket.io', transports: ['websocket'], reconnection: false, autoConnect: false, auth: { token: auth } }),
+      onSignedOut, onLog: () => {}, reportIntervalMs: 3_600_000,
     })
     running.push(created)
     return { speaker: created, sink }
@@ -133,6 +132,111 @@ describe('a Squirmy speaker', () => {
     return client
   }
 
+  async function startQualityTest(id: string, trackCount: 1 | 2) {
+    // Keep the speaker clock within the server's signed URL lifetime.
+    time = Date.now()
+    const { album } = await splitAlbum('flac')
+    const { user, token } = await signIn('speaker')
+    const phoneToken = (await createSession(db, { userId: user.id, clientKind: 'ios' })).token
+    const { speaker: living, sink } = speaker(token, id)
+    const remote = phone(phoneToken)
+    await eventually(() => expect(remote.getSnapshot().devices.some((device) => device.id === id)).toBe(true))
+    const song: SessionCommand = {
+      type: 'playTracks',
+      tracks: album.tracks.slice(0, trackCount).map((track) => ({ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 })),
+      seed: 1, context: { type: 'album', id: album.albumId, title: album.title },
+    }
+    remote.dispatch({ type: 'setAutoplay', value: false })
+    remote.dispatch(song)
+    remote.dispatch({ type: 'transfer', deviceId: id, play: true })
+    await eventually(() => expect(sink.isOpen).toBe(true))
+    async function changeQuality() {
+      const response = await app.inject({
+        method: 'PATCH', url: '/api/v1/me/settings', headers: { authorization: `Bearer ${phoneToken}` },
+        payload: { qualityWifi: 'high', normalization: 'off' },
+      })
+      expect(response.statusCode).toBe(200)
+    }
+    return { living, sink, remote, song, changeQuality }
+  }
+
+  it('applies a phone quality change when replaying a recently heard song', async () => {
+    const { living, sink, remote, song, changeQuality } = await startQualityTest('speaker-quality-test', 1)
+    const first = living.client.getSnapshot().signal!
+    expect(first.delivery.profile).toBe('original')
+    expect(first.normalization.mode).toBe('auto')
+
+    await changeQuality()
+    // Normalization and quality arrive together. The current stream should keep playing.
+    await eventually(() => expect(living.client.getSnapshot().signal?.normalization.mode).toBe('off'))
+    expect(living.client.getSnapshot().signal?.delivery.profile).toBe('original')
+    expect(sink.opens).toHaveLength(1)
+
+    remote.dispatch(song)
+    await eventually(() => {
+      const next = living.client.getSnapshot().signal
+      expect(next).toBeTruthy()
+      expect(next!.entryId).not.toBe(first.entryId)
+    })
+    expect(living.client.getSnapshot().signal?.delivery.profile).toBe('opus_mp4_192')
+    await eventually(() => expect(sink.opens).toHaveLength(2))
+  })
+
+  async function startQualityRace(id: string, trackCount: 1 | 2) {
+    const realFetch = globalThis.fetch
+    const gates: (() => void)[] = []
+    let playbackRequests = 0
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const { pathname } = new URL(typeof input === 'string' || input instanceof URL ? input : input.url)
+      if (pathname.endsWith('/playback')) playbackRequests++
+      const response = await realFetch(input, init)
+      if (pathname !== '/api/v1/me/settings') return response
+      // Read the original settings before changing them. Delay delivery to the speaker only.
+      const body = await response.text()
+      await new Promise<void>((resolve) => gates.push(resolve))
+      return new Response(body, { status: response.status, headers: response.headers })
+    })
+    onTestFinished(() => {
+      for (const open of gates) open()
+      spy.mockRestore()
+    })
+    const { living, remote, song, changeQuality } = await startQualityTest(id, trackCount)
+    await eventually(() => expect(gates).toHaveLength(1))
+    await changeQuality()
+    await eventually(() => expect(gates).toHaveLength(2))
+    async function release(index: number) {
+      gates[index]!()
+      // Allow the response and its promise continuations to drain before observing the client.
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+    return { living, remote, song, release, requests: () => playbackRequests }
+  }
+
+  it('ignores an older settings response that resolves after a newer quality change', async () => {
+    const { living, remote, song, release } = await startQualityRace('speaker-settings-order-test', 1)
+    const first = living.client.getSnapshot().signal!
+    await release(1)
+    await eventually(() => expect(living.client.getSnapshot().signal?.normalization.mode).toBe('off'))
+    await release(0)
+    remote.dispatch(song)
+    await eventually(() => expect(living.client.getSnapshot().signal?.entryId ?? first.entryId).not.toBe(first.entryId))
+    expect(living.client.getSnapshot().signal?.delivery.profile).toBe('opus_mp4_192')
+    expect(living.client.getSnapshot().signal?.normalization.mode).toBe('off')
+  })
+
+  it('ignores a pending settings response that resolves after stop()', async () => {
+    const preload = vi.spyOn(PcmEngine.prototype, 'preload')
+    onTestFinished(() => { preload.mockRestore() })
+    const { living, release, requests } = await startQualityRace('speaker-settings-stop-test', 2)
+    await eventually(() => expect(preload).toHaveBeenCalledTimes(1))
+    living.stop()
+    const playbackBefore = requests()
+    const preloadBefore = preload.mock.calls.length
+    await release(1)
+    expect(requests()).toBe(playbackBefore)
+    expect(preload).toHaveBeenCalledTimes(preloadBefore)
+  })
+
   /** Moves the shared clock in small steps, letting the real decoders and sockets keep up. */
   async function play(ms: number) {
     for (let elapsed = 0; elapsed < ms; elapsed += 20) {
@@ -140,6 +244,40 @@ describe('a Squirmy speaker', () => {
       await new Promise((resolve) => setTimeout(resolve, 2))
     }
   }
+
+  it('rejoins after the server closes its socket and still follows the phone', async () => {
+    const { user, token } = await signIn('ios')
+    const auth = await createSession(db, { userId: user.id, clientKind: 'speaker' })
+    const id = 'speaker-reconnect-test'
+    const { speaker: living } = speaker(auth.token, id)
+    const remote = phone(token)
+    await eventually(() => expect(remote.getSnapshot().devices.some(device => device.id === id)).toBe(true))
+    const previous = living.socket.id
+
+    // A role change closes the socket but leaves the session valid.
+    await disconnectSockets(user.id, { only: auth.sessionId })
+    await eventually(() => {
+      expect(living.socket.id).not.toBe(previous)
+      expect(living.client.getSnapshot().connection).toBe('online')
+    }, 3000)
+    remote.dispatch({ type: 'transfer', deviceId: id })
+    await eventually(() => expect(living.client.getSnapshot().isActiveDevice).toBe(true))
+  })
+
+  it('returns to pairing when the phone revokes the speaker session', async () => {
+    const { user, token } = await signIn('ios')
+    const auth = await createSession(db, { userId: user.id, clientKind: 'speaker' })
+    let signedOut = false
+    const { speaker: living } = speaker(auth.token, 'speaker-revoke-test', () => { signedOut = true })
+    await eventually(() => expect(living.client.getSnapshot().connection).toBe('online'))
+
+    const response = await app.inject({
+      method: 'DELETE', url: `/api/v1/auth/sessions/${auth.sessionId}`, headers: { authorization: `Bearer ${token}` },
+    })
+    expect(response.statusCode).toBe(200)
+    await eventually(() => expect(signedOut).toBe(true), 3000)
+    expect(living.socket.connected).toBe(false)
+  })
 
   for (const format of ['flac', 'alac'] as const) {
     it(`appears as a speaker, takes the session and plays the queue gaplessly (${format === 'flac' ? 'originals' : 'flac_mp4'})`, async () => {
@@ -188,6 +326,37 @@ describe('a Squirmy speaker', () => {
     })
   }
 
+  it('keeps a remote mute through a gapless transition after preloading at full volume', async () => {
+    const { album, whole } = await splitAlbum('flac')
+    const { token } = await signIn('speaker')
+    const id = 'speaker-muted-test'
+    const { speaker: living, sink } = speaker(token, id)
+    const preload = vi.spyOn(PcmEngine.prototype, 'preload')
+    onTestFinished(() => { preload.mockRestore() })
+    const remote = phone(token)
+    await eventually(() => expect(remote.getSnapshot().devices.some((device) => device.id === id)).toBe(true))
+    remote.dispatch({ type: 'setAutoplay', value: false })
+    remote.dispatch({
+      type: 'playTracks', tracks: album.tracks.map((track) => ({ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 })),
+      seed: 1, context: { type: 'album', id: album.albumId, title: album.title },
+    })
+    remote.dispatch({ type: 'transfer', deviceId: id, play: true })
+    await eventually(() => expect(sink.isOpen).toBe(true))
+    await eventually(() => expect(preload).toHaveBeenCalledWith(expect.objectContaining({ gain: 1 })))
+    await play(500)
+    expect(sink.heard().some(byte => byte !== 0)).toBe(true)
+
+    remote.dispatch({ type: 'setVolume', deviceId: id, value: 0 })
+    await eventually(() => expect(living.client.getSnapshot().session.volumes[id]).toBe(0))
+    await play(5000)
+    const heard = sink.heard()
+    expect(heard.length).toBe(whole.length)
+    // Disregard the first second, including the 300 ms already written when the phone muted.
+    const firstAudibleByte = heard.findIndex((byte, offset) => offset >= 44_100 * 8 && byte !== 0)
+    expect(firstAudibleByte).toBe(-1)
+    expect(sink.opens).toHaveLength(1)
+  })
+
   it('pauses and seeks when the phone says so', async () => {
     const { album } = await splitAlbum('flac')
     const { token } = await signIn('speaker')
@@ -214,5 +383,35 @@ describe('a Squirmy speaker', () => {
     await play(400)
     await eventually(() => expect(remote.getPositionMs()).toBeGreaterThanOrEqual(2300))
     expect(remote.getPositionMs()).toBeLessThan(2600)
+  })
+
+  it('seeks in an unmeasured transcode when the sound card uses a different sample rate', async () => {
+    const { album } = await splitAlbum('flac')
+    const track = album.tracks[0]!
+    // Before measurement the stream still has a sample rate, but no exact frame count.
+    await db.update(mediaFiles).set({
+      decodedFrames: null, decodedRate: null, primingFrames: null, paddingFrames: null,
+    }).where(eq(mediaFiles.id, track.fileId!))
+    const { token } = await signIn('speaker')
+    const response = await app.inject({
+      method: 'GET', url: `/api/v1/tracks/${track.recordingId}/playback?quality=high&codecs=${SPEAKER_CODECS}&containers=fmp4&engine=native`,
+      headers: { authorization: `Bearer ${token}` },
+    })
+    const media = PlaybackDescriptor.parse(response.json())
+    expect(media).toMatchObject({ profile: 'opus_mp4_192', sampleRate: 48_000, gapless: null })
+    const format = outputFormat({ rate: 96_000, maxRate: 96_000, encoding: 's32le' }, media)
+    const decoder = ffmpegDecoder()({ url: new URL(media.url, url).href, media, format, startFrame: 2 * format.sampleRate })
+    let frames = 0
+    try {
+      for (;;) {
+        const chunk = await decoder.read()
+        if (chunk === null) break
+        frames += chunk.length / bytesPerFrame(format)
+      }
+    } finally {
+      decoder.close()
+    }
+    // Two seconds into the first chirp. Without exact trimming allow one Opus packet of padding.
+    expect(Math.abs(frames * 1000 / format.sampleRate - (media.durationMs - 2000))).toBeLessThanOrEqual(20)
   })
 })
