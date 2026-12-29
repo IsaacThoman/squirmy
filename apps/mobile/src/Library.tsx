@@ -447,12 +447,18 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const playlistItem = useMadeOnce(useCallback((playlist: PlaylistSummary) => playlistCollection(playlist, link), [link]));
   const mixItem = useMadeOnce(useCallback((mix: MixSummary) => mixCollection(mix, link), [link]));
   const discoverMixes = useDiscoverMixes(mixScope && !server && !offline && capabilities.customMixes);
+  const discoverSections = useMemo(
+    () => (discoverMixes.data?.sections ?? []).filter(section =>
+      typeof section?.category === 'string' && typeof section.title === 'string' && Array.isArray(section.items)),
+    [discoverMixes.data],
+  );
   const madeForYou = useMemo(() => {
-    const discoverDaily = discoverMixes.data?.sections.find(one => one.category === 'daily')?.items;
+    const discoverDaily = discoverSections.find(one => one.category === 'daily')?.items
+      .filter(mix => typeof mix?.id === 'string' && typeof mix?.name === 'string');
     if (discoverDaily?.length) return discoverDaily.map(mixItem);
     const section = home.data?.sections.find(one => one.id === 'made-for-you');
     return section?.kind === 'items' ? section.items.flatMap(item => item.kind === 'mix' ? [mixItem(item.mix)] : []) : [];
-  }, [discoverMixes.data, home.data, mixItem]);
+  }, [discoverSections, home.data, mixItem]);
   const albumItem = useMadeOnce(useCallback((album: AlbumSummary) => albumCollection(album, link), [link]));
   const artistItem = useMadeOnce(useCallback((artist: ArtistSummary) => artistCollection(artist, link), [link]));
   const liked = useMemo(() => likedCollection(link), [link]);
@@ -544,12 +550,13 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     const byKey = new Map(items.map(item => [item.key, item]));
     const suggestions = madeForYou.filter(item => !filtering || matches(query, item.title, item.subtitle))
       .map(item => byKey.get(item.key) ?? collectionDim(item));
-    const discoverGroups: LibraryGroup[] = (discoverMixes.data?.sections ?? [])
+    const discoverGroups: LibraryGroup[] = discoverSections
       .filter(section => section.category !== 'daily')
       .map(section => ({
         id: `discover:${section.category}`,
         title: materialTabs ? section.title : headingTitle(section.title),
         items: section.items
+          .filter(mix => typeof mix?.id === 'string' && typeof mix?.name === 'string')
           .map(mix => byKey.get(mix.id) ?? collectionDim(mixItem(mix)))
           .filter(item => !filtering || matches(query, item.title, item.subtitle, section.title)),
       }))
@@ -567,7 +574,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     }
     result.push(...discoverGroups);
     return result;
-  }, [collectionDim, discoverMixes.data, filtering, items, madeForYou, mixItem, mixScope, offline, query, server]);
+  }, [collectionDim, discoverSections, filtering, items, madeForYou, mixItem, mixScope, offline, query, server]);
   const empty = !items.length && !tracks.length && !groups?.some(group => group.items.length);
   const grid = gridView && !rowsOnly;
   // The Library always lists Liked Songs, so only the server's music can be empty here.

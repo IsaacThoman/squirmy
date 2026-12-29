@@ -28,6 +28,7 @@ const tapFeedback = vi.fn();
 let offline = false;
 let android = false;
 let suggestions = [daily];
+let discoverData: { sections: unknown[]; totalCount: number } | undefined;
 let dailyError = false;
 const retryDaily = vi.fn();
 let folders: { id: string; name: string }[] = [];
@@ -36,7 +37,7 @@ let downloadsSummary: { count: number; pending: number; failed: number; collecti
 function emptyList() { return { data: [], items: [] }; }
 vi.mock('./data/queries', () => ({
   useHome: (enabled: boolean) => ({ isError: dailyError, refetch: retryDaily, data: enabled && !dailyError ? { sections: [{ id: 'made-for-you', kind: 'items', items: suggestions.map(mix => ({ kind: 'mix', mix })) }] } : undefined }),
-  useDiscoverMixes: () => ({ data: undefined }),
+  useDiscoverMixes: () => ({ data: discoverData }),
   useAllLikedMixes: (enabled: boolean) => likedMixes(enabled),
   useLibraryItems: (sort: string, enabled: boolean) => libraryItemsQuery(sort, enabled),
   useAllPlaylists: emptyList, useServerAlbums: emptyList,
@@ -141,6 +142,7 @@ beforeEach(() => {
   offline = false;
   android = false;
   suggestions = [daily];
+  discoverData = undefined;
   dailyError = false;
   retryDaily.mockReset();
   folders = [];
@@ -273,6 +275,20 @@ describe('Library → Mixes', () => {
     expect(screen.queryByText('Daily Mix')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Android Back' }));
     expect(screen.queryByText('Daily Mix')).toBeNull();
+  });
+
+  it('ignores malformed non-discover sections (such as a Home Jump back in section) in discoverMixes', () => {
+    const moodMix: MixSummary = { ...daily, id: 'mood-chill', name: 'Chill Mix', presetSlug: 'mood:chill', presetCategory: 'mood' };
+    discoverData = {
+      sections: [
+        { id: 'jump-back-in', title: 'Jump back in', kind: 'items', items: [{ kind: 'album', album: { id: 'a1', title: 'Album' } }] },
+        { category: 'mood', title: 'Moods & vibes', items: [moodMix] },
+      ],
+      totalCount: 1,
+    };
+    openMixes([]);
+    expect(screen.getAllByRole('heading').map(heading => heading.textContent)).toEqual(['Made for You', 'Moods & vibes']);
+    expect(screen.getByText('Chill Mix')).toBeTruthy();
   });
 });
 

@@ -883,6 +883,26 @@ describe('saved mixes in Library', () => {
     expect(main().getByRole('link', { name: /Shoegaze Mix/ })).toBeInTheDocument()
   })
 
+  it('ignores malformed non-discover sections in discoverMixes', async () => {
+    const fake = fakeServices()
+    const chillPreset = {
+      id: '00000000-0000-5000-8000-000000000101', name: 'Chill Mix', description: 'Laid-back tracks',
+      artworks: [], trackCount: 0, durationMs: 0, generatedAt: '1970-01-01T00:00:00.000Z',
+      seed: null, liked: false, custom: false, presetSlug: 'mood:chill', presetCategory: 'mood' as const,
+    }
+    fake.api.radio.discoverMixes.mockResolvedValue({
+      sections: [
+        { id: 'jump-back-in', title: 'Jump back in', kind: 'items', items: [{ kind: 'album', album: { id: 'a1' } }] } as unknown as never,
+        { category: 'mood', title: 'Moods & vibes', items: [chillPreset] },
+      ],
+      totalCount: 1,
+    })
+
+    await renderLibrary('/library?filter=mixes', fake)
+    expect(await main().findByRole('heading', { name: 'Explore mixes' })).toBeInTheDocument()
+    expect(await main().findByRole('link', { name: /Chill Mix/ })).toBeInTheDocument()
+  })
+
   it('skips text matching when the library search query is empty or whitespace', async () => {
     const fake = fakeServices()
     const accented = libraryTracks.map((song, i) => ({

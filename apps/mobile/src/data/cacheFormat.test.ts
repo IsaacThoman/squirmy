@@ -107,6 +107,26 @@ describe('hydrateSaved', () => {
     expect(queryClient.getQueryData(['album', 'a'])).toEqual({ title: 'fresh' });
     expect(queryClient.getQueryData(['home'])).toEqual({ sections: [] });
   });
+
+  it('drops corrupted mixDiscover entries that contain a Home Jump back in section and keeps valid ones', () => {
+    const queryClient = new QueryClient();
+    const corrupted = {
+      sections: [
+        { id: 'jump-back-in', title: 'Jump back in', kind: 'items', items: [{ kind: 'album', album: { id: 'a1' } }] },
+        { category: 'mood', title: 'Moods & vibes', items: [{ id: 'm1', name: 'Chill Mix' }] },
+      ],
+      totalCount: 1,
+    };
+    hydrateSaved(queryClient, JSON.stringify(query(['home', 'mixes', 'discover'], corrupted, now - hour)));
+    expect(queryClient.getQueryData(['home', 'mixes', 'discover'])).toBeUndefined();
+
+    const valid = {
+      sections: [{ category: 'mood', title: 'Moods & vibes', items: [{ id: 'm1', name: 'Chill Mix' }] }],
+      totalCount: 1,
+    };
+    hydrateSaved(queryClient, JSON.stringify(query(['home', 'mixes', 'discover'], valid, now - hour)));
+    expect(queryClient.getQueryData(['home', 'mixes', 'discover'])).toEqual(valid);
+  });
 });
 
 describe('withSavedParts', () => {

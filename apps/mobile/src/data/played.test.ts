@@ -1,6 +1,6 @@
 import { JUMP_BACK_IN } from '@squirmy/client-core';
 import {
-  queryKeys, type AlbumDetail, type AlbumSummary, type HomeResponse, type LibraryItem, type Page, type PlaylistSummary,
+  queryKeys, type AlbumDetail, type AlbumSummary, type HomeResponse, type LibraryItem, type MixDiscoverResponse, type Page, type PlaylistSummary,
 } from '@squirmy/contracts';
 import { QueryClient, type InfiniteData } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
@@ -128,5 +128,40 @@ describe('markPlayedOptimistically (mobile)', () => {
     ]);
     expect(client.getQueryData(libraryKey)).toEqual(library([second, first], confirmedAt));
     expect(client.getQueryData(homeKey)).toEqual(home([second, first]));
+  });
+
+  it('does not inject Home Jump back in sections into mixDiscover queries under the home prefix', async () => {
+    const client = new QueryClient();
+    installPlayedOrdering(client);
+    const playedAlbum = album('a1');
+    const detach = attachLibraryStore(client, {
+      patch: () => undefined,
+      covers: () => false,
+      homeItem: played => (played.kind === 'album' && played.id === playedAlbum.id ? { kind: 'album', album: playedAlbum } : undefined),
+    });
+    const discover: MixDiscoverResponse = {
+      sections: [{
+        category: 'mood',
+        title: 'Moods & vibes',
+        items: [{
+          id: 'mix-1', name: 'Chill Mix', description: 'Laid-back tracks', artworks: [],
+          trackCount: 0, durationMs: 0, generatedAt: '1970-01-01T00:00:00.000Z',
+          seed: null, liked: false, custom: false, presetSlug: 'mood:chill', presetCategory: 'mood',
+        }],
+      }],
+      totalCount: 1,
+    };
+
+    const settle = markPlayedOptimistically(client, { type: 'album', id: playedAlbum.id, title: playedAlbum.title })!;
+    await client.fetchQuery({ queryKey: queryKeys.mixDiscover(), queryFn: async () => discover });
+    expect(client.getQueryData(queryKeys.mixDiscover())).toEqual(discover);
+
+    // Even an empty MixDiscoverResponse must not be mistaken for an empty HomeResponse.
+    const emptyDiscover: MixDiscoverResponse = { sections: [], totalCount: 0 };
+    await client.fetchQuery({ queryKey: queryKeys.mixDiscover(), queryFn: async () => emptyDiscover });
+    expect(client.getQueryData(queryKeys.mixDiscover())).toEqual(emptyDiscover);
+
+    settle(true);
+    detach();
   });
 });

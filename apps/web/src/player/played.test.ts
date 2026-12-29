@@ -1,6 +1,6 @@
 import { JUMP_BACK_IN } from '@squirmy/client-core'
 import { queryKeys } from '@squirmy/contracts/runtime'
-import type { AlbumDetail, AlbumSummary, HomeResponse, LibraryItem, Page, PlaylistSummary } from '@squirmy/contracts'
+import type { AlbumDetail, AlbumSummary, HomeResponse, LibraryItem, MixDiscoverResponse, Page, PlaylistSummary } from '@squirmy/contracts'
 import { QueryClient, QueryObserver, type InfiniteData } from '@tanstack/react-query'
 import { describe, expect, it, vi } from 'vitest'
 import { installPlayedOrdering, markPlayedOptimistically } from './played'
@@ -116,5 +116,38 @@ describe('markPlayedOptimistically (web)', () => {
     await client.fetchQuery({ queryKey: playedKey, queryFn: async () => library([second, first]) })
     expect(client.getQueryData(playedKey)).toEqual(library([second, first]))
     release()
+  })
+
+  it('does not inject Home Jump back in sections into mixDiscover queries under the home prefix', async () => {
+    const client = new QueryClient()
+    installPlayedOrdering(client)
+    const playedAlbum = album('a1')
+    client.setQueryData<AlbumDetail>(queryKeys.album(playedAlbum.id), {
+      ...playedAlbum,
+      releaseDate: null, genres: [], description: null, label: null, durationMs: 0, discs: [],
+      liked: false, wanted: false, library: null, versions: [], moreBy: null, ownedVersions: [], versionId: null,
+    })
+    const discover: MixDiscoverResponse = {
+      sections: [{
+        category: 'mood',
+        title: 'Moods & vibes',
+        items: [{
+          id: 'mix-1', name: 'Chill Mix', description: 'Laid-back tracks', artworks: [],
+          trackCount: 0, durationMs: 0, generatedAt: '1970-01-01T00:00:00.000Z',
+          seed: null, liked: false, custom: false, presetSlug: 'mood:chill', presetCategory: 'mood',
+        }],
+      }],
+      totalCount: 1,
+    }
+
+    const settle = markPlayedOptimistically(client, { type: 'album', id: playedAlbum.id, title: playedAlbum.title })!
+    await client.fetchQuery({ queryKey: queryKeys.mixDiscover(), queryFn: async () => discover })
+    expect(client.getQueryData(queryKeys.mixDiscover())).toEqual(discover)
+
+    const emptyDiscover: MixDiscoverResponse = { sections: [], totalCount: 0 }
+    await client.fetchQuery({ queryKey: queryKeys.mixDiscover(), queryFn: async () => emptyDiscover })
+    expect(client.getQueryData(queryKeys.mixDiscover())).toEqual(emptyDiscover)
+
+    settle(true)
   })
 })
