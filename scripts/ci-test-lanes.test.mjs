@@ -117,4 +117,38 @@ describe('ci-test-lanes', () => {
     assert.match(vitestConfig, /include:\s*\['src\/\*\*\/\*\.test\.ts'\]/)
     assert.match(vitestConfig, /exclude:\s*\['dist\/\*\*',\s*'node_modules\/\*\*'\]/)
   })
+
+  it('keeps Tests workers read-only on Typecheck exact full node_modules cache key', () => {
+    const workflow = readFileSync(path.join(repoRoot, '.github/workflows/ci.yml'), 'utf8')
+
+    function setupNodeInputs(jobId) {
+      const jobMatch = new RegExp(`^  ${jobId}:\\n([\\s\\S]*?)(?=^  [a-z0-9_-]+:|$(?![\\r\\n]))`, 'm').exec(workflow)
+      assert.ok(jobMatch, `expected job ${jobId} in .github/workflows/ci.yml`)
+      const stepMatch = /uses:\s*\.\/\.github\/actions\/setup-node\n(?:\s+with:\n((?:\s{10,}[^\n]+\n)+))?/.exec(jobMatch[1])
+      assert.ok(stepMatch, `expected setup-node step in job ${jobId}`)
+      const inputs = {}
+      for (const line of (stepMatch[1] ?? '').split('\n')) {
+        const kv = /^\s+([a-z0-9_-]+):\s*(.+?)\s*$/.exec(line)
+        if (kv) inputs[kv[1]] = kv[2].replace(/^'|'$/g, '')
+      }
+      return inputs
+    }
+
+    const typecheckInputs = setupNodeInputs('typecheck')
+    assert.equal(typecheckInputs['cache-node-modules'], 'true')
+    assert.equal(typecheckInputs['cache-scope'], 'all')
+    assert.equal(typecheckInputs['skip-electron-download'], 'true')
+
+    const { 'save-cache': _typecheckSave, ...expectedCacheKeyInputs } = typecheckInputs
+    for (const jobId of ['test-server', 'test-web', 'test-client']) {
+      const inputs = setupNodeInputs(jobId)
+      assert.equal(inputs['save-cache'], 'false', `${jobId} must be read-only (save-cache: 'false')`)
+      const { 'save-cache': _workerSave, ...workerCacheKeyInputs } = inputs
+      assert.deepEqual(
+        workerCacheKeyInputs,
+        expectedCacheKeyInputs,
+        `${jobId} setup-node inputs must match typecheck exactly to share the same cache key`,
+      )
+    }
+  })
 })
