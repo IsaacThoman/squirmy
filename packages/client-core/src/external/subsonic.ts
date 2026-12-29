@@ -110,8 +110,8 @@ export function createSubsonic(options: ExternalOptions): ExternalBackend {
       return { ...page, items: page.items.map(convert) }
     }
   }
-  async function starred(): Promise<Favorites> {
-    const result = read(byKind, (await call('getStarred2', folder)).starred2 ?? {})
+  async function starred(opts?: CallOptions): Promise<Favorites> {
+    const result = read(byKind, (await call('getStarred2', folder, opts)).starred2 ?? {})
     return {
       artist: project(result.artist, meta.artist), album: project(result.album, meta.album),
       track: project(result.song, song => meta.track(song)), mix: () => ({ items: [], nextCursor: null }),
@@ -119,8 +119,16 @@ export function createSubsonic(options: ExternalOptions): ExternalBackend {
   }
   let stars: ReturnType<typeof starred> | undefined
   let loadingStars = false
-  const likes: ApiClient['userdata']['likes'] = async (type, query = {}) => {
+  // A cancellable request can share pages with itself, never an unrelated library read.
+  const requestStars = new WeakMap<NonNullable<CallOptions['signal']>, Promise<Favorites>>()
+  const likes: ApiClient['userdata']['likes'] = async (type, query = {}, opts) => {
     if (type === 'mix') return { items: [], nextCursor: null }
+    if (opts?.signal) {
+      const pending = requestStars.get(opts.signal) ?? starred(opts)
+      requestStars.set(opts.signal, pending)
+      const favorites = await pending
+      return favorites[type](query)
+    }
     if (!stars || (!query.cursor && !loadingStars)) {
       loadingStars = true
       const pending = starred().finally(() => { if (stars === pending) loadingStars = false })
@@ -185,7 +193,7 @@ export function createSubsonic(options: ExternalOptions): ExternalBackend {
       return pageOf(sections(value.album.map(meta.album)).find(part => part.key === query.section)?.items ?? [], query)
     },
     album: (id, _query, opts) => getAlbum(id, opts),
-    track: async id => meta.track(await meta.song(id, true)),
+    track: async (id, _query, opts) => meta.track(await meta.song(id, true, opts)),
     trackSummaries: ({ tracks }) => meta.summaries(tracks.map(track => track.id)),
     lyrics: lyrics(options, api, meta),
     async sonic(trackId) {

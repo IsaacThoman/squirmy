@@ -657,7 +657,7 @@ export function buildApiClient(options: Omit<ApiClientOptions, 'validate'>, hook
       artistReleases: (artistId: string, query: Partial<ArtistReleasesQuery> & Pick<ArtistReleasesQuery, 'section'>) => get<AlbumPage>('catalog.artistReleases', `/artists/${id(artistId)}/releases`, query),
       /** With `wait`, a pending page (`detailPending`) answers when it has more (`DetailQuery`). */
       album: (albumId: string, query: DetailQuery = {}, callOptions?: CallOptions) => get<AlbumDetail>('catalog.album', `/albums/${id(albumId)}`, query, callOptions),
-      track: (trackId: string, query: TrackQuery = {}) => get<TrackSummary>('catalog.track', `/tracks/${id(trackId)}`, query),
+      track: (trackId: string, query: TrackQuery = {}, callOptions?: CallOptions) => get<TrackSummary>('catalog.track', `/tracks/${id(trackId)}`, query, callOptions),
       lyrics: (trackId: string, query: DetailQuery = {}, callOptions?: CallOptions) => get<Lyrics>('catalog.lyrics', `/tracks/${id(trackId)}/lyrics`, query, callOptions),
       /** Tempo, key, energy and per-file timing (for transitions); see `TrackSonic`. */
       sonic: (trackId: string) => get<TrackSonic>('catalog.sonic', `/tracks/${id(trackId)}/sonic`),
@@ -694,14 +694,14 @@ export function buildApiClient(options: Omit<ApiClientOptions, 'validate'>, hook
       unlike: (type: LikeEntityType, entityId: string) => send<UnlikeResponse>('userdata.unlike', 'DELETE', `/me/likes/${type}/${id(entityId)}`),
       /** The user's 1 to 5 stars for a track, album or artist; 0 removes them. */
       rate: (type: RatingEntityType, entityId: string, rating: number) => send<Ok>('userdata.rate', 'PUT', `/me/ratings/${type}/${id(entityId)}`, { rating } satisfies RatingRequest),
-      likes: <T extends LikeEntityType>(type: T, query: Partial<PageQuery> = {}) =>
-        get<Page<LikedItems[T]>>('userdata.likes', `/me/likes/${type}`, query, undefined, type),
+      likes: <T extends LikeEntityType>(type: T, query: Partial<PageQuery> = {}, callOptions?: CallOptions) =>
+        get<Page<LikedItems[T]>>('userdata.likes', `/me/likes/${type}`, query, callOptions, type),
       /** Pins an item to the top of the Library's All, on every device; Liked Songs by `LIKED_SONGS_ID`. */
       pin: (kind: LibraryPinKind, entityId: string) => send<Ok>('userdata.pin', 'PUT', `/me/pins/${kind}/${id(entityId)}`),
       unpin: (kind: LibraryPinKind, entityId: string) => send<Ok>('userdata.unpin', 'DELETE', `/me/pins/${kind}/${id(entityId)}`),
-      playlists: (query: Partial<PageQuery> = {}) => get<PlaylistPage>('userdata.playlists', '/playlists', query),
+      playlists: (query: Partial<PageQuery> = {}, callOptions?: CallOptions) => get<PlaylistPage>('userdata.playlists', '/playlists', query, callOptions),
       createPlaylist: (body: CreatePlaylistRequest) => send<PlaylistSummary>('userdata.createPlaylist', 'POST', '/playlists', body),
-      playlist: (playlistId: string) => get<PlaylistDetail>('userdata.playlist', `/playlists/${id(playlistId)}`),
+      playlist: (playlistId: string, callOptions?: CallOptions) => get<PlaylistDetail>('userdata.playlist', `/playlists/${id(playlistId)}`, undefined, callOptions),
       updatePlaylist: (playlistId: string, body: UpdatePlaylistRequest) => send<PlaylistSummary>('userdata.updatePlaylist', 'PATCH', `/playlists/${id(playlistId)}`, body),
       deletePlaylist: (playlistId: string) => send<Ok>('userdata.deletePlaylist', 'DELETE', `/playlists/${id(playlistId)}`),
       addPlaylistItems: (playlistId: string, body: AddPlaylistItemsRequest) =>
@@ -779,13 +779,13 @@ export function buildApiClient(options: Omit<ApiClientOptions, 'validate'>, hook
       /** Categorized daily and lazy preset mixes available for discovery. */
       discoverMixes: (query: Partial<MixDiscoverQuery> = {}) => get<MixDiscoverResponse>('radio.discoverMixes', '/mixes/discover', query),
       /** Opens a lazy preset mix by slug (`mood:chill`, `genre:indie-folk`, etc.), generating it for today if needed. */
-      presetMix: (slug: string) => get<MixDetail>('radio.presetMix', `/mixes/preset/${encodeURIComponent(slug)}`),
+      presetMix: (slug: string, callOptions?: CallOptions) => get<MixDetail>('radio.presetMix', `/mixes/preset/${encodeURIComponent(slug)}`, undefined, callOptions),
       /** Creates a custom mix and runs its initial generation. */
       createMix: (body: CreateCustomMixRequest) => send<MixDetail>('radio.createMix', 'POST', '/mixes', body),
       /** Dry-runs a custom mix recipe and returns sample tracks and totals. */
       previewMix: (body: CustomMixConfig, callOptions?: CallOptions) => request<MixPreview>('radio.previewMix', 'POST', '/mixes/preview', { body, signal: callOptions?.signal }),
       /** A mix made for the user: Home's Made for you, Home's live song mixes, Similar songs, or a custom mix. */
-      mix: (mixId: string) => get<MixDetail>('radio.mix', `/mixes/${id(mixId)}`),
+      mix: (mixId: string, callOptions?: CallOptions) => get<MixDetail>('radio.mix', `/mixes/${id(mixId)}`, undefined, callOptions),
       /** Updates a custom mix's name, recipe or schedule. */
       updateMix: (mixId: string, body: UpdateCustomMixRequest) => send<MixDetail>('radio.updateMix', 'PATCH', `/mixes/${id(mixId)}`, body),
       /** Deletes a custom mix. */
@@ -803,7 +803,7 @@ export function buildApiClient(options: Omit<ApiClientOptions, 'validate'>, hook
       /** An album's Similar songs mix: its best-known song and songs like the album, made at most once a day. */
       albumMix: (albumId: string) => get<MixDetail>('radio.albumMix', `/mixes/album/${id(albumId)}`),
       /** An artist's Similar songs mix: their best-known song and songs like them, made at most once a day. */
-      artistMix: (artistId: string) => get<MixDetail>('radio.artistMix', `/mixes/artist/${id(artistId)}`),
+      artistMix: (artistId: string, callOptions?: CallOptions) => get<MixDetail>('radio.artistMix', `/mixes/artist/${id(artistId)}`, undefined, callOptions),
     },
     imports: {
       /** Your own imports, or every import for an admin, newest first. */

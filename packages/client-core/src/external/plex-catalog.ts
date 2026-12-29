@@ -187,10 +187,10 @@ export function createPlexCatalog(options: ExternalOptions, api: PlexApi): Pick<
     return { ok: true as const }
   }
 
-  const likes = (async (type: string, query = {}) => {
-    if (type === 'album') return pages.page(all, { type: kinds.album, ...favorites }, album, query)
-    if (type === 'artist') return pages.page(all, { type: kinds.artist, ...favorites }, artist, query)
-    if (type === 'track') return pages.page(all, { type: kinds.track, ...favorites }, track, query)
+  const likes = (async (type: string, query = {}, opts?: CallOptions) => {
+    if (type === 'album') return pages.page(all, { type: kinds.album, ...favorites }, album, query, opts)
+    if (type === 'artist') return pages.page(all, { type: kinds.artist, ...favorites }, artist, query, opts)
+    if (type === 'track') return pages.page(all, { type: kinds.track, ...favorites }, track, query, opts)
     return { items: [], nextCursor: null }
   }) as ApiClient['userdata']['likes']
 
@@ -241,7 +241,7 @@ export function createPlexCatalog(options: ExternalOptions, api: PlexApi): Pick<
     libraryAlbums, removePlaylistItems,
     catalog: {
       home, albums, artists, tracks, artist: artistDetails, album: albumDetails, trackSummaries,
-      track: async trackId => track(await pages.item(path(trackId), 'track')),
+      track: async (trackId, _query, opts) => track(await pages.item(path(trackId), 'track', opts)),
       artistReleases: (artistId, query) => pages.page(all, artistAlbums(artistId), album, query),
       genres: query => pages.page(section + '/genre', { type: kinds.album }, row => ({ name: row.title || '', albumCount: row.leafCount ?? 0 }), query),
       genreRecommendations: async ({ genre }) => ({ albums: (await pages.page(all, {

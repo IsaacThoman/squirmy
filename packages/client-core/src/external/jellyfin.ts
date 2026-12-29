@@ -4,7 +4,7 @@ import {
   type AlbumDisc, type AlbumSummary, type HomeSection, type LibraryQuery, type MixDetail, type Page, type TrackSummary,
 } from '@squirmy/contracts'
 import { ARTIST_SECTION_PREVIEW, PLAYLIST_NAME_MAX_LENGTH } from '@squirmy/contracts/runtime'
-import { ApiError, type ApiClient } from '../api/unvalidated.js'
+import { ApiError, type ApiClient, type CallOptions } from '../api/unvalidated.js'
 import { collectionArt, mapWithConcurrency, searchResults } from './helpers.js'
 import { itemResult, jellyfinClient } from './jellyfin-client.js'
 import { jellyfinMedia } from './jellyfin-media.js'
@@ -252,11 +252,11 @@ export function createJellyfin(options: ExternalOptions): ExternalBackend {
 
   // The contract relates the requested kind to the result type. Keep the generic cast
   // here where each branch selects its corresponding converter.
-  const likes = (async (type: string, query = {}) => {
+  const likes = (async (type: string, query = {}, opts?: CallOptions) => {
     const filter = { isFavorite: true, sortBy: 'DateCreated', sortOrder: 'Descending' }
-    if (type === 'track') return list('Audio', track, filter, query)
-    if (type === 'album') return list('MusicAlbum', album, filter, query)
-    if (type === 'artist') return list('MusicArtist', artist, filter, query)
+    if (type === 'track') return list('Audio', track, filter, query, opts)
+    if (type === 'album') return list('MusicAlbum', album, filter, query, opts)
+    if (type === 'artist') return list('MusicArtist', artist, filter, query, opts)
     return { items: [], nextCursor: null } satisfies Page<never>
   }) as ApiClient['userdata']['likes']
 
@@ -265,7 +265,7 @@ export function createJellyfin(options: ExternalOptions): ExternalBackend {
     artwork: client.artwork, report, streaming: { playback }, libraryAlbums, downloadFile, removePlaylistItems,
     catalog: {
       home, albums, artists, tracks, lyrics, album: albumDetails, artist: artistDetails, artistReleases,
-      track: async trackId => track(await item(trackId)), trackSummaries,
+      track: async (trackId, _query, opts) => track(await item(trackId, opts)), trackSummaries,
       genres: query => list('MusicGenre', row => ({ name: row.Name, albumCount: row.AlbumCount ?? 0 }), { sortBy: 'SortName', fields: 'ItemCounts' }, query),
       genreRecommendations: async ({ genre }) => ({ albums: (await list('MusicAlbum', album, { genres: genre, sortBy: 'Random', isPlayed: false }, { limit: 12 })).items }),
     },

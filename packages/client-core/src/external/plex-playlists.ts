@@ -27,16 +27,16 @@ export function plexPlaylists(options: ExternalOptions, { call }: PlexApi, pages
   const playlists = (query: Partial<PageQuery> = {}, title?: string, opts?: CallOptions) =>
     pages.page('/playlists', { playlistType: 'audio', title, sort: 'updatedAt:desc' }, summary, query, opts)
 
-  async function metadata(playlistId: string, editing = false) {
-    const row = await pages.item(path(playlistId), 'playlist')
+  async function metadata(playlistId: string, editing = false, opts?: CallOptions) {
+    const row = await pages.item(path(playlistId), 'playlist', opts)
     if (row.playlistType !== 'audio' || ratingKey(row) !== remote(playlistId)) throw missing()
     // PUT /items replaces a smart playlist's selection rules instead of adding songs.
     if (editing && row.smart !== false) throw forbidden()
     return summary(row)
   }
 
-  async function read(playlistId: string, editing = false) {
-    const [result, rows] = await Promise.all([metadata(playlistId, editing), pages.all(path(playlistId) + '/items')])
+  async function read(playlistId: string, editing = false, opts?: CallOptions) {
+    const [result, rows] = await Promise.all([metadata(playlistId, editing, opts), pages.all(path(playlistId) + '/items', {}, opts)])
     const slots = new Map<string, string>()
     const items = rows.map((row, index) => {
       // The Plex entry ID is stable across moves, including in lists containing duplicates.
@@ -63,8 +63,8 @@ export function plexPlaylists(options: ExternalOptions, { call }: PlexApi, pages
     return { detail, slot, remove }
   }
 
-  async function playlist(playlistId: string): Promise<PlaylistDetail> {
-    return (await read(playlistId)).detail
+  async function playlist(playlistId: string, opts?: CallOptions): Promise<PlaylistDetail> {
+    return (await read(playlistId, false, opts)).detail
   }
   async function removePlaylistItems(playlistId: string, itemIds: string[]) {
     return (await read(playlistId, true)).remove(itemIds)
@@ -89,7 +89,7 @@ export function plexPlaylists(options: ExternalOptions, { call }: PlexApi, pages
   }
 
   const operations: Partial<ApiClient['userdata']> = {
-    playlists, playlist, createPlaylist, updatePlaylist,
+    playlists: (query, opts) => playlists(query, undefined, opts), playlist, createPlaylist, updatePlaylist,
     async deletePlaylist(playlistId) {
       await metadata(playlistId, true)
       await call(path(playlistId), {}, { method: 'DELETE' })

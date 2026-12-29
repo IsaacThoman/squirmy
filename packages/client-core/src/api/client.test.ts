@@ -186,6 +186,22 @@ describe('createApiClient', () => {
     ])
   })
 
+  it('passes a media request signal to detail and paged calls without adding it to the URL', async () => {
+    const fetch = respond(200, {})
+    const api = createUnvalidatedApiClient({ baseUrl: '', fetch })
+    const signal = { aborted: false }
+    await Promise.all([
+      api.catalog.track(id, {}, { signal }), api.userdata.playlist(id, { signal }), api.userdata.playlists({}, { signal }),
+      api.userdata.likes('track', { cursor: 'page2' }, { signal }), api.radio.mix(id, { signal }),
+      api.radio.artistMix(id, { signal }), api.radio.presetMix('mood:calm', { signal }),
+    ])
+    expect(fetch).toHaveBeenCalledTimes(7)
+    for (const [url, init] of fetch.mock.calls) {
+      expect(init.signal).toBe(signal)
+      expect(url).not.toContain('signal')
+    }
+  })
+
   it('passes an abort signal through to fetch', async () => {
     const library = { artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [] }
     const fetch = respond(200, { library, catalog: null, catalogStatus: 'ready' })
