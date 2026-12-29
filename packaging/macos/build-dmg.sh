@@ -303,7 +303,7 @@ hdiutil create \
   -srcfolder "$DMG_STAGE" \
   -ov \
   -format UDZO \
-  -imagekey zlib-level=9 \
+  -imagekey zlib-level=5 \
   "$DMG_PATH"
 
 if [[ -n "$SIGN_IDENTITY" ]]; then
