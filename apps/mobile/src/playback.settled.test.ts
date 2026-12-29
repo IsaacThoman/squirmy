@@ -42,6 +42,7 @@ function makeRuntime(initial: {
         isActiveDevice: state.isActiveDevice,
         session: {
           playing: state.playing,
+          activeDeviceId: state.isActiveDevice ? 'phone' : 'remote',
           stalled: state.stalled,
           current: state.entryId
             ? { id: state.entryId, trackId: 't1', albumId: null, durationMs: 100_000, state: state.entryState }
@@ -134,12 +135,45 @@ describe('settled()', () => {
     await expect(promise).resolves.toBe(true);
   });
 
-  it('settles playback immediately when the current entry itself errors', async () => {
+  it('reports failure when the current entry itself errors', async () => {
     vi.useFakeTimers();
     const harness = makeRuntime({ playing: true, entryId: 'e2', engineEntryId: 'e2', engineState: 'loading' });
     const promise = settled(harness.runtime, 'playback', 12_000);
 
     harness.emitEngine({ type: 'error', entryId: 'e2', message: 'decode failed' });
-    await expect(promise).resolves.toBe(true);
+    await expect(promise).resolves.toBe(false);
+  });
+
+  it.each([{ entryId: null }, { playing: false }, { entryState: 'failed' as const }])('rejects an unplayable target %o', async initial => {
+    await expect(settled(makeRuntime(initial).runtime, 'playback', 6000)).resolves.toBe(false);
+  });
+
+  it('accepts an acknowledged remote play only for requests that allow remote playback', async () => {
+    const { runtime } = makeRuntime({ isActiveDevice: false });
+    await expect(settled(runtime, 'playback', 6000)).resolves.toBe(true);
+    await expect(settled(runtime, 'playback', 6000, { requireLocal: true })).resolves.toBe(false);
+  });
+
+  it.each(['connecting', 'offline'] as const)('requires matching engine playback without a server ack while %s', async connection => {
+    vi.useFakeTimers();
+    const harness = makeRuntime({ connection, offline: connection === 'offline', unacked: true, engineEntryId: 'previous', engineState: 'playing' });
+    const done = vi.fn();
+    const promise = settled(harness.runtime, 'playback', 6000, { requireLocal: true }).then(done);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(done).not.toHaveBeenCalled();
+    harness.update({ engineEntryId: 'e1' });
+    harness.emitEngine({ type: 'status', status: harness.runtime.engine.getStatus() });
+    await promise;
+    expect(done).toHaveBeenCalledWith(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ends the engine wait when Siri cancels the intent', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const promise = settled(makeRuntime().runtime, 'playback', 6000, { signal: controller.signal });
+    controller.abort();
+    await expect(promise).resolves.toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
