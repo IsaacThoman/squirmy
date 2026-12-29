@@ -389,6 +389,7 @@ public final class SessionClient {
     if case .setRate(let rate) = command, rate != 1, airPlay { return nil }
     // The server refuses these; applying one until it does would stop this device's audio for the round trip.
     if case .transfer(let deviceId, _) = command, outOfSession(deviceId) { return nil }
+    if !local.playing { consumeExpiredOfflineTimer() }
     let commandId = newCommandId()
     let start = pending.count
     enqueue(command, commandId)
@@ -596,6 +597,7 @@ public final class SessionClient {
     epoch += 1
     let wasPlayingHere = isActive() && engineIsPlaying()
     let wasDetached = detached
+    consumeExpiredOfflineTimer()
     adopt(reply)
     connection = .online
 
@@ -1342,6 +1344,18 @@ public final class SessionClient {
     return remainingSleepTime(session, now: serverNow(), positionMs: engineMs, queuedDuration: queued())
   }
 
+  /// Retire the elapsed timer in both the saved base and the optimistic state. Replaying
+  /// its duration would set it again, and sending a clear could cancel a newer remote timer.
+  private func consumeExpiredOfflineTimer() {
+    guard connection != .online, case .time(let endsAt, _) = local.sleepTimer, serverNow() >= endsAt else { return }
+    pending.removeAll {
+      if case .setSleepTimer = $0.command { return true }
+      return false
+    }
+    server?.session.sleepTimer = nil
+    local.sleepTimer = nil
+  }
+
   private func followFade(_ on: Bool) {
     guard on, let remaining = remainingSleep(local) else {
       fadeTimer?.cancel()
@@ -1370,6 +1384,7 @@ public final class SessionClient {
       guard let self, self.isActive(), let current = self.local.current, current.state == .ready else { return }
       self.applyGain(current)
       if self.connection != .online, self.local.playing, case .time(let endsAt, _) = self.local.sleepTimer, self.serverNow() >= endsAt + sleepOfflineGraceMs {
+        self.consumeExpiredOfflineTimer()
         self.dispatch(.pause)
       }
     }

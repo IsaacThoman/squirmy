@@ -760,6 +760,50 @@ struct SessionClientSleepTimerTests {
     #expect(roughly(c.engine.fades.last, 0.25))
   }
 
+  @Test("an expired timer cannot mute or pause the next offline play", arguments: [true, false])
+  func resumesAfterOfflineExpiry(setWhileOnline: Bool) async {
+    let c = await playingHere()
+    if !setWhileOnline { c.transport.disconnect() }
+    c.client.dispatch(.setSleepTimer(.time(durationMs: 60_000)))
+    await c.settle()
+    if setWhileOnline { c.transport.disconnect() }
+    await c.advance(62_500)
+    #expect(!c.snapshot.session.playing)
+    #expect(c.snapshot.session.sleepTimer == nil)
+    #expect(c.client.save().state.sleepTimer == nil)
+    c.client.dispatch(.play())
+    await c.advance(1000)
+    #expect(c.engine.status.state == .playing)
+    #expect(c.engine.loaded?.gain == 1)
+
+    // A timer set elsewhere while the Watch was away must survive its reconnect.
+    c.server.apply(.setSleepTimer(.track), webId)
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.sleepTimer == .track)
+    #expect(c.snapshot.session.sleepTimer == .track)
+  }
+
+  @Test("a timer that ran out during an offline pause is consumed before play or reconnect", arguments: [true, false])
+  func expiresWhilePaused(playFirst: Bool) async {
+    let c = await playingHere()
+    c.client.dispatch(.pause)
+    await c.settle()
+    c.transport.disconnect()
+    c.client.dispatch(.setSleepTimer(.time(durationMs: 60_000)))
+    await c.advance(65_000)
+    if playFirst {
+      c.client.dispatch(.play())
+      await c.advance(1000)
+      #expect(c.engine.status.state == .playing)
+      #expect(c.engine.loaded?.gain == 1)
+    }
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.sleepTimer == nil)
+    #expect(c.snapshot.session.playing == playFirst)
+  }
+
   @Test("pauses itself past the end while offline, where the server’s pause cannot reach it")
   func pausesOffline() async {
     let c = await playingHere()

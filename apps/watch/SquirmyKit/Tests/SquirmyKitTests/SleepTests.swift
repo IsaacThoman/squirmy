@@ -177,6 +177,17 @@ struct SleepTimerArithmeticTests {
     #expect(sleepRemainingMs(unknown, now: 0) == nil)
   }
 
+  @Test("the queue timer fades on the last playable song, including under Repeat One", arguments: [RepeatMode.off, .one])
+  func fadesOnLastPlayableSong(mode: RepeatMode) {
+    var session = run(playing(2), .enqueue(tracks: [seed(3, durationMs: 0)], placement: .next), 0)
+    session = run(session, .setBlockedTracks(trackIds: [track(2), track(3)], blocked: true), 0)
+    session = run(session, .setRepeat(mode), 0)
+    session = run(session, .setSleepTimer(.queue), 0)
+    #expect(sleepRemainingMs(session, now: 195_000) == 5000)
+    #expect(sleepFade(session, now: 195_000) == 0.5)
+    #expect(!run(session, .trackEnded(entryId: session.current!.id), 200_000).playing)
+  }
+
   @Test("fades over the last seconds only")
   func fades() {
     let session = run(playing(), .setSleepTimer(.time(durationMs: minute)), 0)

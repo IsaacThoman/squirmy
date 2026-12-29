@@ -48,7 +48,7 @@ public func sleepRemainingMs(_ session: Session, now: Double, positionMs: Double
 func sleepQueueDuration(_ queue: SessionQueue) -> Double? {
   var total = 0.0
   for list in [queue.manual, queue.queue] {
-    for entry in list where entry.state != .failed {
+    for entry in list where entry.isPlayable {
       guard entry.durationMs > 0 else { return nil }
       total += Double(entry.durationMs)
     }
@@ -72,7 +72,9 @@ func remainingSleepTime(_ session: Session, now: Double, positionMs: Double?, qu
     let remaining = left / session.rate
     return remaining.isFinite ? remaining : nil
   }
-  guard session.repeat != .one, let queued = queuedDuration() else { return nil }
+  // Repeat One waits indefinitely only while another playable entry is still queued.
+  // On the last song, trackEnded pauses before the repeat starts.
+  guard let queued = queuedDuration(), session.repeat != .one || queued == 0 else { return nil }
   let remaining = (left + queued) / session.rate
   return remaining.isFinite ? remaining : nil
 }
