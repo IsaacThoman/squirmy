@@ -113,7 +113,7 @@ final class AudioSessionController: EngineSession {
   private func interruptionBegan(reason: AVAudioSession.InterruptionReason?) {
     // Now Playing sessions can get a second notification for the same disconnect.
     // It has no call to wait for, and the new route can already be the car.
-    if reason == .routeDisconnected {
+    if #available(tvOS 17.0, *), reason == .routeDisconnected {
       report(reason: .oldDeviceUnavailable)
     } else {
       engine?.interruptionBegan()
