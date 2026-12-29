@@ -164,8 +164,9 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
   const statusInToolbar = useMediaQuery('(orientation: landscape) and (max-height: 32rem)')
   const late = useStillLoading(item?.entry, state.waiting)
   const creditLine = useRef<HTMLParagraphElement>(null)
-  const { resolved } = useAppearance()
+  const { resolved, overrideBackdrop } = useAppearance()
   const visual = display.enabled
+  const showArtworkBackdrop = !visual && !overrideBackdrop
   const centered = display.artwork === 'center'
   const { pane, lyrics, queue, toggle, tv } = useStagePane(leanBack, desktopPane, onPaneChange)
   const [showCode] = useGuestCode(state.jam)
@@ -184,7 +185,10 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
     }
   }
   const appearance = visual ? 'dark' : resolved
-  const onArtwork = useMemo(() => artworkVariables(appearance, backdropFlat(artwork, appearance)) as CSSProperties, [appearance, artwork])
+  const onArtwork = useMemo(
+    () => (visual || showArtworkBackdrop ? artworkVariables(appearance, backdropFlat(artwork, appearance)) as CSSProperties : undefined),
+    [appearance, artwork, showArtworkBackdrop, visual],
+  )
   const setChrome = useDesktop()?.setChrome
   useLayoutEffect(() => {
     setChrome?.(value => value && { ...value, nowPlayingArtwork: onArtwork })
@@ -248,7 +252,9 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
               <Visualizer mode={display.mode} presetId={display.presetId} blendSeconds={display.blendSeconds} dim={pane !== 'art' ? 0.68 : centered ? 0.32 : idle ? 0 : 0.08} />
               <div className="now-playing-shade absolute inset-0 bg-linear-to-b from-black/65 via-transparent via-30% to-black/85" />
             </>
-          : <AmbientArtwork artwork={artwork} appearance={appearance} playing={state.playing} />}
+          : showArtworkBackdrop
+            ? <AmbientArtwork artwork={artwork} appearance={appearance} playing={state.playing} />
+            : null}
       </div>
 
       <DialogPrimitive.Title className="sr-only">Now Playing</DialogPrimitive.Title>

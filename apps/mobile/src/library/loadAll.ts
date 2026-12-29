@@ -13,11 +13,16 @@ export type FetchPage<T> = (cursor: string, limit: number) => Promise<Page<T>>;
  * Lists on screen load 60 at a time as they scroll; playing one needs the rest, fetched in
  * the largest pages the server allows.
  */
-export async function loadRest<T>(loaded: readonly T[], cursor: string | null | undefined, fetchPage: FetchPage<T>, limit = maxPlayed): Promise<T[]> {
+export async function loadRest<T>(
+  loaded: readonly T[], cursor: string | null | undefined, fetchPage: FetchPage<T>, limit = maxPlayed, signal?: AbortSignal,
+): Promise<T[]> {
+  if (signal?.aborted) throw signal.reason ?? new Error('Aborted');
   const items = [...loaded];
   let next = cursor ?? null;
   while (next && items.length < limit) {
     const page = await fetchPage(next, bulkPageSize);
+    // Some servers page a shared result locally, even after the original fetch finished.
+    if (signal?.aborted) throw signal.reason ?? new Error('Aborted');
     items.push(...page.items);
     next = page.nextCursor;
   }

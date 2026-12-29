@@ -46,6 +46,7 @@ const track = (id: string, artist: string): TrackSummary => ({
 } as unknown as TrackSummary);
 
 vi.mock('../accentColor', () => ({ useAccentColor: () => 'purple' }));
+vi.mock('../backgroundColor', () => ({ useBackgroundColor: () => ({ color: 'default', overrideBackdrop: false }), useOverridesBackdrop: () => false }));
 vi.mock('expo-router/react-navigation', () => ({
   // Mirrors expo-router's dev check (`useWarnOnStalePreventRemoveDev`): warns if `repeat` or
   // `disablePrevention` is called while `preventRemove` remains `true`.
