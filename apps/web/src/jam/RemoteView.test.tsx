@@ -546,6 +546,23 @@ describe('a guest link', () => {
     expect(guest.route('join')).toHaveLength(1)
   })
 
+  it('keeps a guest’s queue timer open-ended when the next song has no summary', async () => {
+    const snapshot = session()
+    snapshot.state.repeat = 'one'
+    snapshot.state.sleepTimer = { kind: 'queue' }
+    snapshot.queue = { ...snapshot.queue!, manual: [], queue: [] }
+    const guest = invite(snapshot)
+    await open()
+    expect(button(/Sleep timer/)).toHaveAccessibleName(/left$/)
+
+    guest.summaryFor.mockImplementation(() => { throw new TypeError('Connection lost') })
+    await guest.update(Response.json({
+      ...snapshot, version: 8, queueVersion: 4, queue: { ...snapshot.queue, queue: [entry('soft-signal')] },
+    }))
+    await waitFor(() => expect(guest.summaryFor).toHaveBeenCalledWith(track('soft-signal').id))
+    expect(button(/Sleep timer/)).toHaveAccessibleName('Sleep timer, end of queue')
+  })
+
   it('previews sleep timer edits optimistically and settles pending edits from appliedCommandId before HTTP ack', async () => {
     const guest = invite()
     let acknowledge!: (response: Response) => void
