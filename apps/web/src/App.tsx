@@ -30,6 +30,7 @@ const CollectionPage = library('CollectionPage')
 const SearchPage = lazy(() => import('@/pages/music/search').then(module => ({ default: module.SearchPage })))
 const GenrePage = lazy(() => import('@/pages/music/genre').then(module => ({ default: module.GenrePage })))
 const WantlistPage = lazy(() => import('@/pages/music/wantlist').then(module => ({ default: module.WantlistPage })))
+const ListeningPage = lazy(() => import('@/pages/listening').then(module => ({ default: module.ListeningPage })))
 const DownloadsPage = lazy(() => import('@/pages/downloads').then(module => ({ default: module.DownloadsPage })))
 
 // Sign-in, setup, pairing and jam pages are separate downloads so the first Home paint stays small.
@@ -137,6 +138,7 @@ export function AppRoutes() {
               <Route path="settings/:section" element={<SettingsRoute />} />
               <Route path="imports" element={<NativeOnly><Loading><ImportsPage /></Loading></NativeOnly>} />
               <Route path="imports/:id" element={<NativeOnly><Loading><ImportPage /></Loading></NativeOnly>} />
+              <Route path="listening" element={<NativeOnly><Loading><ListeningPage /></Loading></NativeOnly>} />
               <Route path="uploads" element={<NativeOnly><Loading><UploadsPage /></Loading></NativeOnly>} />
               <Route path="admin" element={<AdminOnly />}>
                 <Route element={<Loading><AdminLayout /></Loading>}>

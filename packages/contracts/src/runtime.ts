@@ -289,6 +289,8 @@ export const queryKeys = {
   playlist: (id: string) => ['playlists', id] as const,
   playlistFolders: () => ['playlists', 'folders'] as const,
   history: () => ['history'] as const,
+  /** What the user played in a period (`GET /me/listening`). Under `history()`, so each finished play covers it. */
+  listening: (period: string) => ['history', 'listening', period] as const,
   wants: () => ['wants'] as const,
   /** The user's cache pins (`GET /me/cache-pins`). */
   cachePins: () => ['cache-pins'] as const,

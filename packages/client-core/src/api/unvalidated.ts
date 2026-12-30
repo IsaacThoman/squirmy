@@ -70,6 +70,8 @@ import type {
   HistoryImports,
   HistoryImportSource,
   HistoryPage,
+  Listening,
+  ListeningQuery,
   HomeQuery,
   HomeResponse,
   HostBackupEntry,
@@ -724,6 +726,8 @@ export function buildApiClient(options: Omit<ApiClientOptions, 'validate'>, hook
       importPlaylist: (file: UploadFile) => upload<PlaylistImportResult>('userdata.importPlaylist', '/playlists/import', [file]),
       dedupePlaylist: (playlistId: string, editions: boolean) => send<PlaylistDedupeResult>('userdata.dedupePlaylist', 'POST', `/playlists/${id(playlistId)}/items/dedupe`, { editions }),
       history: (query: Partial<PageQuery> = {}) => get<HistoryPage>('userdata.history', '/me/history', query),
+      /** The user's own top music and listening time over a period. */
+      listening: (query: Partial<ListeningQuery> = {}) => get<Listening>('userdata.listening', '/me/listening', query),
       historyImports: () => get<HistoryImports>('userdata.historyImports', '/me/history/imports'),
       importHistory: (source: HistoryImportSource, file: UploadFile, uploadOptions: UploadOptions = {}) =>
         upload<HistoryImport>('userdata.importHistory', `/me/history/imports?source=${id(source)}`, [file], uploadOptions),

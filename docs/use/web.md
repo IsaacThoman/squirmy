@@ -90,6 +90,10 @@ Open **Devices → Listen together → Start listening together** to invite othe
 
 Turn on **Settings → Appearance → Use solid backgrounds** to use your theme's background on collection pages and in Now Playing when the visualizer is off.
 
+## Your listening
+
+Open the account menu and choose **Your listening** for the artists, albums and songs you played most, with the time you listened by day, month or year. Pick **Last 7 days**, **Last 30 days**, **Last 12 months** or **All time**. Songs skipped in the first five seconds don't count, and imported history does. Only you can see it.
+
 ## Importing and exporting listening history
 
 Open **Settings → Listening history**, choose a source under **Import history**, upload a file up to 128 MB, and click **Import**:

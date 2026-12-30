@@ -279,6 +279,7 @@ All native routes are under `/api/v1`. Lists are paginated with `PageQuery` and 
 | `GET /playlists/:id/people`, `GET /playlists/:id/collaborators`, `PUT/DELETE /playlists/:id/collaborators/:userId` | userdata | owner-managed access for existing accounts; `add` appends songs, `edit` also moves or removes them |
 | `POST/DELETE /playlists/:id/cover` | userdata | owner uploads one image as multipart field `file` (32 MiB) or restores automatic artwork |
 | `POST /playlists/import`, `GET /playlists/:id/export`, `POST /playlists/:id/items/dedupe` | userdata | import one UTF-8 file (4 MiB), export readable playlists in M3U8, XSPF or JSON, and keep the first occurrence of each recording or optionally each edition-free song key |
+| `GET /me/listening` | userdata | the user's own top artists, albums and songs and time listened (`Listening`) over `period` (`week`, `month`, `year`, `all`), with days, months and years starting in `tz`; skips left out, imported history counted; `queryKeys.listening`, under `history()` |
 | `GET /me/history/export` | userdata | keyset-paged JSON or CSV stream, including skips and unmatched imports |
 | `GET/POST /me/history/imports` | userdata | lists the user's recent jobs or stages a multipart file for `userdata.history-import` |
 | `GET /me/history`, `GET /me/wants`, `PUT/DELETE /me/wants/:type/:id` | userdata | while `wantlistEnabled` is off, `GET /me/wants` is empty, `PUT`/`DELETE` are 404 `wantlist_disabled`, album pages say `wanted: false` and imports skip refreshing wants; stored wants are kept |

@@ -5,7 +5,7 @@ import { useMovePlaylistToFolder, usePlaylistFolders } from '@/api/playlist-fold
  */
 import type { PlaylistSummary } from '@squirmy/contracts'
 import { useQueryClient } from '@tanstack/react-query'
-import { Bookmark, Disc3, Heart, House, Library, ListMusic, MicVocal, Music2, Search, ShieldCheck, Sparkles, Upload } from 'lucide-react'
+import { Bookmark, ChartNoAxesColumn, Disc3, Heart, House, Library, ListMusic, MicVocal, Music2, Search, ShieldCheck, Sparkles, Upload } from 'lucide-react'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
 import { HOVER_DELAY_MS, prefetchPage, usePrefetchStartPages, type PrefetchTarget } from '@/api/prefetch'
@@ -167,6 +167,7 @@ function SearchDialogHost({ onOpenChange, commands: shell }: SearchDialogState) 
     { label: 'Playlists', to: '/library?filter=playlists', icon: ListMusic },
     ...(!isExternal ? [{ label: 'Mixes', to: '/library?filter=mixes', icon: Sparkles }] : []),
     { label: 'Liked Songs', to: '/liked', icon: Heart },
+    ...(!isExternal ? [{ label: 'Your listening', to: '/listening', icon: ChartNoAxesColumn }] : []),
     ...mixes.map(mix => ({ label: mix.name, to: `/mix/${mix.id}`, icon: Sparkles })),
     ...(wantlistEnabled ? [{ label: 'Wantlist', to: '/wantlist', icon: Bookmark }] : []),
     ...(!isExternal && canUploadMusic(user) ? [{ label: 'Add music', to: '/imports', icon: Upload }] : []),

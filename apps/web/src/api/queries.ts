@@ -1,7 +1,7 @@
 import { ApiError, type ApiClient, type ArtistSongKind } from '@squirmy/client-core'
 import { hasSearchFacets, queryKeys } from '@squirmy/contracts/runtime'
 import type {
-  AlbumSummary, ArtistSectionKey, ArtistSummary, CreateCustomMixRequest, HomeResponse, LibraryItem, LibraryItemsSort, LibraryQuery, MixDetail, MixDiscoverResponse, MixSeed,
+  AlbumSummary, ArtistSectionKey, ArtistSummary, CreateCustomMixRequest, HomeResponse, LibraryItem, LibraryItemsSort, LibraryQuery, ListeningPeriod, MixDetail, MixDiscoverResponse, MixSeed,
   MixSnapshotRequest, MixSummary, Page, SearchFacets, SearchKind, TrackSummary, UpdateCustomMixRequest, UploaderFilter,
 } from '@squirmy/contracts'
 import { infiniteQueryOptions, keepPreviousData, useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData, type InfiniteQueryObserverResult, type QueryClient, type QueryFilters } from '@tanstack/react-query'
@@ -102,7 +102,7 @@ function useInfiniteTrimGuard() {
 /** Imports: their list, each one, and the upload options. `import.updated` refreshes them all. */
 export const importsKey = ['imports'] as const
 
-/** The device's time zone, by which the server orders Home for the time of day; undefined where the browser does not say. */
+/** The device's time zone, by which the server orders Home for the time of day and starts the days of Your listening; undefined where the browser does not say. */
 function timeZone(): string | undefined {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
@@ -112,6 +112,15 @@ function timeZone(): string | undefined {
 }
 
 export const homeQuery = (api: ApiClient) => ({ queryKey: queryKeys.home(), queryFn: () => api.catalog.home({ tz: timeZone() }) })
+
+export function useListening(period: ListeningPeriod) {
+  const api = useApi()
+  return useQuery({
+    queryKey: queryKeys.listening(period),
+    queryFn: () => api.userdata.listening({ period, tz: timeZone() }),
+    placeholderData: keepPreviousData,
+  })
+}
 
 export function useHome() {
   return useQuery(homeQuery(useApi()))

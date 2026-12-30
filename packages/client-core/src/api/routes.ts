@@ -168,6 +168,7 @@ export const apiRoutes = {
   'userdata.importPlaylist': 'POST /playlists/import',
   'userdata.dedupePlaylist': 'POST /playlists/:id/items/dedupe',
   'userdata.history': 'GET /me/history',
+  'userdata.listening': 'GET /me/listening',
   'userdata.historyImports': 'GET /me/history/imports',
   'userdata.importHistory': 'POST /me/history/imports',
   'userdata.wants': 'GET /me/wants',

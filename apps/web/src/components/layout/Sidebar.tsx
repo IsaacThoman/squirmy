@@ -4,7 +4,7 @@ import { useDesktop } from '@/desktop/context'
 import { desktopOs } from '@/lib/desktop'
 import { useQuery } from '@tanstack/react-query'
 import type { MixSummary, PlaylistFolder, PlaylistSummary, TrackSummary, User } from '@squirmy/contracts'
-import { AudioLines, Bookmark, Check, ChevronDown, CircleAlert, Download, Folder, FolderUp, Import, House, Library, ListMusic, LogOut, PanelLeftClose, PanelLeftOpen, Pencil, PictureInPicture2, Play, Plus, Search, Server, Settings, ShieldCheck, Upload, type LucideIcon } from 'lucide-react'
+import { AudioLines, Bookmark, ChartNoAxesColumn, Check, ChevronDown, CircleAlert, Download, Folder, FolderUp, Import, House, Library, ListMusic, LogOut, PanelLeftClose, PanelLeftOpen, Pencil, PictureInPicture2, Play, Plus, Search, Server, Settings, ShieldCheck, Upload, type LucideIcon } from 'lucide-react'
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router'
 import { useCustomMixes, useUserSettings } from '@/api/queries'
@@ -266,6 +266,7 @@ const SidebarView = memo(function SidebarView({
     ...(desktop && mobile ? [{ label: popOutLabel(desktop.miniPlayerOpen), icon: <PictureInPicture2 />, onSelect: () => onToggleMini?.() }] : []),
     ...(desktop ? [{ label: 'Switch server…', icon: <Server />, detail: [desktop.serverName, desktop.serverUrl], onSelect: () => { onNavigate(); desktop.openServerSwitcher() } }] : []),
     { label: 'Settings', icon: <Settings />, onSelect: onOpenSettings, shortcut: `${modKey},` },
+    ...(!external ? [{ label: 'Your listening', icon: <ChartNoAxesColumn />, onSelect: () => { onNavigate(); void navigate('/listening') } }] : []),
     ...(!external && canUploadMusic(user) ? [{ label: 'Your uploads', icon: <FolderUp />, onSelect: () => { onNavigate(); void navigate('/uploads') } }] : []),
     ...(!external && user.role === 'admin' ? [{ label: 'Admin panel', icon: <ShieldCheck />, onSelect: () => { onNavigate(); void navigate('/admin') } }] : []),
     { kind: 'separator' },

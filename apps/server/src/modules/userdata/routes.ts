@@ -1,9 +1,9 @@
 import { Readable } from 'node:stream'
 import {
-  AddPlaylistItemsRequest, CachePinEntityType, CreatePlaylistRequest, HistoryExportQuery, HistoryImportQuery, Id, LibraryPinKind, LikeEntityType, LikeQuery, MovePlaylistItemRequest, PageQuery, UpdatePlaylistRequest,
+  AddPlaylistItemsRequest, CachePinEntityType, CreatePlaylistRequest, HistoryExportQuery, HistoryImportQuery, Id, LibraryPinKind, LikeEntityType, LikeQuery, ListeningQuery, MovePlaylistItemRequest, PageQuery, UpdatePlaylistRequest,
   PlaylistCollaboratorRole, PlaylistDedupeRequest, PlaylistExportFormat, PlaylistFolderRequest,
   EqualizerProfileInput, RatingEntityType, RatingRequest, UpdateUserSettings, WantEntityType,
-  type AlbumSummary, type ArtistPage, type ArtistSummary, type CachePinsResponse, type HistoryPage, type MixSummary, type Ok, type Page, type PlaylistDetail, type PlaylistPage, type PlaylistSummary,
+  type AlbumSummary, type ArtistPage, type ArtistSummary, type CachePinsResponse, type HistoryPage, type Listening, type MixSummary, type Ok, type Page, type PlaylistDetail, type PlaylistPage, type PlaylistSummary,
   type PlaylistCollaborator, type PlaylistDedupeResult, type PlaylistFolder, type PlaylistImportResult, type PlaylistPerson,
   type TrackSummary, type UnlikeResponse, type UserSettings, type WantPage,
 } from '@squirmy/contracts'
@@ -18,6 +18,7 @@ import { listCachePins, pinCacheEntity, unpinCacheEntity } from './cache-pins.js
 import { exportHistory } from './history-export.js'
 import { listHistoryImports, uploadHistory } from './history-import.js'
 import { listHistory } from './history.js'
+import { getListening } from './listening.js'
 import { pinLibraryItem, unpinLibraryItem } from './library-pins.js'
 import { likeEntity, listLikes, setRating, unlikeEntity } from './likes.js'
 import { exportPlaylist, importPlaylist, readPlaylistFile } from './playlist-files.js'
@@ -191,6 +192,12 @@ export async function userdataRoutes(app: FastifyInstance) {
     const userId = requireUser(request).id
     const query = PageQuery.parse(request.query)
     return cachedRead(request, reply, { userId, tags: historyList }, (): Promise<HistoryPage> => listHistory(userId, query))
+  })
+
+  app.get('/me/listening', async (request, reply) => {
+    const userId = requireUser(request).id
+    const query = ListeningQuery.parse(request.query)
+    return cachedRead(request, reply, { userId, tags: historyList }, (): Promise<Listening> => getListening(userId, query))
   })
 
   app.get('/me/history/export', async (request, reply) => {

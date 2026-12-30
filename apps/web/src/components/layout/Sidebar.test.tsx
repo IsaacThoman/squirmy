@@ -163,7 +163,7 @@ describe('Sidebar', () => {
     it('offers Settings, Your uploads, Admin panel and Log out to an admin', async () => {
       renderSidebar()
       const menu = await openMenu('Alex Rivera')
-      expect(menu.getAllByRole('menuitem').map(item => item.textContent)).toEqual([expect.stringMatching(/^Settings/), 'Your uploads', 'Admin panel', 'Log out'])
+      expect(menu.getAllByRole('menuitem').map(item => item.textContent)).toEqual([expect.stringMatching(/^Settings/), 'Your listening', 'Your uploads', 'Admin panel', 'Log out'])
       expect(menu.getByRole('menuitem', { name: 'Settings' })).toBeInTheDocument()
       expect(menu.getByText('Alex Rivera · Admin')).toBeInTheDocument()
     })
@@ -172,7 +172,7 @@ describe('Sidebar', () => {
       renderSidebar({ user: sam })
       const menu = await openMenu('Sam Okafor')
       // Sam may upload, so Your uploads is there.
-      expect(menu.getAllByRole('menuitem').map(item => item.textContent)).toEqual([expect.stringMatching(/^Settings/), 'Your uploads', 'Log out'])
+      expect(menu.getAllByRole('menuitem').map(item => item.textContent)).toEqual([expect.stringMatching(/^Settings/), 'Your listening', 'Your uploads', 'Log out'])
       expect(menu.getByText('Sam Okafor · Member')).toBeInTheDocument()
     })
 

@@ -1,7 +1,7 @@
 import { ApiError, applyUndo, createInitialSession, diffQueue, queueChanged, queueLengths, reduceSession, splitSession, undoStepFor, type AnySessionCommand, type ApiClient, type Session, type UndoStep } from '@squirmy/client-core'
 import type { SquirmySocket } from '@squirmy/client-core/socket'
 import { applyDolbyAtmosMode, DEFAULT_ORGANIZE_TEMPLATE, dolbyAtmosFromFormats, ORGANIZE_TEMPLATE_TOKENS } from '@squirmy/contracts/runtime'
-import type { AcquireResponse, AcquisitionPolicy, AlbumAcquirableFormats, AlbumPage, AlbumSummary, CommandEnvelope, ConnectInfo, DeviceInfo, HostBackupEntry, HostBackupList, HostConfig, HostLogList, HostPickFolderResponse, HostRelayRegisterResponse, HostStatus, HostUpdateCheckResult, Import, LibraryItemPage, LibraryRoot, LibraryStats, OrganizeTemplateInfo, PairingDeviceKind, PlaylistSummary, DuplicatePage, HealthPage, HistoryImport, HistoryImports, HistoryImportSource, QualityPage, RemoveDuplicate, TagEdit, TagEditResult, TagEditor, CreateCustomMixRequest, CustomMixConfig, CustomMixRunList, MixDetail, MixDiscoverResponse, MixPage, MixPreview, MixSnapshotRequest, MixSummary, UpdateCustomMixRequest, ScrobblingStatus, SearchResponse, SearchResultKind, SearchResults, SessionHello, SetupStatus, TrackSummariesRequest, TrackVersions, UpdateHostConfigRequest, UpdateUserSettings, UploadAlbum, UploadFile, User, WantItem } from '@squirmy/contracts'
+import type { AcquireResponse, AcquisitionPolicy, AlbumAcquirableFormats, AlbumPage, AlbumSummary, CommandEnvelope, ConnectInfo, DeviceInfo, HostBackupEntry, HostBackupList, HostConfig, HostLogList, HostPickFolderResponse, HostRelayRegisterResponse, HostStatus, HostUpdateCheckResult, Import, LibraryItemPage, LibraryRoot, LibraryStats, OrganizeTemplateInfo, PairingDeviceKind, PlaylistSummary, DuplicatePage, HealthPage, HistoryImport, HistoryImports, Listening, HistoryImportSource, QualityPage, RemoveDuplicate, TagEdit, TagEditResult, TagEditor, CreateCustomMixRequest, CustomMixConfig, CustomMixRunList, MixDetail, MixDiscoverResponse, MixPage, MixPreview, MixSnapshotRequest, MixSummary, UpdateCustomMixRequest, ScrobblingStatus, SearchResponse, SearchResultKind, SearchResults, SessionHello, SetupStatus, TrackSummariesRequest, TrackVersions, UpdateHostConfigRequest, UpdateUserSettings, UploadAlbum, UploadFile, User, WantItem } from '@squirmy/contracts'
 import { vi } from 'vitest'
 import type { Services } from '@/api/services'
 import {
@@ -522,6 +522,16 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       unblockArtist: vi.fn(async () => ok),
       blockTrack: vi.fn(async () => ok),
       unblockTrack: vi.fn(async () => ok),
+      listening: vi.fn(async (): Promise<Listening> => ({
+        plays: 9, msPlayed: 40 * 60_000, unit: 'day',
+        timeline: [{ date: '2026-12-28', plays: 0, msPlayed: 0 }, { date: '2026-12-29', plays: 5, msPlayed: 25 * 60_000 }, { date: '2026-12-30', plays: 4, msPlayed: 15 * 60_000 }],
+        artists: libraryArtists.slice(0, 2).map((artist, index) => ({ key: artist.id, name: artist.name, plays: 5 - index, artist })),
+        albums: libraryAlbums.slice(0, 2).map((album, index) => ({ key: album.id, name: album.title, credit: album.artistCredit, plays: 5 - index, album })),
+        tracks: [
+          ...libraryTracks.slice(0, 1).map(track => ({ key: track.id, name: track.title, credit: track.artistCredit, plays: 5, track })),
+          { key: 'text:lost', name: 'Lost Song', credit: 'Lost Band', plays: 1, track: null },
+        ],
+      })),
       historyImports: vi.fn(async (): Promise<HistoryImports> => ({ items: [historyImport] })),
       importHistory: vi.fn(async (source: HistoryImportSource): Promise<HistoryImport> => ({ ...historyImport, id: '00000000-0000-4000-8900-000000000002', source, status: 'queued', processed: 0, matched: 0, unmatched: 0 })),
     },
