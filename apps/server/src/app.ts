@@ -18,7 +18,7 @@ import { AppError, forbidden } from './lib/errors.js'
 import { loggerOptions } from './lib/log.js'
 import { headerAddress, trustFunction } from './lib/proxy.js'
 import { modules } from './modules/index.js'
-import { authenticateApiToken, authenticateToken } from './modules/auth/service.js'
+import { authenticateApiToken, authenticateToken, isApiToken } from './modules/auth/service.js'
 import { allowedApiToken } from './modules/auth/scopes.js'
 import { verifyStreamToken } from './modules/streaming/playback.js'
 
@@ -139,7 +139,7 @@ export async function buildApp(options: { logStream?: { write(line: string): voi
       }
     }
     const bearer = bearerToken(request)
-    if (bearer?.startsWith('sq_')) {
+    if (bearer && isApiToken(bearer)) {
       const token = await authenticateApiToken(bearer)
       if (!token) return
       if (!allowedApiToken(request, token.scopes)) throw forbidden('This token cannot access this endpoint', 'insufficient_scope')
