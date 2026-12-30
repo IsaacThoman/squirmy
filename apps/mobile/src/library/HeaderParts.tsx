@@ -53,8 +53,8 @@ export function ArtistLine({ artist, artistLinks = noLinks, small = false, oneLi
  * A collection's actions in its top app bar, where they stay in reach as the page scrolls: the
  * heart, the download (a ring fills around it as it goes) and ⋮, as standard icon buttons, the
  * heart and a finished download filled in `primary`. ⋮ opens the collection's menu (playing
- * and shuffling it, the queue and the rest: collections play from it, as the owner decided on
- * 2026-11-25), with reordering, sharing and the audio format moved into it (`headerActions.ts`).
+ * and shuffling it, as the buttons under the header do but in reach once they have scrolled away,
+ * the queue and the rest), with reordering, sharing and the audio format moved into it (`headerActions.ts`).
  * A ⋮ with few actions (an artist's) opens as a menu anchored to it (`anchoredMenu`), on the
  * page's tinted sheet surface; a longer one is a sheet.
  */
@@ -102,12 +102,12 @@ function BarAction({ action }: { action: AlbumNavProps }) {
   </View>;
 }
 
-/** Labelled buttons under the header (adding an album nobody can play to the wantlist). */
+/** Labelled buttons under the header: Play (filled, the page's main action) and Shuffle, a mix's Edit, or adding an album nobody can play to the wantlist. */
 export function HeaderButtons({ buttons, title }: { buttons: AlbumPlaybackProps['actions']; title: string }) {
   if (!buttons.length) return null;
   return <View style={styles.buttons}>
-    {buttons.map(button => <Button key={button.label} variant={button.failed ? 'outlined' : 'tonal'} size="s" icon={button.symbol} label={button.label}
-      accessibilityLabel={button.spoken ?? `${button.label} ${title}`} disabled={button.disabled} onPress={button.onPress} />)}
+    {buttons.map(button => <Button key={button.label} variant={button.failed ? 'outlined' : button.main ? 'filled' : 'tonal'} size="s" icon={button.symbol} label={button.label}
+      accessibilityLabel={button.spoken ?? `${button.label} ${title}`} disabled={button.disabled} busy={button.busy} onPress={button.onPress} />)}
   </View>;
 }
 

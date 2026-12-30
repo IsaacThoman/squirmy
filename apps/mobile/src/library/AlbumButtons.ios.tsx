@@ -62,8 +62,9 @@ export function BrowseBackButton({ onPress }: { onPress: () => void }) {
 export function AlbumPlaybackButtons({ title, actions }: AlbumPlaybackProps) {
   const colors = useColors();
   return (
+    // As wide as a phone's page at most: across an iPad's window two buttons would be bars.
     // The page handles its insets. Keep the buttons in their measured row as it passes the status bar.
-    <Host ignoreSafeArea="container" matchContents={{ vertical: true }} style={{ marginTop: 18, alignSelf: 'stretch' }}>
+    <Host ignoreSafeArea="container" matchContents={{ vertical: true }} style={{ marginTop: 18, alignSelf: 'stretch', maxWidth: 440 }}>
       <HStack spacing={9} modifiers={[dynamicTypeSize({ max: 'accessibility2' })]}>
         {actions.map(({ label, symbol, onPress, busy, disabled, failed, spoken }, index) => {
           // A failure keeps the button's place and shape; the error color says what went wrong.

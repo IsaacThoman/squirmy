@@ -1,5 +1,5 @@
 import {
-  AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artworkUrl, createInitialSession, isOtherContext, isTrackBlocked, playableIfUnblocked, queuedCount, randomSeed, refreshFetchedTracks, SessionClient, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
+  AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artworkUrl, collectionPlayback, createInitialSession, isOtherContext, isTrackBlocked, playableIfUnblocked, queuedCount, randomSeed, refreshFetchedTracks, SessionClient, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
   LocalSessionTransport, sleepTimerChoices, sleepTimerLabel, splitSession,
   type CommandTracker, type JamResult, type PlaybackNotice, type PlayerEngine, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice,
 } from '@squirmy/client-core';
@@ -1431,6 +1431,14 @@ export function useCurrentTrackState(trackId: string | undefined): 'playing' | '
  */
 export function useCurrentElsewhere(trackId: string | undefined, context: PlaybackContext | undefined): boolean {
   return useSessionValue(({ session }) => Boolean(trackId) && session.current?.trackId === trackId && isOtherContext(context, session.context));
+}
+
+/**
+ * How `context`, a page's collection, stands in the session, for its Play button (client-core's
+ * `collectionPlayback`): `playing`, `paused`, or null when Play starts it.
+ */
+export function useCollectionPlayback(context: PlaybackContext | null, within?: readonly { id: string }[]): 'playing' | 'paused' | null {
+  return useSessionValue(({ session }) => collectionPlayback(context, session, within));
 }
 
 /**

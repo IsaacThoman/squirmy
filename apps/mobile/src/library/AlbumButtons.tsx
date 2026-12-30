@@ -47,12 +47,13 @@ export type AlbumNavProps = {
 export type AlbumPlaybackProps = {
   title: string;
   /**
+   * `main`: the page's one filled button (Play). On iOS the first is, whatever it does.
    * `busy`: the action has started and is still loading; a spinner shows in place of its symbol.
    * `disabled`: there is nothing for it to do yet, so it stays in its place, faded, and ignores taps.
    * `failed`: the server refused what it did; its symbol and label say so in the error color.
    * `spoken`: what VoiceOver says, when the label alone (with the title after it) would not read well.
    */
-  actions: readonly { label: string; symbol: string; onPress: () => void; busy?: boolean; disabled?: boolean; failed?: boolean; spoken?: string }[];
+  actions: readonly { label: string; symbol: string; onPress: () => void; busy?: boolean; disabled?: boolean; failed?: boolean; spoken?: string; main?: boolean }[];
 };
 
 export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, busy, progress, failed }: AlbumNavProps) {

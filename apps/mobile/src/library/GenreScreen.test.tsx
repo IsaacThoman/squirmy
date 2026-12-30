@@ -105,7 +105,7 @@ vi.mock('../downloads/DownloadsProvider', () => ({
   useDownloadedLikes: () => undefined,
   useDownloadedPlaylist: () => undefined,
 }));
-vi.mock('../playback', () => ({ usePlaybackActions: () => ({}) }));
+vi.mock('../playback', () => ({ useCollectionPlayback: () => null, usePlaybackActions: () => ({}) }));
 vi.mock('../player/engine', () => ({ supportedCodecs: () => new Set<string>() }));
 vi.mock('./DownloadControl', () => ({ useDownloadControl: () => ({}) }));
 vi.mock('./shared', () => ({

@@ -16,6 +16,7 @@ type DetailPropsCapture = {
   title: string;
   nav?: { menu?: { title: string; onPress: () => void }[] }[];
   info: string;
+  buttons?: { label: string; disabled?: boolean; onPress: () => void }[];
   songs?: { sections: readonly unknown[]; footer?: unknown };
   children?: ReactNode;
 };
@@ -34,6 +35,9 @@ const mocks = vi.hoisted(() => ({
   downloadLiked: vi.fn(),
   downloadAlbum: vi.fn(),
   detailProps: null as DetailPropsCapture | null,
+  playback: null as 'playing' | 'paused' | null,
+  playTracks: vi.fn(),
+  pause: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
@@ -93,7 +97,8 @@ vi.mock('../downloads/DownloadsProvider', () => ({
   useDownloadedPlaylist: () => undefined,
 }));
 vi.mock('../playback', () => ({
-  usePlaybackActions: () => ({ playTracks: vi.fn(), continueFrom: vi.fn(), enqueue: vi.fn(() => true), countsForQueue: () => true }),
+  useCollectionPlayback: () => mocks.playback,
+  usePlaybackActions: () => ({ playTracks: mocks.playTracks, play: vi.fn(), pause: mocks.pause, continueFrom: vi.fn(), enqueue: vi.fn(() => true), countsForQueue: () => true }),
 }));
 vi.mock('../audioFormats', () => ({ atmosCapable: () => false }));
 vi.mock('../player/engine', () => ({ supportedCodecs: () => [] }));
@@ -419,6 +424,34 @@ describe('MixScreen', () => {
 describe('AlbumScreen', () => {
   beforeEach(() => {
     mocks.downloadControlCalls = [];
+  });
+
+  it('has Play and Shuffle under its header, and Pause while it plays', () => {
+    const album = {
+      id: 'alb-1', title: 'Bloom', artistCredit: 'Beach House', artists: [], type: 'album', genres: [], artwork: null, trackCount: 1,
+      availability: 'full', discs: [{ disc: 1, title: null, tracks: [makeTrack('t1', 'alb-1')] }], versions: [], moreBy: null,
+    } as unknown as AlbumDetail;
+    mocks.albumQuery = { data: album, isPlaceholderData: false };
+    const show = () => {
+      render(<QueryClientProvider client={new QueryClient()}><AlbumScreen {...baseProps('alb-1')} /></QueryClientProvider>);
+      return mocks.detailProps!.buttons!;
+    };
+    mocks.playback = null;
+    const idle = show();
+    expect(idle.map(button => button.label)).toEqual(['Play', 'Shuffle']);
+    idle[0]!.onPress();
+    expect(mocks.playTracks).toHaveBeenLastCalledWith(album.discs[0]!.tracks, expect.objectContaining({ shuffle: false, context: { type: 'album', id: 'alb-1', title: 'Bloom' } }));
+
+    mocks.playback = 'playing';
+    const playing = show();
+    expect(playing.map(button => button.label)).toEqual(['Pause', 'Shuffle']);
+    playing[0]!.onPress();
+    expect(mocks.pause).toHaveBeenCalledTimes(1);
+    mocks.playback = null;
+
+    // Opened from its tile, it knows no songs yet: the buttons keep their place.
+    mocks.albumQuery = { data: { ...album, discs: [] }, isPlaceholderData: true };
+    expect(show().map(button => button.disabled)).toEqual([true, true]);
   });
 
   it('memoizes flattened album tracks passed to useDownloadControl across re-renders', () => {

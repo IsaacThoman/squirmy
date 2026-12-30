@@ -235,6 +235,7 @@ function DetailPageContent({
     <View style={styles.heroFacts}>
       <AlbumMetadata info={info} beside details={download ? [...details ?? [], download] : details} />
     </View>
+    {buttons && buttons.length > 0 && <View style={styles.heroStatus}><AlbumPlaybackButtons title={title} actions={buttons} /></View>}
     {status && <View style={styles.heroStatus}>{status}</View>}
     {started && children}
     {songs && songs.sections.length > 0 && <View style={{ height: songs.gap ?? songsGap }} />}

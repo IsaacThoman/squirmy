@@ -5,7 +5,7 @@ import type {
 import { LIKED_SONGS_ID, queryKeys } from '@squirmy/contracts/runtime';
 import { useQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import {
-  albumFormat, albumNeedsPreparing, albumNote, ARTIST_BLOCKED_LABEL, artistSongEmpty, artistSongKinds, artistSongTitles, type ArtistSongKind, canFetch, headingTitle, isArtistBlocked, isPlayable, mixTitle, mostPlayedEmptyDescription, mostPlayedWindowLabel, mostPlayedWindows, releaseSubtitle, songCountLabel,
+  albumFormat, albumNeedsPreparing, albumNote, albumPresentation, ARTIST_BLOCKED_LABEL, artistSongEmpty, artistSongKinds, artistSongTitles, type ArtistSongKind, canFetch, headingTitle, isArtistBlocked, isPlayable, mixTitle, mostPlayedEmptyDescription, mostPlayedWindowLabel, mostPlayedWindows, releaseSubtitle, songCountLabel,
 } from '@squirmy/client-core';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -26,7 +26,7 @@ import { TabWindowInsets } from '../tabChrome';
 import { useShareChoices, useShareItem, type ShareLinkTarget } from './shareLink';
 import { useAnyPlayable, useAvailabilityFlags, useDownloadActions, useDownloadedAlbum, useDownloadedLikes, useDownloadedPlaylist } from '../downloads/DownloadsProvider';
 import { albumCollectionId, likedId as likedDownloadId, playlistCollectionId } from '../downloads/model';
-import { usePlaybackActions } from '../playback';
+import { useCollectionPlayback, usePlaybackActions } from '../playback';
 import { atmosCapable } from '../audioFormats';
 import { supportedCodecs } from '../player/engine';
 import { type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
@@ -42,6 +42,7 @@ import { useAlbumFormats } from './useAcquireFormats';
 import { useVersionPick } from './useVersionPick';
 import { versionFailure, versionsButton } from './versions';
 import { albumActions, albumMixAvailable, playActions } from './albumActions';
+import { playButtons, type PlayButtonsState } from './playButtons';
 import { artistMenu } from './artistMenu';
 import { useCapabilities } from './capabilities';
 import { similarSongsId, similarSongsSeed } from './similarSongs';
@@ -100,6 +101,17 @@ function useShare() {
     tapFeedback();
     shareItem(target, text);
   };
+}
+
+/** Play and Shuffle for a page's collection (`playButtons`). `within`: as client-core's `collectionPlayback`. */
+function usePlayButtons(context: PlaybackContext | null, within?: readonly TrackSummary[]) {
+  const actions = usePlaybackActions();
+  const playback = useCollectionPlayback(context, within);
+  return (state: Omit<PlayButtonsState, 'playback'>, play: (shuffle: boolean) => void) => playButtons({ ...state, playback }, {
+    play,
+    resume: () => { tapFeedback(); actions.play(); },
+    pause: () => { tapFeedback(); actions.pause(); },
+  });
 }
 
 export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset = 155 }: PageProps) {
@@ -191,6 +203,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     tapFeedback();
     actions.playTracks(tracks, { start, shuffle, context: albumContext, prepare });
   };
+  const headerPlay = usePlayButtons(albumContext);
   const albumHandlers = useRef({ play, continueFrom: actions.continueFrom, tracks, context: albumContext, onTrackMenu });
   albumHandlers.current = { play, continueFrom: actions.continueFrom, tracks, context: albumContext, onTrackMenu };
   const sections = useMemo(
@@ -225,8 +238,11 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       tapFeedback();
       setWanted('album', data.id, !wanted, data.title);
     } }];
-  // No Play or Shuffle: a song plays from its row, and the whole album from the ⋯ menu.
-  const buttons: AlbumPlaybackProps['actions'] = wantButton;
+  // Play and Shuffle, or the wantlist for an album nothing of which plays.
+  const buttons: AlbumPlaybackProps['actions'] = [
+    ...headerPlay({ plays: playable, awaiting: awaiting && albumPresentation(data, viewer) === 'normal' }, play),
+    ...wantButton,
+  ];
 
   const artistLinks = data.artists.map(artist => ({ name: artist.name, open: () => { tapFeedback(); onOpen(link('artist', artist.id)); } }));
   // The ⋯ menu, as on web: what the buttons do, then the queue, a playlist, the library, the
@@ -413,6 +429,7 @@ function TrackListPage({ item, title, byline, info, infoMenu, tracks, complete =
     tapFeedback();
     withAll(Boolean(shuffle), start, all => actions.playTracks(all, { start, shuffle, context }));
   };
+  const headerPlay = usePlayButtons(context);
   const stableContext = useMemo(
     () => context,
     [context.type, context.id, context.title],
@@ -449,6 +466,7 @@ function TrackListPage({ item, title, byline, info, infoMenu, tracks, complete =
       // iOS: the facts (when a mix was made, when it refreshes) in the header, the count under the songs.
       ? [Boolean(meta?.length) && { text: meta!.join(' · ') }, tracks.length > 0 && { text: songCount(tracks, undefined, complete), role: 'count' }]
       : [(tracks.length > 0 || Boolean(meta?.length)) && { text: [tracks.length > 0 && songCount(tracks, undefined, complete), ...meta ?? []].filter(Boolean).join(' · ') }]}
+    buttons={headerPlay({ plays: playable, awaiting: placeholder, busy: playAll?.busy }, play)}
     nav={[
       ...nav ?? [],
       download?.nav ?? false,
@@ -577,6 +595,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     () => (playlistId && playlistName !== undefined ? { type: 'playlist', id: playlistId, title: playlistName } : undefined),
     [playlistId, playlistName],
   );
+  const headerPlay = usePlayButtons(playlistContext ?? null);
   const playlistHandlers = useRef({ play, onTrackMenu, edits, editsItems, itemIds, id });
   playlistHandlers.current = { play, onTrackMenu, edits, editsItems, itemIds, id };
   const playlistSections = useMemo<SongPageSection[]>(() => [{
@@ -651,6 +670,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     artist={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName}
     info={updated ? `${playlistInfo}\u00a0· ${updated}` : playlistInfo}
     description={data.description}
+    buttons={headerPlay({ plays: playable, awaiting: placeholder && data.trackCount > 0 }, play)}
     download={control.line} status={failure && <FailureLine message={failure} />}
     nav={[
       control.nav,
@@ -684,6 +704,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   </DetailPage>;
 }
 
+const noTracks: readonly TrackSummary[] = [];
 const artistSongSections = [{ options: artistSongKinds }];
 const songHeading = (kind: ArtistSongKind) => headingTitle(artistSongTitles[kind]);
 
@@ -703,8 +724,11 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   const placeholder = artist.isPlaceholderData;
   const blocked = capabilities.blocks && (Boolean(data?.blocked) || isArtistBlocked(id, viewer));
   const serverUrl = useServerUrl();
+  const songs = kind === 'top' ? data?.topTracks : personal.data?.tracks;
+  const songsPlay = useAnyPlayable(songs ?? noTracks);
+  // Another list than the top songs plays under the artist too: paused on a song that is not in it, Play starts it.
+  const headerPlay = usePlayButtons(data ? { type: 'artist', id: data.id, title: data.name } : null, kind === 'top' ? undefined : songs);
   if (!data) return <PageFallback query={artist} what="this artist" onBack={onBack} />;
-  const songs = kind === 'top' ? data.topTracks : personal.data?.tracks;
   const selected = songs ?? [];
   const context: PlaybackContext = { type: 'artist', id: data.id, title: data.name };
   const play = (shuffle?: boolean, start?: number) => {
@@ -739,6 +763,8 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
     details={[releases ? { text: releases } : null]}
     // Someone who may not fetch music is told how much of the discography plays, as on web.
     info={artistFacts(data, { blocked, placeholder, viewer })}
+    // The artist plays the songs listed under their name, as from the ⋯ menu, on the TV and on web.
+    buttons={headerPlay({ plays: !blocked && !placeholder && songsPlay, awaiting: !blocked && placeholder }, play)}
     nav={[
       // The heart saves (follows) the artist, which puts it in the library. The placeholder
       // does not know whether the artist is saved.
