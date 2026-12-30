@@ -23,6 +23,7 @@ import { mergeAlbum } from '../matching/merge.js'
 import { deezer } from '../metadata/index.js'
 import { labelFreeKey } from '../search/keys.js'
 import type { DeezerAlbum } from '../metadata/deezer.js'
+import { hydrateAlbum } from './album.js'
 import { attempt, changed } from './rows.js'
 
 type Group = { id: string; title: string; artistCredit: string; primaryArtistId: string | null; type: string; year: number | null; releaseDate: string | null; trackCount: number }
@@ -112,6 +113,30 @@ async function splitOff(group: Group, deezerId: string, edition: DeezerAlbum) {
     return id
   })
   await changed([queryKeys.album(editionId), queryKeys.album(group.id)])
+}
+
+/**
+ * Looks again at owned albums shown as a store's edition of the album they are titled as
+ * (written before `album.ts` compared the files with the group's own edition): one whose
+ * files fit the standard edition becomes it. Returns how many did. An album that really is
+ * the store's edition is left as it is.
+ */
+export async function restoreStandardEditions(): Promise<number> {
+  const rows = await db.execute<{ id: string }>(sql`
+    select a.id from albums a join albums g on g.id = a.edition_of_id and g.title_key = a.title_key
+    where a.merged_into_id is null and a.mbid is null
+      and exists (select 1 from media_files f where f.album_id = a.id and f.collected)
+      and exists (select 1 from external_ids e where e.provider = 'deezer' and e.entity_type = 'album' and e.entity_id = a.id)
+    order by md5(a.id::text || current_date::text) limit ${batch}`)
+  let restored = 0
+  for (const { id } of rows) {
+    await attempt('standard edition', async () => {
+      const after = await hydrateAlbum(id, { force: true })
+      const [row] = await db.execute<{ standard: boolean }>(sql`select edition_of_id is null as standard from albums where id = ${after}`)
+      if (row?.standard) restored++
+    })
+  }
+  return restored
 }
 
 type EditionRow = { id: string; title: string; editionOfId: string; releaseId: string | null; hasMbRelease: boolean; detailLevel: number; deezerId: string | null }

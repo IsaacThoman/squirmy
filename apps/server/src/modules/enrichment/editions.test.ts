@@ -1,7 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { db } from '../../database/client.js'
-import { albums, externalIds, likes, recordings } from '../../database/schema.js'
+import { albums, externalIds, likes, mediaFiles, recordings } from '../../database/schema.js'
 import { startJobs, stopJobs } from '../../jobs/index.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist, createUser } from '../../test/factories.js'
@@ -10,7 +10,7 @@ import { albumRow, albumStub, artistStub } from '../../test/enrichment-stubs.js'
 import { albumDetail } from '../catalog/pages.js'
 import { mergeAlbum } from '../matching/merge.js'
 import { hydrateAlbum } from './album.js'
-import { mergeDuplicateEditions, splitMergedEditions } from './editions.js'
+import { mergeDuplicateEditions, restoreStandardEditions, splitMergedEditions } from './editions.js'
 import { resetDetailBudget, setDetailBudget } from './runner.js'
 
 /** Deezer's albums of SZA's SOS, as the test instance had them on 2026-11-22. */
@@ -89,6 +89,68 @@ describe('store editions of one release group', () => {
     expect(await trackCount(old)).toBeGreaterThan(30)
     // Idempotent.
     expect(await splitMergedEditions()).toBe(0)
+  })
+})
+
+describe('an owned album a store files under a larger edition', () => {
+  useTestDatabase()
+  useHttpFixtures('enrichment', 'musicbrainz', 'deezer', 'coverart')
+  let userId = ''
+  beforeAll(async () => {
+    await startJobs({ work: false })
+    userId = (await createUser()).id
+  })
+  afterAll(stopJobs)
+  beforeEach(async () => {
+    setDetailBudget(60_000)
+    await db.execute(sql`truncate albums, artists, recordings, media_files, external_ids cascade`)
+  })
+  afterAll(() => resetDetailBudget())
+
+  const seconds: Record<string, number> = { 'Kill Bill': 153, 'Seek & Destroy': 203, Low: 181, 'Love Language': 183, Blind: 150, Snooze: 201, BMF: 180 }
+  const standardSongs = ['Kill Bill', 'Seek & Destroy', 'Low', 'Love Language', 'Blind', 'Snooze']
+  /** Files tagged "SOS", linked to the store's 38-song deluxe page by one of its songs. */
+  async function owned(titles: string[], tags: Record<string, unknown> = {}) {
+    const artist = await createArtist({ name: 'SZA' })
+    const album = await createAlbum({ artist, title: 'SOS', owned: true, tracks: titles.map((title) => ({ title, durationMs: seconds[title]! * 1000 })) })
+    await db.update(albums).set({ detailLevel: 1 }).where(eq(albums.id, album.albumId))
+    await db.update(mediaFiles).set({ tags })
+    await db.insert(externalIds).values({ provider: 'deezer', entityType: 'album', externalId: String(sos.deluxe), entityId: album.albumId })
+    return album.albumId
+  }
+
+  it('is the standard edition when its files all fit that', async () => {
+    const id = await owned(standardSongs)
+    const shown = (await hydrateAlbum(id))!
+    expect(await albumRow(shown)).toMatchObject({ title: 'SOS', editionOfId: null, mbid: expect.any(String) })
+    expect(await albumDetail(userId, shown)).toMatchObject({ trackCount: 23, ownedTrackCount: 6, availability: 'partial' })
+    // The deluxe page belongs to the deluxe edition, found again by search.
+    expect(await deezerIdsOf(shown)).toEqual([])
+  })
+
+  it('is the larger edition when a file is a song only that has', async () => {
+    const id = await owned([...standardSongs, 'BMF'])
+    expect(await hydrateAlbum(id)).toBe(id)
+    expect((await albumRow(id)).editionOfId).not.toBeNull()
+    expect(await trackCount(id)).toBe(38)
+  })
+
+  it('is the larger edition when the tags carry its barcode', async () => {
+    const id = await owned(standardSongs, { barcode: '196872555141' })
+    await hydrateAlbum(id)
+    expect((await albumRow(id)).editionOfId).not.toBeNull()
+  })
+
+  it('is put right by the repair when it was shown as the larger edition before', async () => {
+    // As older code left it: a barcode keeps it on the deluxe, then the tag goes.
+    const id = await owned(standardSongs, { barcode: '196872555141' })
+    await hydrateAlbum(id)
+    expect(await restoreStandardEditions()).toBe(0)
+    await db.update(mediaFiles).set({ tags: {} })
+    expect(await restoreStandardEditions()).toBe(1)
+    const page = await albumDetail(userId, id)
+    expect(page).toMatchObject({ title: 'SOS', trackCount: 23, ownedTrackCount: 6 })
+    expect(await restoreStandardEditions()).toBe(0)
   })
 })
 

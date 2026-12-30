@@ -4,7 +4,7 @@
  * no MusicBrainz match.
  */
 import { queryKeys, type AlbumType } from '@squirmy/contracts'
-import { and, eq, isNull, sql } from 'drizzle-orm'
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm'
 import { db, type Executor, type Transaction } from '../../database/client.js'
 import { albumArtists, albums, externalIds, releases } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
@@ -12,7 +12,7 @@ import { creditKey, matchKey } from '../../lib/text.js'
 import { lockUpserts, replaceCredits, upsertArtists, upsertRelease } from '../matching/apply.js'
 import { mergeAlbum, resolveMerged } from '../matching/merge.js'
 import { uuidArray } from '../catalog/sql.js'
-import { labelFreeKey, releaseKey } from '../search/keys.js'
+import { editionFreeKey, labelFreeKey, releaseKey } from '../search/keys.js'
 import { deezer, musicbrainz } from '../metadata/index.js'
 import type { DeezerAlbum } from '../metadata/deezer.js'
 import type { MbReleaseGroup } from '../metadata/musicbrainz.js'
@@ -122,7 +122,15 @@ export async function hydrateAlbum(id: string, { force = false, usable, quick = 
       if (dz === undefined && !album.mbid && deezerId) dz = await deezer.getAlbum(Number(deezerId))
       // A store album is one edition of the group, as far as the store says which; a row
       // that is the group itself shows the group's own choice.
-      const edition: EditionHint | null = album.mbid || !dz ? null : { releaseMbid: bridged?.release ?? null, barcode: dz.upc, trackCount: dz.tracks.length }
+      let edition: EditionHint | null = album.mbid || !dz ? null : { releaseMbid: bridged?.release ?? null, barcode: dz.upc, trackCount: dz.tracks.length }
+      // Unless the album holds files that fit the group's own edition: the store album led
+      // to the group, and says nothing about which edition the files are.
+      if (group && edition && dz && deezerId && await filesFitStandard(albumId, album.title, group, dz)) {
+        await dropStoreEdition(albumId, deezerId, dz.coverUrl)
+        edition = null
+        editionOfId = null
+        dz = null
+      }
       if (group && (edition || !editionOfId)) result = await fromMusicBrainz(albumId, group, edition && { ...edition, title: album.title })
     }
     const [after] = await db.select({ detailLevel: albums.detailLevel }).from(albums).where(eq(albums.id, result))
@@ -250,6 +258,44 @@ async function keepsCanonical(albumId: string, executor: Executor = db): Promise
       where a.id = ${albumId} and rl.mbid is not null)
       and exists (select 1 from media_files f where f.album_id = ${albumId} and f.collected) as keeps`)
   return Boolean(row?.keeps)
+}
+
+/**
+ * Whether an album of the collection's files is the group's own edition although the store
+ * album linked to it is another one. A song's store page names whichever edition the store
+ * files it under ("Nevermind (Deluxe Edition)", 40 songs), and six files tagged
+ * "Nevermind" became that edition. The smaller standard edition stands unless the files say
+ * otherwise: a title that names an edition, a release id or barcode in their tags, or a
+ * song only the store album lists.
+ */
+async function filesFitStandard(albumId: string, title: string, group: MbReleaseGroup, store: DeezerAlbum): Promise<boolean> {
+  const standard = standardRelease(group)
+  if (!standard || store.tracks.length <= standard.trackCount || labelFreeKey(title) !== labelFreeKey(group.title)) return false
+  const files = await db.execute<{ title: string; named: boolean }>(sql`
+    select r.title, coalesce(f.tags->>'mbReleaseId', f.tags->>'barcode') is not null as named
+    from media_files f join recordings r on r.id = f.recording_id
+    where f.album_id = ${albumId} and f.collected and (f.missing_since is null or f.remote)`)
+  if (files.length === 0 || files.length > standard.trackCount || files.some((file) => file.named)) return false
+  const release = await musicbrainz.getRelease(standard.mbid)
+  if (!release) return false
+  const listed = new Set(release.mediums.flatMap((medium) => medium.tracks.map((track) => editionFreeKey(track.title))))
+  const extra = new Set(store.tracks.map((track) => editionFreeKey(track.title)).filter((key) => !listed.has(key)))
+  return !files.some((file) => extra.has(editionFreeKey(file.title)))
+}
+
+/** Takes a store edition the album is not off it: its id, its cover, and the track list it was shown with. */
+async function dropStoreEdition(albumId: string, deezerId: string, coverUrl: string | null) {
+  await db.transaction(async (tx) => {
+    await lockUpserts(tx)
+    await tx.delete(externalIds).where(and(eq(externalIds.provider, 'deezer'), eq(externalIds.entityType, 'album'),
+      eq(externalIds.externalId, deezerId), eq(externalIds.entityId, albumId)))
+    await tx.update(albums).set({ editionOfId: null, canonicalReleaseId: null, updatedAt: new Date() })
+      .where(and(eq(albums.id, albumId), isNotNull(albums.editionOfId)))
+    // The sweep then finds the album a cover of its own.
+    if (coverUrl) await tx.execute(sql`
+      update albums a set artwork_asset_id = null, enriched_at = null from assets s
+      where a.id = ${albumId} and s.id = a.artwork_asset_id and ${coverUrl} in (s.remote_url, s.source)`)
+  })
 }
 
 /**
