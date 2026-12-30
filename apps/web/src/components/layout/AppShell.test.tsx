@@ -120,7 +120,8 @@ describe('AppShell', () => {
       await userEvent.type(await searchField(), 'blue hour')
       const options = within(await screen.findByRole('listbox', { name: 'Results' }))
       expect(await options.findByRole('option', { name: 'Blue Hour Album · Mira Vale' })).toBeInTheDocument()
-      expect(api.search.find).toHaveBeenLastCalledWith({ q: 'blue hour', limit: 20, scope: 'server' }, expect.anything())
+      // The library's own rows can show before the search with the catalog is even sent.
+      await waitFor(() => expect(api.search.find).toHaveBeenLastCalledWith({ q: 'blue hour', limit: 20, scope: 'server' }, expect.anything()))
       expect(options.getAllByRole('option')[0]).toHaveAccessibleName('Blue Hour Album · Mira Vale')
       expect(options.getAllByRole('option').at(-1)).toHaveAccessibleName('See all results for “blue hour”')
 

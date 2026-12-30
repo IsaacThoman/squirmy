@@ -3,6 +3,7 @@ import { hasSearchFacets, queryKeys } from '@squirmy/contracts/runtime'
 import type { PlaylistSummary, SearchFacets, SearchResultKind, SearchResponse } from '@squirmy/contracts'
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
+import { useIsExternal } from '@/auth/external-context'
 import { useDebounced } from '@/lib/use-debounced'
 import { useEventCallback } from '@/lib/use-event-callback'
 import { useViewer } from '@/player/on-demand-context'
@@ -35,17 +36,24 @@ export type SearchState = {
 }
 
 const noFacets: SearchFacets = {}
+/** The library alone is cheap to search, so it is asked almost with every key; the catalog waits for a pause in typing. */
+const LIBRARY_DEBOUNCE_MS = 60
+const SEARCH_DEBOUNCE_MS = 250
 const filterKey = ({ quality, decade, liked }: SearchFacets) => `${quality ?? ''}:${decade ?? ''}:${liked ? 'liked' : ''}`
 
-/** Keep the previous answer faded until the current term answers. */
+/**
+ * The library answers first, asked as the user types; the library and catalog together are asked
+ * once typing pauses. Until an answer for what is typed arrives, the previous one stays, faded.
+ */
 export function useMergedSearch(typed: string, { active = true, playlists, facets = noFacets }: { active?: boolean; playlists?: readonly PlaylistSummary[]; facets?: SearchFacets } = {}): SearchState {
   const api = useApi()
   const queryClient = useQueryClient()
   const viewer = useViewer()
+  const isExternal = useIsExternal()
   const filters = filterKey(facets)
   const term = typed.trim()
   // Initial deep links can use cached results immediately. Debounce the raw text before trimming.
-  const asked = useDebounced(typed, 250, typed).trim()
+  const asked = useDebounced(typed, SEARCH_DEBOUNCE_MS, typed).trim()
   const base = searchQuery(api, asked, facets)
   const query = useQuery({
     ...base,
@@ -58,10 +66,26 @@ export function useMergedSearch(typed: string, { active = true, playlists, facet
     refetchInterval: ({ state }) => active && asked === term && state.data?.catalogStatus === 'pending' && !state.error && searchPendingRetryMs,
   })
   const exact = term.length > 0 && asked === term
-  const response = exact ? query.data : undefined
-  const failed = exact && !response && query.isError
-  const catalogPending = response?.catalogStatus === 'pending' && !query.isError
-  const catalogFailed = response?.catalogStatus === 'failed' || (response?.catalogStatus === 'pending' && query.isError)
+  const combined = exact ? query.data : undefined
+  const combinedFailed = exact && query.isError
+  // Asked only ahead of the combined search. With facets that search is of the library alone, and
+  // another kind of server has no catalog, so neither needs this one.
+  const askedLibrary = useDebounced(typed, LIBRARY_DEBOUNCE_MS, typed).trim()
+  const library = useQuery({
+    queryKey: [...queryKeys.search(), 'library-first', askedLibrary],
+    queryFn: ({ signal }) => api.search.find({ q: askedLibrary, limit: 20, scope: 'server', catalog: false }, { signal }),
+    enabled: active && !isExternal && !hasSearchFacets(facets) && term.length > 0 && askedLibrary === term && asked !== term,
+    staleTime: 60_000,
+    retry: false,
+  })
+  const early = askedLibrary === term && !hasSearchFacets(facets) ? library.data : undefined
+  const response = useMemo<SearchResponse | undefined>(
+    () => combined ?? (term && early ? { ...early, catalogStatus: 'pending' } : undefined),
+    [combined, early, term],
+  )
+  const failed = combinedFailed && !response
+  const catalogPending = response?.catalogStatus === 'pending' && !combinedFailed
+  const catalogFailed = response?.catalogStatus === 'failed' || (response?.catalogStatus === 'pending' && combinedFailed)
   const withPlaylists = !hasSearchFacets(facets)
   const current = useMemo(() => {
     if (!response) return null
@@ -123,7 +147,7 @@ export function useSearchPages(typed: string, kind: SearchResultKind | null, fac
   const api = useApi()
   const queryClient = useQueryClient()
   const viewer = useViewer()
-  const term = useDebounced(typed, 250, typed).trim()
+  const term = useDebounced(typed, SEARCH_DEBOUNCE_MS, typed).trim()
   const filters = filterKey(facets)
   const queryKey = useMemo(() => [...queryKeys.search(), 'combined-pages', kind, term, filters] as const, [kind, term, filters])
   const query = useInfiniteQuery({

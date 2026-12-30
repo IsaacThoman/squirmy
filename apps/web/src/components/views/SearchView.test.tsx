@@ -332,6 +332,7 @@ describe('search page', () => {
 
   const queenArtist = { ...artists[0]!, id: '00000000-0000-4000-8c00-000000000001', name: 'Queen' }
   const babyQueen = { ...track('amber'), id: '00000000-0000-4000-8c00-000000000002', title: 'Baby Queen' }
+  const queenSong = { ...track('amber'), id: '00000000-0000-4000-8c00-000000000003', title: 'Queen of Peace' }
   const owned = (...tracks: (typeof babyQueen)[]): SearchResults => ({ artists: [], albums: [], tracks, playlists: [], provider: null, top: null, ranked: rankedTracks(tracks).map(entry => ({ ...entry, score: entry.score * 0.5 })) })
   const withQueen = (library: SearchResults): SearchResponse => ({
     library, catalogStatus: 'ready',
@@ -349,6 +350,37 @@ describe('search page', () => {
     released = true
     await results()
     expect(rows()).toEqual([expect.stringContaining('Queen — Artist'), expect.stringContaining('Baby Queen')])
+  })
+
+  it('shows what the library has while the catalog is still being asked, and adds the catalog underneath', async () => {
+    const { services, api } = fakeServices()
+    let answer: (response: SearchResponse) => void = () => {}
+    api.search.find.mockImplementation((params: Params & { catalog?: boolean }) => (
+      params.catalog === false ? Promise.resolve(libraryOnly(owned(queenSong, babyQueen))) : new Promise(resolve => { answer = resolve })
+    ))
+    renderWithApp(<AppRoutes />, '/search', services)
+    await userEvent.type(await screen.findByRole('searchbox', { name: 'Search' }), 'queen')
+    await results()
+    expect(rows()).toEqual([expect.stringContaining('Queen of Peace')])
+    expect(resultRows()[0]).not.toHaveClass('opacity-60')
+    expect(screen.getByText('Searching for more…')).toBeInTheDocument()
+    await waitFor(() => expect(api.search.find).toHaveBeenLastCalledWith({ q: 'queen', limit: 20, scope: 'server' }, expect.anything()))
+    act(() => answer(withQueen(owned(queenSong, babyQueen))))
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    // The row on screen stays; the exact name leads what is added.
+    expect(rows()).toEqual([expect.stringContaining('Queen of Peace'), expect.stringContaining('Queen — Artist'), expect.stringContaining('Baby Queen')])
+  })
+
+  it('keeps the library’s results when the search with the catalog fails', async () => {
+    const { services, api } = fakeServices()
+    api.search.find.mockImplementation(async (params: Params & { catalog?: boolean }) => {
+      if (params.catalog === false) return libraryOnly(owned(queenSong, babyQueen))
+      throw new ApiError(503, 'unavailable', 'Down')
+    })
+    renderWithApp(<AppRoutes />, '/search', services)
+    await userEvent.type(await screen.findByRole('searchbox', { name: 'Search' }), 'queen')
+    expect(await screen.findByRole('alert', {}, { timeout: 5000 })).toHaveTextContent(/catalog/)
+    expect(rows()).toEqual([expect.stringContaining('Queen of Peace'), expect.stringContaining('Baby Queen')])
   })
 
   it('shows the loading skeleton while waiting on a pending catalog when the library has no matches', async () => {
