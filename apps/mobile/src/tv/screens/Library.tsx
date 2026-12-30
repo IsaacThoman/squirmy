@@ -260,7 +260,7 @@ function SongsContent({ category, sort, onSort }: ContentProps) {
   const server = listSort(sort);
   const list = useLibraryList('tracks', server);
   const fetchPage = useMemo(() => tracksPage(server), [server]);
-  const playAll = usePlayAll({ list, fetchPage, tracksOf: items => [...items] });
+  const playAll = usePlayAll({ list, fetchPage, sort: server, tracksOf: items => [...items] });
   const actions = usePlaybackActions();
   const { canPlay } = useAvailability();
   const play = (shuffle: boolean, start?: number) => playAll.run(start, shuffle,

@@ -81,6 +81,7 @@ vi.mock('../../../modules/tv-menu', () => ({
   }),
 }));
 
+import { focusClock, focusMemory } from '../Focusable';
 import { idleAfterMs } from './model';
 import { useChrome } from './useChrome';
 import { Scrubber, type ScrubberRef } from './Scrubber';
@@ -101,7 +102,20 @@ describe('TV Scrubber', () => {
 
   afterEach(() => {
     cleanup();
+    focusMemory.last = null;
+    focusClock.last = focusClock.previous = 0;
     vi.useRealTimers();
+  });
+
+  it('counts the scrubber as page focus for the sidebar and forgets it when playback ends', () => {
+    const screen = render(<Scrubber awake={() => true} live />);
+    focusClock.last = Date.now() - 100;
+    fireEvent.focus(screen.getByRole('button'));
+    expect(focusMemory.last?.requestTVFocus).toBe(mocks.requestTVFocus);
+    expect(focusClock.previous).toBe(Date.now() - 100);
+    expect(focusClock.last).toBe(Date.now());
+    screen.unmount();
+    expect(focusMemory.last).toBeNull();
   });
 
   it('keeps controls up while a native menu is open and counts from dismissal', () => {

@@ -7,7 +7,7 @@ import { usePlaybackSpeed, useSleepTimer, type PlaybackActions } from '../../pla
 import type { HeartButton } from '../../library/heart';
 import { PlayerButtons, type PlayerItem } from '../../../modules/tv-menu/player';
 import { useTrackMenu } from '../menus';
-import { chosenSleepTimer, sleepTimerSubmenu } from '../menuModel';
+import { chosenSleepTimer, nowPlayingMenu, sleepTimerSubmenu } from '../menuModel';
 import { tv } from '../theme';
 import type { useNowPlayingView } from './viewSetting';
 import type { Art, PanelButton } from './model';
@@ -59,7 +59,7 @@ function visualizerButton(display: DisplayProps['visualizer']): PlayerItem {
   ];
   if (active) {
     actions.push(
-      { id: 'like', image: currentLiked ? 'heart.fill' : 'heart',
+      { id: `${currentLiked ? 'unlike' : 'like'}:${preset.id}`, image: currentLiked ? 'heart.fill' : 'heart',
         title: currentLiked ? 'Unlike preset' : 'Like preset', subtitle: preset.name },
       ...(likedPresets.length > 0 ? [{
         id: 'liked-presets', image: 'heart.fill', title: `Liked presets (${likedPresets.length})`,
@@ -99,7 +99,6 @@ function chooseVisualizer(action: string, display: DisplayProps['visualizer']) {
       if (display.backdrop) display.toggleLiquid();
       return;
     case 'liquid': case 'milkdrop': return display.setMode(action);
-    case 'like': return display.toggleLiked(display.presetId);
     case 'next': return display.nextPreset();
     case 'previous': return display.prevPreset();
     case 'random': return display.randomPreset();
@@ -108,6 +107,12 @@ function chooseVisualizer(action: string, display: DisplayProps['visualizer']) {
     case 'source:all': return display.setCycleSource('all');
     case 'source:liked': return display.setCycleSource('liked');
     default:
+      // Auto-cycle can move on while the native menu still names the previous preset.
+      if (action.startsWith('like:') || action.startsWith('unlike:')) {
+        const id = action.slice(action.indexOf(':') + 1);
+        if (milkdropPresetById(id) && display.isLiked(id) !== action.startsWith('like:')) display.toggleLiked(id);
+        return;
+      }
       if (action.startsWith(presetActionPrefix)) {
         const id = action.slice(presetActionPrefix.length);
         if (milkdropPresetById(id)) display.selectPreset(id);
@@ -127,12 +132,13 @@ export const Controls = memo(function Controls({
   artwork, visualizer, lyrics, queue, hosting, onPanel, onArtwork,
 }: PlaybackProps & DisplayProps) {
   const router = useRouter();
-  const songMenu = useTrackMenu(track);
+  const song = useTrackMenu(track);
+  const songMenu = nowPlayingMenu(track?.id, { ...song, actions: song.actions.filter(action => action.id !== 'info') });
   const sleep = useSleepTimer(live);
   const speed = usePlaybackSpeed();
   const menu = {
     actions: [
-      ...songMenu.actions.filter(action => action.id !== 'info'),
+      ...songMenu.actions,
       ...(speed.available ? [{
         id: 'speed', image: 'gauge.with.dots.needle.67percent', title: `Playback speed, ${speed.rate}×`,
         children: PLAYBACK_SPEEDS.map(rate => ({ id: `speed:${rate}`, title: `${rate}×`, checked: rate === speed.rate })),
