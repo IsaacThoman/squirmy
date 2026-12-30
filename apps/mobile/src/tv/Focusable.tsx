@@ -15,16 +15,19 @@ type FocusTarget = { requestTVFocus?: () => void };
  * The last thing focused on a page (not the sidebar's pill or its tabs, which pass `remember={false}`),
  * for the sidebar to give focus back to when Menu collapses it.
  */
-export const focusMemory: { last: FocusTarget | null } = { last: null };
+export const focusMemory: { last: FocusTarget | null; restoring: FocusTarget | null } = { last: null, restoring: null };
+
+function forget(target: FocusTarget | null) {
+  if (focusMemory.last === target) focusMemory.last = null;
+  if (focusMemory.restoring === target) focusMemory.restoring = null;
+}
 
 /** The sidebar needs the time and target of a page focus move, including one onto the scrubber. */
 export function usePageFocus(node: RefObject<FocusTarget | null>, remember = true) {
   useLayoutEffect(() => {
     // Capture the mounted view. React clears its ref before passive cleanup runs.
     const target = node.current;
-    return () => {
-      if (focusMemory.last === target) focusMemory.last = null;
-    };
+    return () => forget(target);
   }, [node]);
   return () => {
     focusClock.previous = focusClock.last;
@@ -73,11 +76,11 @@ export function Focusable(
   const didMount = useRef(false);
   const target = !scales ? 1 : pressed ? (focused ? 1 + (scale - 1) * 0.35 : 0.97) : focused ? scale : 1;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!props.disabled) return;
     setPressed(false);
     setFocused(false);
-    if (focusMemory.last === node.current) focusMemory.last = null;
+    forget(node.current);
   }, [props.disabled]);
 
   useEffect(() => {

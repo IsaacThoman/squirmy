@@ -50,10 +50,16 @@ const ActionsContext = createContext<SidebarActions | null>(null);
  */
 function returnFocus() {
   const target = focusMemory.last;
+  // UIKit may focus a different cover while removing the panel. Keep the
+  // original target unless it unmounts or becomes disabled before the frame.
+  focusMemory.restoring = target;
+  if (!target) return;
   requestAnimationFrame(() => {
-    if (focusMemory.last !== target) return;
+    if (focusMemory.restoring !== target) return;
+    focusMemory.restoring = null;
+    if (!focusMemory.last) return;
     try {
-      target?.requestTVFocus?.();
+      target.requestTVFocus?.();
     } catch {
       // Gone from the screen: the focus engine picks the page's first item instead.
     }

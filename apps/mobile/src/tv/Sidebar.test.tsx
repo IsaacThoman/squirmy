@@ -110,7 +110,7 @@ vi.mock('../BrandMark', () => ({ BrandMark: () => null }));
 vi.mock('../ui', () => ({ Icon: () => null }));
 vi.mock('./Focusable', () => ({
   focusClock: { last: 0, previous: 0 },
-  focusMemory: { last: null },
+  focusMemory: { last: null, restoring: null },
   Focusable: ({ ref, children, onFocus, onBlur, onPress, accessibilityLabel, onFocusChange }: {
     ref?: Ref<HTMLButtonElement>;
     onFocusChange?: (focused: boolean) => void;
@@ -149,6 +149,7 @@ describe('Sidebar', () => {
     resetTVMenuKeyForTest();
     focusClock.last = focusClock.previous = 0;
     focusMemory.last = null;
+    focusMemory.restoring = null;
     mocks.segments = ['(tabs)', '(home)'];
     mocks.isFocused = true;
     mocks.loading = true;
@@ -195,6 +196,19 @@ describe('Sidebar', () => {
     act(() => { vi.advanceTimersByTime(40); });
     expect(requestTVFocus).toHaveBeenCalledOnce();
     expect(view.queryByRole('button', { name: 'Home' })).toBeNull();
+  });
+
+  it('restores the original row even when focus passes through another cover as the panel closes', () => {
+    const requestTVFocus = vi.fn();
+    focusMemory.last = { requestTVFocus };
+    const view = render(<SidebarProvider><TabRoot>{null}</TabRoot></SidebarProvider>);
+    act(() => { view.getByRole('button', { name: 'Home, open the sidebar' }).click(); });
+    act(() => { mocks.fireRemote('swipeRight'); });
+    const fallback = vi.fn();
+    focusMemory.last = { requestTVFocus: fallback };
+    act(() => { vi.advanceTimersByTime(40); });
+    expect(requestTVFocus).toHaveBeenCalledOnce();
+    expect(fallback).not.toHaveBeenCalled();
   });
 
   it('leaves focus to the system if the remembered row disappears while the panel closes', () => {

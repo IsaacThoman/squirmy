@@ -42,6 +42,7 @@ import { TextCard } from './TextCard';
 afterEach(() => {
   cleanup();
   focusMemory.last = null;
+  focusMemory.restoring = null;
 });
 
 it('removes a disabled button from preferred and directional focus', () => {
@@ -60,9 +61,11 @@ it('drops focus and sidebar memory if a focused control becomes disabled without
   fireEvent.focus(button);
   expect(button.textContent).toBe('Focused');
   expect(focusMemory.last).toBe(button);
+  focusMemory.restoring = focusMemory.last;
   screen.rerender(control(true));
   expect(button.tabIndex).toBe(-1);
   expect(focusMemory.last).toBeNull();
+  expect(focusMemory.restoring).toBeNull();
   screen.rerender(control(false));
   expect(button.textContent).toBe('Resting');
 });
@@ -74,10 +77,12 @@ it('forgets a removed focus target without losing the next target or clearing it
   </>;
   const screen = render(rows(true));
   fireEvent.focus(screen.getByRole('button', { name: 'First' }));
+  focusMemory.restoring = focusMemory.last;
   const second = screen.getByRole('button', { name: 'Second' });
   fireEvent.focus(second);
   screen.rerender(rows(false));
   expect(focusMemory.last).toBe(second);
+  expect(focusMemory.restoring).toBeNull();
   screen.unmount();
   expect(focusMemory.last).toBeNull();
 });
