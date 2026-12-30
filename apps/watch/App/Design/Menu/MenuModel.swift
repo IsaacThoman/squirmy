@@ -424,8 +424,8 @@ struct MenuBuilder {
   private func likedItems() -> [MenuItem] {
     let download = app.downloadState(.liked, likedSongsId)
     var items = playItems({
-      guard let page = await app.fetch(.likedTracks(limit: 500)) else { return nil }
-      return (page.items, .liked)
+      guard let songs = await app.fetchLikedSongs() else { return nil }
+      return (songs, .liked)
     }, offlineOK: download == .done)
     if let item = downloadItem(.liked, likedSongsId, title: "Liked Songs", state: download) { items.append(item) }
     if let item = pinItem(.liked, likedSongsId) { items.append(item) }

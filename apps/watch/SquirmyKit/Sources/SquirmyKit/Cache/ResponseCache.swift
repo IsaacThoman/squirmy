@@ -179,6 +179,17 @@ public actor ResponseStore {
     if let key = file.key { forget(key) }
   }
 
+  /// Settings clears cached pages. Keep downloaded pages, including requests still pinning them.
+  public func clearUnpinned() {
+    indexFiles()
+    for (key, flight) in flights where !pinned.contains(key) && !flight.waiters.values.contains(where: \.pin) {
+      cancelRefresh(key)
+    }
+    for key in memory.keys where !pinned.contains(key) { forget(key) }
+    let retained = Set(pinned.map(Self.name))
+    for name in files.keys where !retained.contains(name) { removeFile(name) }
+  }
+
   public func clear() {
     for key in flights.keys { cancelRefresh(key) }
     memory = [:]
@@ -395,6 +406,29 @@ public final class ResponseCache: Sendable {
       }
       continuation.onTermination = { _ in task.cancel() }
     }
+  }
+
+  /// Liked Songs playback takes up to 500 songs, newest first. Read at most three pages,
+  /// following the server's cursors and skipping overlaps if likes changed between requests.
+  public func likedSongsForPlayback() async throws -> [TrackSummary] {
+    var songs: [TrackSummary] = []
+    var seen = Set<String>()
+    var cursor: String?
+    var cursors = Set<String>()
+    for _ in 0..<3 {
+      try Task.checkCancellation()
+      var page: Page<TrackSummary>?
+      for try await answer in load(.likedTracks(cursor: cursor), maxAge: 300) { page = answer.value }
+      try Task.checkCancellation()
+      guard let page else { break }
+      for song in page.items where seen.insert(song.id).inserted {
+        songs.append(song)
+        if songs.count == 500 { return songs }
+      }
+      guard let next = page.nextCursor, cursors.insert(next).inserted else { break }
+      cursor = next
+    }
+    return songs
   }
 
   /// Marks the answers an `invalidate` or `changes` event names as stale.

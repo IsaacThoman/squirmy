@@ -228,7 +228,7 @@ final class AppModel {
       await previous?.value
       guard generation == accountGeneration else { return }
       var retry = false
-      for command in recordedPhoneInbox.waiting where command.accountKey == accountKey {
+      for command in phone.downloadsForSignIn(accountKey: accountKey) {
         guard generation == accountGeneration else { return }
         guard case .download(let kind, let id, let title) = command.action else { continue }
         do {
@@ -401,7 +401,7 @@ final class AppModel {
       signIn = .failed("Enter your server’s address, like music.example.com.")
       return
     }
-    await pair(with: url, method: .pairing, attempt: attempt, approve: nil)
+    await pair(with: url, attempt: attempt, phoneAccountKey: nil)
   }
 
   /// Signs in through the paired iPhone: the phone names its server and approves this watch's pairing code itself.
@@ -411,7 +411,8 @@ final class AppModel {
     do {
       let server = try await phone.requestServer()
       guard isCurrentAttempt(attempt) else { return }
-      await pair(with: server.serverURL, method: .phone, attempt: attempt) { [phone] code in try await phone.approve(userCode: code) }
+      let key = accountKey(serverURL: server.serverURL, userId: server.userId)
+      await pair(with: server.serverURL, attempt: attempt, phoneAccountKey: key)
     } catch {
       guard isCurrentAttempt(attempt) else { return }
       signIn = .failed((error as? LocalizedError)?.errorDescription ?? error.asAPIError.userMessage)
@@ -434,7 +435,7 @@ final class AppModel {
     signInAttempt == attempt && !Task.isCancelled
   }
 
-  private func pair(with server: URL, method: SignInMethod, attempt: Int, approve: (@MainActor (String) async throws -> Void)?) async {
+  private func pair(with server: URL, attempt: Int, phoneAccountKey: String?) async {
     signIn = .working("Getting a code…")
     let api = APIClient(baseURL: server, token: { nil })
     let pairing: Pairing
@@ -446,10 +447,10 @@ final class AppModel {
       return
     }
     guard isCurrentAttempt(attempt) else { return }
-    signIn = .pairing(PairingInfo(pairing, server: server, viaPhone: approve != nil))
-    if let approve {
+    signIn = .pairing(PairingInfo(pairing, server: server, viaPhone: phoneAccountKey != nil))
+    if let phoneAccountKey {
       do {
-        try await approve(pairing.userCode)
+        try await phone.approve(userCode: pairing.userCode, accountKey: phoneAccountKey)
       } catch {
         guard isCurrentAttempt(attempt) else { return }
         signIn = .failed((error as? LocalizedError)?.errorDescription ?? error.asAPIError.userMessage)
@@ -474,7 +475,16 @@ final class AppModel {
           case .pending(let next): interval = Double(max(1, next))
           case .slowDown(let next): interval = Double(max(1, next))
           case .approved(let auth):
-            await self.complete(auth, server: server, method: method)
+            // An older phone may not check the account before approving.
+            let session = auth.checkedPairingSession(on: server, phoneAccountKey: phoneAccountKey) { token in
+              let rejected = APIClient(baseURL: server, token: { token })
+              Task { _ = try? await rejected.call(.logout) }
+            }
+            guard let session else {
+              self.signIn = .failed(PhoneLink.LinkError.refused("account_changed").localizedDescription)
+              return
+            }
+            await self.complete(session, server: server, method: phoneAccountKey == nil ? .pairing : .phone)
             return
           }
         } catch {

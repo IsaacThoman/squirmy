@@ -371,6 +371,9 @@ public final class SessionClient {
     for item in cleanup { item.cancel() }
     cleanup = []
     attempt += 1
+    // Disconnecting can synchronously settle outstanding requests. Invalidate
+    // them so a late command or sync callback cannot reload the engine or retry.
+    epoch += 1
     cancelPeriodicTimers()
     flushTimer?.cancel()
     flushTimer = nil
@@ -796,6 +799,7 @@ public final class SessionClient {
     transport.request("session:sync", EmptyPayload(), timeoutMs: options.requestTimeoutMs) { [weak self] result in
       guard let self, epoch == self.epoch else { return }
       self.syncing = false
+      if case .failure(.disconnected) = result { return }
       guard self.outOfSync else { return }
       if case .success(let args) = result, case .ok(let snapshot) = try? args.decode(SessionSyncAck.self), self.adoptSync(snapshot) { return }
       self.scheduler.after(self.options.retryMs) { [weak self] in
@@ -1050,7 +1054,7 @@ public final class SessionClient {
   private func newCommandId() -> String {
     serial += 1
     let random = String(UInt32.random(in: 0..<UInt32.max), radix: 36).prefix(6)
-    return "\(String(Int(scheduler.now()), radix: 36))-\(random)-\(String(serial, radix: 36))"
+    return "\(String(Int64(scheduler.now()), radix: 36))-\(random)-\(String(serial, radix: 36))"
   }
 
   // MARK: Engine
@@ -1411,9 +1415,13 @@ public final class SessionClient {
   private func onEngineEvent(_ event: EngineEvent) {
     switch event {
     case .ended(let entryId):
-      guard isActive(), entryId == local.current?.id else { return }
+      // At the end of the queue the stopped entry stays current. Ignore a second callback
+      // until playback has actually resumed, even if another song has since been queued.
+      guard isActive(), local.playing, entryId == local.current?.id else { return }
       let start = pending.count
       enqueue(.trackEnded(entryId: entryId), endCommandId(entryId))
+      // The enqueued command keeps its ID for retries. Play can restart this same entry.
+      endCommand = nil
       followStart(entryId)
       recompute(appendingFrom: start)
       flush()

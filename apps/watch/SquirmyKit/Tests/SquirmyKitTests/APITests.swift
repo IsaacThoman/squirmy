@@ -62,12 +62,31 @@ struct EndpointTests {
     #expect(download.absoluteString == "https://music.test/root/api/v1/tracks/t1/playback?codecs=flac,alac,aac,mp3,wav,aiff&containers=fmp4&download=true&engine=native&intent=download&quality=high")
   }
 
+  @Test func likedSongsPlaybackUsesTheDownloadedPageWithinTheServerLimit() {
+    let downloaded = Endpoint<Page<TrackSummary>>.likedTracks(limit: 200)
+    #expect(Endpoint<Page<TrackSummary>>.likedTracks().cacheKey == downloaded.cacheKey)
+    #expect(api.url(.likedTracks(limit: 500)) == api.url(downloaded))
+    #expect(api.url(.likedTracks(limit: 500, cursor: "opaque")).absoluteString == "https://music.test/root/api/v1/me/likes/track?cursor=opaque&limit=200")
+  }
+
   @Test func namesCacheEntriesWithoutTheToken() {
     #expect(Endpoint<Page<TrackSummary>>.likedTracks(limit: 50).cacheKey == "/me/likes/track?limit=50")
     #expect(Endpoint<Ok>.like(.track, "x").isCacheable == false)
     #expect(Endpoint<Ok>.blockTrack("a b").method == "PUT")
     #expect(Endpoint<Ok>.blockTrack("a b").path == "/me/blocked-tracks/a%20b")
     #expect(Endpoint<Ok>.unblockTrack("x").method == "DELETE")
+  }
+
+  @Test(arguments: LibrarySort.allCases)
+  func albumListUsesPersonalLibraryAcrossSortsAndPages(_ sort: LibrarySort) {
+    #expect(Endpoint<Page<AlbumSummary>>.albumListPage(cursor: nil).cacheKey == "/library/albums?limit=100&sort=title")
+    let page = Endpoint<Page<AlbumSummary>>.albumListPage(sort: sort, cursor: "next")
+    #expect(page.cacheKey == "/library/albums?cursor=next&limit=100&sort=\(sort.rawValue)")
+  }
+
+  @Test func intentSearchIncludesPlaylistsWithoutRequestingTheOnlineCatalog() {
+    let endpoint = Endpoint<SearchResponse>.intentSearch("Road Trips")
+    #expect(api.url(endpoint).absoluteString == "https://music.test/root/api/v1/search?catalog=false&limit=4&q=Road%20Trips&scope=server")
   }
 
   @Test func buildsArtworkAndStreamURLs() {

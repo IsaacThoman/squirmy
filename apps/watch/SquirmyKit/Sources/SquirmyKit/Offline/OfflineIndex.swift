@@ -47,7 +47,8 @@ extension OfflineIndex {
   public func estimatedBytesToFetch(_ collection: DownloadCollection, durationsMs: [String: Int], quality: StreamQuality, inFlight: Set<String>) -> Int64 {
     var seen = Set<String>()
     return collection.tracks.reduce(Int64(0)) { total, ref in
-      guard seen.insert(ref.key).inserted, !inFlight.contains(ref.key), file(trackId: ref.trackId, albumId: ref.albumId) == nil else { return total }
+      // Match nextToDownload. Playback can use another album's file, but this transfer still needs space.
+      guard seen.insert(ref.key).inserted, !inFlight.contains(ref.key), files[ref.key] == nil else { return total }
       return total + estimatedDownloadBytes(durationMs: durationsMs[ref.trackId] ?? 0, quality: quality)
     }
   }
@@ -347,6 +348,16 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
   }
 
   public func summary(_ ref: TrackRef) -> TrackSummary? { summaries[ref.key] }
+
+  /// Later pages can leave the response cache. The download keeps every saved song in like order.
+  public var downloadedLikedSongs: [TrackSummary]? {
+    guard let liked = collection(.liked, likedSongsId), !liked.isAwaitingList else { return nil }
+    var seen = Set<String>()
+    return liked.tracks.compactMap { ref in
+      guard files[ref.key] != nil, let song = summaries[ref.key], seen.insert(song.id).inserted else { return nil }
+      return song
+    }
+  }
 
   /// Every saved song with its summary, in the order the collections list them, each once.
   public var downloadedTracks: [TrackSummary] {

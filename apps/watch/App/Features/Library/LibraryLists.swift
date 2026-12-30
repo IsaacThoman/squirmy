@@ -105,7 +105,7 @@ struct AlbumsView: View {
   @Environment(AppModel.self) private var app
   @AppStorage("library.sort.albums") private var sort = LibraryListSort.title
   @State private var loadedSort = LibraryListSort.title
-  @State private var albums = PagedLoader<AlbumSummary> { .collectionAlbums(sort: .title, limit: 100, cursor: $0) }
+  @State private var albums = PagedLoader<AlbumSummary> { .albumListPage(cursor: $0) }
 
   var body: some View {
     List {
@@ -132,7 +132,7 @@ struct AlbumsView: View {
       if loadedSort != sort {
         loadedSort = sort
         let order = sort.server
-        await albums.reset(app) { .collectionAlbums(sort: order, limit: 100, cursor: $0) }
+        await albums.reset(app) { .albumListPage(sort: order, cursor: $0) }
       } else {
         await albums.load(app)
       }

@@ -73,6 +73,35 @@ struct PhoneCommandTests {
     #expect(!recent && forgotten)
   }
 
+  @Test func switchingAccountsCancelsOnlyTheOtherAccountsHeldDownloads() throws {
+    var inbox = PhoneInbox()
+    var other = add("a", account: "http://other|u2", at: 2)
+    other.deliveryId = "other-delivery"
+    let first = add("a", at: 1)
+    let last = add("b", at: 3)
+    for command in [first, other, last] where inbox.accept(command) { inbox.hold(command) }
+
+    let downloads = inbox.downloadsForSignIn(accountKey: me)
+    #expect(downloads.pending == [first, last])
+    #expect(downloads.ignored == [other])
+
+    // Only the first edit committed before the download manifest became unavailable.
+    inbox.hold(drop("a", at: 1))
+    var restored = try JSONDecoder().decode(PhoneInbox.self, from: JSONEncoder().encode(inbox))
+    #expect(restored.waiting == [last])
+    let retry = restored.downloadsForSignIn(accountKey: me)
+    #expect(retry.pending == [last])
+    #expect(retry.ignored.isEmpty)
+
+    // Signing back in must not resurrect the cancelled download, even via a queued copy.
+    let switched = restored.downloadsForSignIn(accountKey: other.accountKey)
+    #expect(switched.pending.isEmpty)
+    #expect(switched.ignored == [last])
+    let duplicate = restored.accept(other)
+    #expect(!duplicate)
+    #expect(restored.waiting.isEmpty)
+  }
+
   @Test func holdsDownloadsForASignInToTheirAccount() {
     var inbox = PhoneInbox()
     inbox.hold(add("a", at: 1))
@@ -80,12 +109,30 @@ struct PhoneCommandTests {
     inbox.hold(add("c", account: "http://other|u2", at: 3))
     inbox.hold(drop("a", at: 4))
     #expect(inbox.waiting.count == 2)
-    let released = inbox.release(accountKey: me)
-    #expect(released == [add("b", at: 2)])
+    let downloads = inbox.downloadsForSignIn(accountKey: me)
+    #expect(downloads.pending == [add("b", at: 2)])
+    inbox.hold(drop("b", at: 4))
     #expect(inbox.waiting.isEmpty)
     inbox.hold(add("d", at: 5))
     inbox.hold(PhoneCommand(accountKey: me, action: .signOut, sentAt: 6))
     #expect(inbox.waiting.isEmpty)
+  }
+}
+
+@Suite("phone pairing")
+struct PhonePairingTests {
+  @Test func rejectsOnlyAnUnexpectedPhoneAccountAndDiscardsItsNewToken() throws {
+    let server = try #require(URL(string: "http://music.local:4747"))
+    let expected = AuthResponse(user: User(id: "u1", username: "one"), token: "new-one")
+    let other = AuthResponse(user: User(id: "u2", username: "two"), token: "new-two")
+    var discarded: [String] = []
+    let accepted = expected.checkedPairingSession(on: server, phoneAccountKey: me) { discarded.append($0) }
+    let rejected = other.checkedPairingSession(on: server, phoneAccountKey: me) { discarded.append($0) }
+    let manual = other.checkedPairingSession(on: server, phoneAccountKey: nil) { discarded.append($0) }
+    #expect(accepted == expected)
+    #expect(rejected == nil)
+    #expect(manual == other)
+    #expect(discarded == ["new-two"])
   }
 }
 
