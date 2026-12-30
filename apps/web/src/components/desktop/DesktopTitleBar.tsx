@@ -92,8 +92,8 @@ export function DesktopTitleBar() {
       {windows && (interactive
         ? <div ref={slot} data-desktop-identity="" style={{ width: cap.collapsed ? 52 : cap.sidebarWidth }}
             className={cn('absolute inset-y-0 left-0 overflow-hidden text-sidebar-foreground [&_a]:pointer-events-auto [&_button]:pointer-events-auto', cap.transitions && 'transition-[width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]')} />
-        : !playing && <div className={cn('absolute inset-y-0 left-0 flex items-center', standsIn ? 'gap-[7px] pl-[11px] text-sm font-semibold' : 'gap-2 pl-3 text-xs font-medium', cap && (!cap.mobile || cap.drawerOpen) && 'text-sidebar-foreground')}>
-            <LogoMark size={standsIn ? 30 : 16} />{(!cap?.collapsed || cap.mobile) && 'Squirmy'}
+        : !playing && <div className={cn('absolute inset-y-0 left-0 flex items-center', standsIn ? 'gap-2.5 pl-3.5 text-sm font-semibold' : 'gap-2 pl-3 text-xs font-medium', cap && (!cap.mobile || cap.drawerOpen) && 'text-sidebar-foreground')}>
+            <LogoMark size={standsIn ? 24 : 16} />{(!cap?.collapsed || cap.mobile) && 'Squirmy'}
           </div>)}
       {windows && <DesktopWindowControls maximized={!!maximized} />}
     </div>
