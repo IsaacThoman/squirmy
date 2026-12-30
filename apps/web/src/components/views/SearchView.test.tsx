@@ -330,6 +330,27 @@ describe('search page', () => {
     expect(api.search.find).toHaveBeenCalledTimes(2)
   })
 
+  const queenArtist = { ...artists[0]!, id: '00000000-0000-4000-8c00-000000000001', name: 'Queen' }
+  const babyQueen = { ...track('amber'), id: '00000000-0000-4000-8c00-000000000002', title: 'Baby Queen' }
+  const owned = (...tracks: (typeof babyQueen)[]): SearchResults => ({ artists: [], albums: [], tracks, playlists: [], provider: null, top: null, ranked: rankedTracks(tracks).map(entry => ({ ...entry, score: entry.score * 0.5 })) })
+  const withQueen = (library: SearchResults): SearchResponse => ({
+    library, catalogStatus: 'ready',
+    catalog: { artists: [queenArtist], albums: [], tracks: [], provider: 'deezer', top: { type: 'artist', id: queenArtist.id, score: 3 }, ranked: [{ type: 'artist', id: queenArtist.id, score: 1 }] },
+  })
+
+  it('waits for the catalog with library matches that only hold the word, so the exact name leads', async () => {
+    const { services, api } = fakeServices()
+    let released = false
+    api.search.find.mockImplementation(async () => (released ? withQueen(owned(babyQueen)) : libraryOnly(owned(babyQueen), 'pending')))
+    renderWithApp(<AppRoutes />, '/search?q=queen', services)
+    await waitFor(() => expect(api.search.find.mock.calls.length).toBeGreaterThan(1))
+    expect(screen.queryByText('Baby Queen')).toBeNull()
+    expect(screen.getByRole('status', { name: 'Searching' })).toBeInTheDocument()
+    released = true
+    await results()
+    expect(rows()).toEqual([expect.stringContaining('Queen — Artist'), expect.stringContaining('Baby Queen')])
+  })
+
   it('shows the loading skeleton while waiting on a pending catalog when the library has no matches', async () => {
     const { services, api } = fakeServices()
     let released = false

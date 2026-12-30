@@ -200,6 +200,45 @@ describe('rank', () => {
     }
   })
 
+  /** Everything whose id starts with "own-" is in the library, played often and liked. */
+  const favorites = (answer: Fixture): Fixture => {
+    const own = answer.inputs.map((input) => input.id).filter((id) => id.startsWith('own-'))
+    return { ...answer, signals: { ...answer.signals, owned: new Set(own), plays: new Map(own.map((id) => [id, 20])), liked: new Set(own) } }
+  }
+  /** As from a provider that says nothing about popularity (MusicBrainz). */
+  const unmeasured = (answer: Fixture): Fixture => ({ ...answer, signals: { ...answer.signals, popularity: new Map() } })
+
+  it('puts the exact artist above favorites that hold the word (queen)', () => {
+    const queen = ['queen', 'Queen'] as [string, string]
+    const answer = favorites(fixture()
+      .artist('queen', 'Queen', 9_000_000)
+      .album('own-dead', 'The Queen Is Dead', ['smiths', 'The Smiths']).album('queen-2', 'Queen II', queen)
+      .track('own-dead-song', 'The Queen Is Dead', ['smiths', 'The Smiths'], 600_000, 'own-dead').track('own-baby', 'Baby Queen', ['gorillaz', 'Gorillaz'], 600_000)
+      .done())
+    expect(order('queen', answer).slice(0, 2)).toEqual(['queen', 'queen-2'])
+    expect(order('queen', unmeasured(answer))[0]).toBe('queen')
+    expect(top('queen', unmeasured(answer))).toEqual({ type: 'artist', id: 'queen', score: 3 })
+  })
+
+  it('puts the exact album above favorites that are only spelled alike (the bends)', () => {
+    const beatles = ['own-beatles', 'The Beatles'] as [string, string]
+    const answer = favorites(fixture()
+      .artist('own-beatles', 'The Beatles', 9_000_000)
+      .album('own-abbey', 'Abbey Road', beatles).album('bends', 'The Bends', ['radiohead', 'Radiohead'])
+      .track('own-sun', 'Here Comes the Sun', beatles, 900_000, 'own-abbey').track('own-end', 'The End', beatles, 500_000, 'own-abbey')
+      .done())
+    for (const one of [answer, unmeasured(answer)]) {
+      expect(order('the bends', one)[0]).toBe('bends')
+      expect(order('bends', one)[0]).toBe('bends')
+    }
+  })
+
+  it('still finds a title by its start without the article (dark side)', () => {
+    const answer = fixture().artist('other', 'Side Dark', 50_000).album('moon', 'The Dark Side of the Moon', ['floyd', 'Pink Floyd'])
+      .track('time', 'Time', ['floyd', 'Pink Floyd'], 900_000, 'moon').done()
+    expect(order('dark side', answer)[0]).toBe('moon')
+  })
+
   it('reads letters spelled with symbols, and searches a name of symbols alone (P!nk, !!!)', () => {
     const pink = fixture().artist('pink-floyd', 'Pink Floyd', 6_000_000).artist('pink', 'P!nk', 8_000_000).artist('other', 'Pink', 3_000).done()
     expect(order('pink', pink)[0]).toBe('pink')

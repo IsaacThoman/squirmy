@@ -78,8 +78,10 @@ export function useMergedSearch(typed: string, { active = true, playlists, facet
   const steady = useMemo(() => {
     if (!current) return null
     const previous = order?.term === current.term && order.filters === current.filters ? order.keys : null
-    const kept = progressiveOrder(current.results.items, previous, { pending: !current.complete })
-    return { ...current, results: { ...current.results, items: kept.items }, order: kept.order }
+    const kept = progressiveOrder(current.results.items, previous, { pending: !current.complete, query: current.term })
+    // Credits are listed under the results, which the catalog has yet to fill.
+    const creditItems = current.complete ? current.results.creditItems : []
+    return { ...current, results: { ...current.results, items: kept.items, creditItems }, order: kept.order }
   }, [current, order])
   if (steady && (order?.term !== steady.term || order.filters !== steady.filters || order.keys.join() !== steady.order.join())) {
     setOrder({ term: steady.term, filters: steady.filters, keys: steady.order })
@@ -95,7 +97,9 @@ export function useMergedSearch(typed: string, { active = true, playlists, facet
     const baseState = { catalogPending, retry, retrying, catalogFailed, failed }
     if (!term || failed) return { ...baseState, results: null, stale: false }
     if (steady) return { ...baseState, results: steady.results, stale: false }
-    if (shown?.results && shown.filters === filters && shown.term !== term && continuesQuery(term, shown.term)) return { ...baseState, results: { ...shown.results, top: null }, stale: true }
+    // An answer whose rows all waited for the catalog showed none, so the skeleton stays instead.
+    const usable = shown && (shown.complete || shown.results.items.length > 0)
+    if (usable && shown.filters === filters && shown.term !== term && continuesQuery(term, shown.term)) return { ...baseState, results: { ...shown.results, top: null }, stale: true }
     return { ...baseState, results: null, stale: false }
   }, [term, steady, shown, catalogPending, retry, retrying, filters, failed, catalogFailed])
 }
@@ -170,7 +174,7 @@ export function useSearchPages(typed: string, kind: SearchResultKind | null, fac
     const previous = order?.kind === kind && order.term === term && order.filters === filters ? order.keys : null
     const pageCount = query.data?.pages.length ?? 1
     const limit = pageCount > 1 ? (previous?.length ?? 0) + FAST_SEARCH_LIMIT : FAST_SEARCH_LIMIT
-    return progressiveOrder(rawItems, previous, { pending: catalogPending && !query.isError, limit })
+    return progressiveOrder(rawItems, previous, { pending: catalogPending && !query.isError, limit, query: term })
   }, [exact, kind, order, term, filters, query.data?.pages.length, rawItems, catalogPending, query.isError])
   if (steady && kind && (order?.kind !== kind || order.term !== term || order.filters !== filters || order.keys.join() !== steady.order.join())) {
     setOrder({ kind, term, filters, keys: steady.order })

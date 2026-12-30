@@ -137,12 +137,29 @@ function rankItems(
   return scored.map(({ item }) => item)
 }
 
+const withoutArticle = (key: string) => key.replace(/^(the|a|an) (?=.)/, '')
+
+/** Queries shorter than this never match by a typo: too many names are one edit away. */
+export const minTypoLength = 5
+
+/**
+ * Whether `a` becomes `b` with at most one inserted, deleted or replaced character, or two
+ * neighbours swapped ("swfit" for "swift").
+ */
+export function oneEditApart(a: string, b: string): boolean {
+  if (Math.abs(a.length - b.length) > 1) return false
+  let i = 0
+  while (i < a.length && i < b.length && a[i] === b[i]) i++
+  if (a.length === b.length && a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2)) return true
+  return a.slice(i + 1) === b.slice(i + 1) || a.slice(i) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i)
+}
+
 /** How well a name matches, on the server's relevance scale (rank.ts) without its prominence. */
 function textMatch(query: string, name: string): number {
   const q = searchKey(query)
   const key = searchKey(name)
   if (!q || !key) return 0
-  const bare = (text: string) => text.replace(/^(the|a|an) (?=.)/, '')
+  const bare = withoutArticle
   if (key === q) return 1
   if (bare(key) === bare(q) || key.replaceAll(' ', '') === q.replaceAll(' ', '')) return 0.97
   if (key.startsWith(`${q} `)) return 0.8
@@ -245,6 +262,48 @@ export function searchItemsOfKind(merged: MergedSearch, kind: SearchResultKind):
 export const FAST_SEARCH_LIMIT = 5
 
 /**
+ * Whether a row may be shown, and so locked in place, before the catalog has answered. Its
+ * name must be what is typed or start with it, or it is by an artist of exactly that name.
+ * An artist one typo away counts too ("radiohed"), as the server ranks it above a song so named.
+ * Anything weaker (a later word, words in common) waits for the catalog, which may hold the
+ * name itself: "queen" must not lock The Queen Is Dead above Queen, nor "the bends" Abbey Road
+ * above The Bends.
+ *
+ * A leading "the" may be left out of an artist's name ("beat" for The Beatles). It may be left
+ * out of a title only once a second word is typed ("dark side"), as a single word is more often
+ * an artist.
+ */
+export function namedAsTyped(query: string, item: SearchItem): boolean {
+  const q = searchKey(query)
+  if (!q) return false
+  const starts = (name: string, articleOptional: boolean) => {
+    const key = searchKey(name)
+    if (textMatch(query, name) >= 0.97 || key.startsWith(q)) return true
+    return articleOptional && withoutArticle(key).startsWith(withoutArticle(q))
+  }
+  const severalWords = q.includes(' ')
+  switch (item.type) {
+    case 'artist': return starts(item.artist.name, true) || (q.length >= minTypoLength && oneEditApart(q, searchKey(item.artist.name)))
+    case 'playlist': return starts(item.playlist.name, severalWords)
+    case 'mix': return starts(item.mix.name, severalWords)
+    case 'album': return starts(item.album.title, severalWords) || credited(query, item.album.title, item.album)
+    case 'track': return starts(item.track.title, severalWords) || credited(query, item.track.title, item.track)
+  }
+}
+
+/** By an artist of exactly the name typed, or the artist and the title typed together, in either order. */
+function credited(query: string, title: string, { artistCredit, artists }: Pick<AlbumSummary, 'artistCredit' | 'artists'>): boolean {
+  const q = withoutArticle(searchKey(query))
+  return [artistCredit, ...artists.map(artist => artist.name)].some(name => {
+    if (textMatch(query, name) >= 0.97) return true
+    const artist = withoutArticle(searchKey(name))
+    const song = withoutArticle(searchKey(title))
+    if (!artist || !song) return false
+    return ([[artist, song], [song, artist]] as const).some(([first, second]) => q.length > first.length + 1 && `${first} ${second}`.startsWith(q))
+  })
+}
+
+/**
  * Keeps rows already on screen for a query where they were. A later answer for the same
  * query (broader catalog results arriving, or a refresh after a play or availability change)
  * may rank them differently; rows moving under the pointer or finger read as a glitch. Rows
@@ -252,15 +311,19 @@ export const FAST_SEARCH_LIMIT = 5
  *
  * While `pending` is true (fast local/library hits shown ahead of broader results), caps the
  * initial batch at `limit` (or `previous.length` if more were already shown) so broad results
- * appear cleanly underneath without scrolling past dozens of partial library hits.
+ * appear cleanly underneath without scrolling past dozens of partial library hits. With `query`,
+ * a pending batch holds only rows that are `namedAsTyped`; the others wait for the catalog.
  */
 export function progressiveOrder(
   items: readonly SearchItem[],
   previous: readonly string[] | null,
-  options: { pending: boolean; limit?: number },
+  options: { pending: boolean; limit?: number; query?: string },
 ): { items: SearchItem[]; order: string[] } {
-  const kept = keepOrder(items, previous)
-  if (!options.pending) return kept
+  if (!options.pending) return keepOrder(items, previous)
+  const { query } = options
+  const shownBefore = new Set(previous)
+  const ready = query === undefined ? items : items.filter(item => shownBefore.has(searchItemKey(item)) || namedAsTyped(query, item))
+  const kept = keepOrder(ready, previous)
   const cap = Math.max(options.limit ?? FAST_SEARCH_LIMIT, previous?.length ?? 0)
   const shown = kept.items.slice(0, cap)
   return { items: shown, order: shown.map(searchItemKey) }

@@ -27,6 +27,7 @@
  * start of the artist's name alone (relevance 0.5), score at most 0.5, so they never bury
  * another artist named exactly as typed.
  */
+import { minTypoLength, oneEditApart } from '@squirmy/client-core'
 import type { AlbumType, SearchKind, SearchRanked, SearchTopResult } from '@squirmy/contracts'
 import { matchKey } from '../../lib/text.js'
 import { editionFreeKey } from './keys.js'
@@ -77,6 +78,11 @@ export const relevance = {
   /** Artist and title together, the last word still being typed. */
   pairPrefix: 0.75,
   prefix: 0.7,
+  /**
+   * A title starts with the query once its article is ignored: "queen" in "The Queen Is Dead".
+   * Low enough that even a favorite stays below an exact name nothing measures (0.65).
+   */
+  articlePrefix: 0.64,
   /** A later word of the name starts with the query: "strokes" in "Is This It (The Strokes)". */
   word: 0.6,
   artistExact: 0.62,
@@ -90,25 +96,11 @@ export const relevance = {
   found: 0.3,
 } as const
 
-/** Queries shorter than this never match by a typo: too many names are one edit away. */
-const minTypoLength = 5
 const ownedFloor = 0.55
 const kindOrder = { artist: 0, album: 1, track: 2 } as const
 
 const withoutArticle = (key: string) => key.replace(/^(the|a|an) (?=.)/, '')
 const compact = (key: string) => key.replaceAll(' ', '')
-
-/**
- * Whether `a` becomes `b` with at most one inserted, deleted or replaced character, or two
- * neighbours swapped ("swfit" for "swift").
- */
-export function oneEditApart(a: string, b: string): boolean {
-  if (Math.abs(a.length - b.length) > 1) return false
-  let i = 0
-  while (i < a.length && i < b.length && a[i] === b[i]) i++
-  if (a.length === b.length && a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2)) return true
-  return a.slice(i + 1) === b.slice(i + 1) || a.slice(i) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i)
-}
 
 /**
  * The keys a name is matched by: as written, without an edition suffix ("(Remastered
@@ -131,14 +123,17 @@ const symbolKey = (text: string) => text.trim().toLowerCase().replace(/\s+/g, ' 
 export const queryKey = (query: string) => matchKey(query) || symbolKey(query)
 
 /** How well one name matches the query key. */
-function nameRelevance(query: string, form: string): number {
+function nameRelevance(query: string, form: string, type: SearchKind): number {
   if (form === query) return relevance.exact
   const bareQuery = withoutArticle(query)
   const bare = withoutArticle(form)
   if (bare === bareQuery) return relevance.article
   if (compact(form) === compact(query)) return relevance.compact
-  if (form.startsWith(`${query} `) || bare.startsWith(`${bareQuery} `)) return relevance.wordPrefix
-  if (form.startsWith(query) || bare.startsWith(bareQuery)) return relevance.prefix
+  if (form.startsWith(`${query} `)) return relevance.wordPrefix
+  if (form.startsWith(query)) return relevance.prefix
+  // Artists are known without their article ("strokes"); a title's is part of it.
+  if (type === 'artist' && bare.startsWith(`${bareQuery} `)) return relevance.wordPrefix
+  if (bare.startsWith(bareQuery)) return type === 'artist' ? relevance.prefix : relevance.articlePrefix
   if (` ${form}`.includes(` ${query}`)) return relevance.word
   if ([...query].length >= minTypoLength && (oneEditApart(form, query) || oneEditApart(bare, bareQuery))) return relevance.typo
   return 0
@@ -173,7 +168,7 @@ export function matchOf(query: string, item: Pick<RankInput, 'type' | 'name' | '
   const key = queryKey(query)
   const titles = forms(item.name)
   let name = 0
-  for (const form of titles) name = Math.max(name, nameRelevance(key, form))
+  for (const form of titles) name = Math.max(name, nameRelevance(key, form, item.type))
   let total = name
   if (item.type !== 'artist') {
     const artists = [...new Set([item.artistCredit ?? '', ...item.artistNames].flatMap(forms))]

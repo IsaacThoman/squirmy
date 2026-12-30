@@ -219,6 +219,47 @@ describe('progressiveOrder', () => {
     const complete = progressiveOrder(items(99, 98), empty.order, { pending: false })
     expect(keys(complete.items)).toEqual([99, 98])
   })
+
+  const named = (n: number, name: string): SearchItem => ({ type: 'artist', artist: { ...artist(n), name } })
+  const titled = (n: number, title: string, artistCredit: string): SearchItem => ({ type: 'album', album: { ...album(n), title, artistCredit } })
+  const song = (n: number, title: string, artistCredit: string): SearchItem => ({ type: 'track', track: { ...track(n), title, artistCredit } })
+  /** What shows while the catalog is pending, then once it answered, for a query. */
+  const typed = (query: string, library: SearchItem[], all: SearchItem[]) => {
+    const fast = progressiveOrder(library, null, { pending: true, query })
+    return [fast.items, progressiveOrder(all, fast.order, { pending: false, query }).items].map(keys)
+  }
+
+  it('holds weaker library matches until the catalog answers, so an exact name leads (queen, the bends)', () => {
+    const smiths = [titled(1, 'The Queen Is Dead', 'The Smiths'), song(2, 'Baby Queen', 'Gorillaz')]
+    expect(typed('queen', smiths, [named(9, 'Queen'), ...smiths])).toEqual([[], [9, 1, 2]])
+    const beatles = [titled(1, 'Abbey Road', 'The Beatles'), song(2, 'Here Comes the Sun', 'The Beatles')]
+    expect(typed('the bends', beatles, [titled(9, 'The Bends', 'Radiohead'), ...beatles])).toEqual([[], [9, 1, 2]])
+  })
+
+  it('shows owned names that are or start with what is typed at once, and keeps them first', () => {
+    const owned = [named(1, 'Radiohead'), titled(2, 'OK Computer', 'Radiohead'), song(3, 'Radio, Radio', 'Elvis Costello'), song(4, 'Paranoid Android', 'Radiohead')]
+    expect(typed('radiohead', owned, [named(9, 'Radiohead Tribute'), ...owned])).toEqual([[1, 2, 4], [1, 2, 4, 9, 3]])
+    for (const query of ['beat', 'beatles', 'the beat']) expect(typed(query, [named(1, 'The Beatles')], [])[0]).toEqual([1])
+    expect(typed('dark side', [titled(1, 'The Dark Side of the Moon', 'Pink Floyd')], [])[0]).toEqual([1])
+    expect(typed('radiohead karma', [song(1, 'Karma Police', 'Radiohead')], [])[0]).toEqual([1])
+    expect(typed('karma police radio', [song(1, 'Karma Police', 'Radiohead')], [])[0]).toEqual([1])
+  })
+
+  it('shows everything the library found once there is no catalog to wait for', () => {
+    const words = [song(1, 'Baby Queen', 'Gorillaz')]
+    expect(typed('queen', words, words)).toEqual([[], [1]])
+  })
+
+  it('shows an owned artist at once despite a typo (radiohed)', () => {
+    const owned = [named(1, 'Radiohead'), titled(2, 'OK Computer', 'Radiohead')]
+    expect(typed('radiohed', owned, [...owned, song(9, 'Radiohed', 'Nobody')])).toEqual([[1], [1, 2, 9]])
+    expect(typed('the bends', [named(1, 'The Beatles')], [])[0]).toEqual([])
+  })
+
+  it('never takes back a row it has shown', () => {
+    const weak = song(1, 'Baby Queen', 'Gorillaz')
+    expect(keys(progressiveOrder([weak], [searchItemKey(weak)], { pending: true, query: 'queen' }).items)).toEqual([1])
+  })
 })
 
 describe('query helpers', () => {
