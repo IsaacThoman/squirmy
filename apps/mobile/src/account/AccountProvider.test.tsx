@@ -197,6 +197,7 @@ describe('AccountProvider', () => {
       }
     } finally {
       read.resolve();
+      view.result.current.client.clear();
       view.unmount();
     }
   });
