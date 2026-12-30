@@ -46,6 +46,7 @@ type FieldProps = {
   onSubmit?: () => void;
   onFocus?: () => void;
   secure?: boolean;
+  disabled?: boolean;
   kind?: TextInputProps['textContentType'];
   keyboard?: TextInputProps['keyboardType'];
   hasTVPreferredFocus?: boolean;
@@ -55,13 +56,14 @@ type FieldProps = {
  * A text field as a focusable row. Selecting it opens the system keyboard, where the phone's
  * keyboard can type too; the row shows what was typed.
  */
-function Field({ ref, label, value, onChange, onSubmit, onFocus, secure, kind, keyboard, hasTVPreferredFocus }: FieldProps) {
+function Field({ ref, label, value, onChange, onSubmit, onFocus, secure, disabled, kind, keyboard, hasTVPreferredFocus }: FieldProps) {
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const shown = secure ? '•'.repeat(value.length) : value;
   return <Focusable
     ref={ref}
     accessibilityLabel={label}
     accessibilityValue={{ text: secure ? undefined : value }}
+    disabled={disabled}
     hasTVPreferredFocus={hasTVPreferredFocus}
     onFocus={onFocus}
     onPress={() => input.current?.focus()}
@@ -72,7 +74,8 @@ function Field({ ref, label, value, onChange, onSubmit, onFocus, secure, kind, k
       <Text style={[styles.fieldLabel, focused && styles.inkFocused]}>{label}</Text>
       <Text numberOfLines={1} style={[styles.fieldValue, focused && styles.inkFocused, !value && (focused ? styles.placeholderFocused : styles.placeholder)]}>{shown || 'Not entered'}</Text>
       {/* The system keyboard edits this; it is not drawn. */}
-      <TextInput ref={input} value={value} onChangeText={onChange} onSubmitEditing={onSubmit} secureTextEntry={secure}
+      <TextInput ref={input} value={value} editable={!disabled} onChangeText={disabled ? undefined : onChange}
+        onSubmitEditing={onSubmit} secureTextEntry={secure}
         textContentType={kind} keyboardType={keyboard} autoCapitalize="none" autoCorrect={false} placeholder={label}
         style={styles.hiddenInput} accessible={false} focusable={false} />
     </>}
@@ -248,7 +251,7 @@ function ServerSignIn({ server }: { server: Server }) {
 }
 
 function TvPasswordSignIn({ onPair, initialUsername }: { onPair: (username: string) => void; initialUsername?: string }) {
-  const { state, unsaved, signIn, signInWithCode, addAccount, cancelLogin } = useAccount();
+  const { state, unsaved, signIn, signInWithCode, addAccount, loginSignal, cancelLogin } = useAccount();
   // Set once the password was right and the account wants a code from an authenticator app too.
   const [challenge, setChallenge] = useState<string | null>(null);
   const [code, setCode] = useState('');
@@ -258,22 +261,30 @@ function TvPasswordSignIn({ onPair, initialUsername }: { onPair: (username: stri
   const [password, setPassword] = useState('');
   const passwordField = useRef<FieldTarget>(null);
   const codeField = useRef<FieldTarget>(null);
+  // The remote keyboard can send a final edit before React disables the field.
+  const submitted = useRef<AbortSignal | null>(null);
   const attempt = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (signal: AbortSignal) => {
+      if (signal.aborted) return;
       if (challenge) return signInWithCode(challenge, code);
       return signIn(username, password);
     },
-    onSuccess: result => {
+    onSuccess: (result, signal) => {
+      if (signal.aborted) return;
       if (result?.twoFactor) setChallenge(result.twoFactor);
       else rememberUsername(serverUrl, username.trim());
     },
-    onError: error => {
+    onError: (error, signal) => {
+      if (signal.aborted) return;
       if (error instanceof ApiError && (error.code === 'invalid_credentials' || error.code === 'invalid_challenge')) setPassword('');
       if (error instanceof ApiError && error.code === 'invalid_code') setCode('');
       if (error instanceof ApiError && error.code === 'invalid_challenge') {
         setChallenge(null);
         setCode('');
       }
+    },
+    onSettled: (_, __, signal) => {
+      if (submitted.current === signal) submitted.current = null;
     },
   });
   useEffect(() => {
@@ -282,7 +293,8 @@ function TvPasswordSignIn({ onPair, initialUsername }: { onPair: (username: stri
     if (attempt.error.code === 'invalid_credentials' || attempt.error.code === 'invalid_challenge') passwordField.current?.requestTVFocus?.();
   }, [attempt.error]);
   const back = () => {
-    if (attempt.isPending) cancelLogin();
+    cancelLogin();
+    submitted.current = null;
     attempt.reset();
     if (challenge) {
       setChallenge(null);
@@ -297,19 +309,24 @@ function TvPasswordSignIn({ onPair, initialUsername }: { onPair: (username: stri
   const error = attempt.error ? signInErrorMessage(attempt.error, server.name) : null;
   const warning = isExposedHttp(server.url) ? 'This server doesn’t use HTTPS, so your password is sent unencrypted.' : null;
   const submit = () => {
-    if (ready && !attempt.isPending) attempt.mutate();
+    if (submitted.current || attempt.isPending || !(challenge ? code.trim() : ready)) return;
+    submitted.current = loginSignal;
+    attempt.mutate(loginSignal);
+  };
+  const edit = (update: (value: string) => void) => (value: string) => {
+    if (submitted.current) return;
+    if (attempt.error) attempt.reset();
+    update(value);
   };
   if (challenge) {
-    const submitCode = () => {
-      if (code.trim() && !attempt.isPending) attempt.mutate();
-    };
     return <AuthCard title="Enter your code" message={`Open your authenticator app and enter the code it shows for ${server.name}. Lost your phone? Enter a recovery code.`}>
-      <Field key="code" ref={codeField} label="Code" value={code} onChange={value => { attempt.reset(); setCode(value); }} kind="oneTimeCode" hasTVPreferredFocus onSubmit={submitCode} />
+      <Field key="code" ref={codeField} label="Code" value={code} disabled={attempt.isPending}
+        onChange={edit(setCode)} kind="oneTimeCode" hasTVPreferredFocus onSubmit={submit} />
       <Note text={error} error />
       <View style={styles.actions}>
         {attempt.isPending
           ? <ActivityIndicator color={colors.secondary} />
-          : <Button label="Verify" prominent disabled={!code.trim()} onPress={submitCode} style={styles.primary} />}
+          : <Button label="Verify" prominent disabled={!code.trim()} onPress={submit} style={styles.primary} />}
       </View>
       <View style={styles.secondary}>
         <Button label="Back" onPress={back} />
@@ -320,8 +337,10 @@ function TvPasswordSignIn({ onPair, initialUsername }: { onPair: (username: stri
   // New accounts are made on a phone or in a browser; the TV only signs in.
   return <AuthCard title="Sign in"
     message={notice ?? (unsaved ? unsavedSignIn : `Sign in to listen to ${server.name} at ${displayAddress(server.url)}.`)}>
-    <Field label="Username" value={username} onChange={value => { attempt.reset(); setUsername(value); }} kind="username" hasTVPreferredFocus={!remembered} />
-    <Field ref={passwordField} label="Password" value={password} onChange={value => { attempt.reset(); setPassword(value); }} secure kind="password"
+    <Field label="Username" value={username} disabled={attempt.isPending}
+      onChange={edit(setUsername)} kind="username" hasTVPreferredFocus={!remembered} />
+    <Field ref={passwordField} label="Password" value={password} disabled={attempt.isPending}
+      onChange={edit(setPassword)} secure kind="password"
       hasTVPreferredFocus={Boolean(remembered)} onSubmit={submit} />
     <Note text={error ?? warning} error={Boolean(error)} />
     {/* The main action straight under the fields, so moving down from the password reaches it. */}
@@ -332,9 +351,10 @@ function TvPasswordSignIn({ onPair, initialUsername }: { onPair: (username: stri
     </View>
     <View style={styles.secondary}>
       <Button label="Use Phone" onPress={back} />
-      <Button label="Change Server" onPress={() => { if (attempt.isPending) cancelLogin(); addAccount(); }} />
+      <Button label="Change Server" onPress={addAccount} />
     </View>
     {!attempt.isPending && <SavedProfiles onSelectUsername={name => {
+      if (submitted.current) return;
       attempt.reset();
       setUsername(name);
       setPassword('');

@@ -85,6 +85,13 @@ export const QueueEntry = z.object({
    * rather than from the context.
    */
   autoplay: z.literal(true).optional(),
+  /**
+   * A context entry placed in `playedInCycle` without being heard: before `startIndex` or
+   * `continueFrom`, jumped past in `queue`, or moved behind by `shuffleOff`. Only ever
+   * present in `playedInCycle`, so `setShuffle` can distinguish bypassed entries from heard
+   * ones independently of `history`.
+   */
+  skipped: z.literal(true).optional(),
 })
 export type QueueEntry = z.infer<typeof QueueEntry>
 
@@ -145,9 +152,21 @@ export const SleepTimer = z.discriminatedUnion('kind', [
 ])
 export type SleepTimer = z.infer<typeof SleepTimer>
 
-/** What `setSleepTimer` asks for: a length of time from now, or the end of the song or of the queue. */
+/** Opaque server-assigned revision rotated on every actual sleep timer change. */
+const SleepTimerRevision = z.string().min(1).max(64)
+
+/** Opaque server-assigned revision rotated on deliberate playback and scope changes. */
+const PlaybackRevision = z.string().min(1).max(64)
+
+/** A chosen duration, or the end of the song or of the queue. */
 export const SleepTimerRequest = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('time'), durationMs: z.number().int().positive().max(SLEEP_TIMER_MAX_MS) }),
+  z.object({
+    kind: z.literal('time'),
+    durationMs: z.number().int().positive().max(SLEEP_TIMER_MAX_MS),
+    /** Original deadline in server epoch milliseconds when replaying a timer started offline.
+     * Can only shorten the countdown. The chosen duration stays intact for display. */
+    endsAt: z.number().nonnegative().optional(),
+  }),
   z.object({ kind: z.literal('track') }),
   z.object({ kind: z.literal('queue') }),
 ])
@@ -205,6 +224,28 @@ export const SessionState = z.object({
   volumes: z.record(z.string(), z.number().min(0).max(1)),
   /** Absent while no sleep timer is set. See "Sleep timer". */
   sleepTimer: SleepTimer.optional(),
+  /**
+   * Opaque server-assigned revision rotated on every actual `sleepTimer` change (set,
+   * replacement, clear, automatic consumption or scope transition). Absent before any timer change.
+   */
+  sleepTimerRevision: SleepTimerRevision.optional(),
+  /** The host command that armed the current timer. Absent for guest edits and copied timers. */
+  sleepTimerCommandId: z.string().min(1).max(64).optional(),
+  /** What cleared the current timer, so reconnecting clients can distinguish
+   * their own clear or a natural expiry from another listener's edit. */
+  sleepTimerClearedBy: z.union([
+    z.object({ commandId: z.string().min(1).max(64) }),
+    z.object({ expiredRevision: SleepTimerRevision }),
+  ]).optional(),
+  /**
+   * Opaque server-assigned revision rotated on deliberate playback changes and scope
+   * transitions, preserved across internal clock freeze/restart, engine reports, natural
+   * timer expiry, automatic grace `deviceLost`, readiness/catalog metadata, volume and
+   * queue-only edits. Absent before any playback change or timed sleep timer.
+   */
+  playbackRevision: PlaybackRevision.optional(),
+  /** A transfer to the issuing device that established this playback revision. */
+  lastTransferCommandId: z.string().min(1).max(64).optional(),
   /** Present while the session hosts a jam. See "Listen together". */
   jam: JamInfo.optional(),
 })
@@ -297,8 +338,12 @@ export type QueueListName = z.infer<typeof QueueListName>
 export const QueueMoveList = z.enum(['manual', 'queue', 'autoplayQueue'])
 export type QueueMoveList = z.infer<typeof QueueMoveList>
 
-/** An entry the client already holds, by id. */
-export const QueueEntryRef = z.object({ ref: z.string() })
+/**
+ * An entry the client already holds, by id. `skipped` is present only when the entry
+ * gains (`true`) or loses (`false`) its `skipped` mark in this slot, keeping large
+ * forward skips, rewinds and shuffle toggles incremental instead of inlining entries.
+ */
+export const QueueEntryRef = z.object({ ref: z.string(), skipped: z.boolean().optional() })
 export type QueueEntryRef = z.infer<typeof QueueEntryRef>
 
 /** An item a queue operation inserts: an entry or a ref for the entry lists, an id for `playOrder`. */
@@ -373,7 +418,7 @@ const remoteCommands = [
   z.object({ type: z.literal('undo'), commandId: z.string().min(1).max(64) }),
   /**
    * Sets the session's sleep timer, replacing any, or turns it off with `null`. A `time` timer
-   * ends `durationMs` after the command takes effect. See "Sleep timer".
+   * ends `durationMs` after the command takes effect or at an earlier `endsAt` if supplied.
    */
   z.object({ type: z.literal('setSleepTimer'), timer: SleepTimerRequest.nullable() }),
 ] as const
@@ -417,10 +462,10 @@ const continueFrom = z.object({
  *   nothing with nothing to step back to (a swipe on the mini-player, which shows the song
  *   it goes back to).
  * - `setShuffle`: on shuffles the context's entries still to come with `seed`: those of
- *   `queue`, and those behind the current one that were skipped rather than played (not in
- *   `history`). `manual` keeps its order. The context order is kept in `playOrder`. Off
- *   restores that order around the current entry: entries that come before it go behind
- *   it, unplayed, and the rest stay in `queue`.
+ *   `queue`, and those behind the current one that were skipped rather than played (marked
+ *   `skipped` in `playedInCycle`). `manual` keeps its order. The context order is kept in
+ *   `playOrder`. Off restores that order around the current entry: entries that come before
+ *   it go behind it, unplayed, and the rest stay in `queue`.
  * - `playTracks`: replace the context with `tracks` and start playing; `manual` is kept, so
  *   what the user queued plays right after the started track. `startIndex` indexes
  *   `tracks`; when omitted, the first track, or with shuffle the first of the shuffled
@@ -511,7 +556,8 @@ export const JamCommand = z.discriminatedUnion('type', [
   continueFrom.extend({ context: guestContext }).strict(),
   z.strictObject({ type: z.literal('playQueueEntry'), entryId: z.string() }),
   z.strictObject({ type: z.literal('setVolume'), value: z.number().min(0).max(1) }),
-])
+]).refine(command => command.type !== 'setSleepTimer' || command.timer?.kind !== 'time' || command.timer.endsAt === undefined,
+  'Only a session client can replay a timer deadline')
 export type JamCommand = z.infer<typeof JamCommand>
 
 /**
@@ -767,8 +813,14 @@ export const SessionHelloAck = z.object({
   devices: z.array(DeviceInfo),
   /** Earlier servers used the same start action for a room that streamed to other accounts. */
   supportsGuestRemotes: z.boolean().optional(),
-  /** The server enforces CommandEnvelope.ifPlayback. Older servers silently ignore it. */
+  /** Older servers ignore the original deadline of a timed sleep request. */
+  supportsSleepTimerDeadline: z.boolean().optional(),
+  /** The server checks the output, entry and clock in CommandEnvelope.ifPlayback. */
   supportsIfPlayback: z.boolean().optional(),
+  /** The server also checks ifPlayback.revision and identifies transfers to the sending device. */
+  supportsPlaybackRevision: z.boolean().optional(),
+  /** The server tracks SessionState.sleepTimerRevision and enforces CommandEnvelope.ifSleepTimerRevision. */
+  supportsSleepTimerRevision: z.boolean().optional(),
   /** When this hello restarted a frozen clock, its anchor time before the output went away. */
   restartedFromAnchorAt: z.number().optional(),
   /**
@@ -835,7 +887,7 @@ export const CommandEnvelope = z.object({
   /** Refused if the sender or entry is no longer active, e.g. after an engine failure. */
   ifActiveEntryId: z.string().optional(),
   /** Replay offline playback only while it still belongs to the expected output and
-   * entry. Position corrections can also require the same recording and paused clock. */
+   * entry. Position corrections can also require the same recording, paused clock, or playback revision. */
   ifPlayback: z.object({
     activeDeviceId: z.string().nullable(),
     entryId: z.string().nullable(),
@@ -843,8 +895,22 @@ export const CommandEnvelope = z.object({
     playing: z.boolean().optional(),
     anchorAt: z.number().optional(),
     positionMs: z.number().nonnegative().optional(),
+    /** Apply only while the session's `playbackRevision` matches (`null` requires no revision). */
+    revision: PlaybackRevision.nullable().optional(),
   }).optional(),
-})
+  /**
+   * Apply only while the session's `sleepTimerRevision` matches (`null` requires no revision).
+   * Checked inside the user's serial turn after deduplication and `ifPlayback`.
+   */
+  ifSleepTimerRevision: SleepTimerRevision.nullable().optional(),
+}).refine(({ command, ifPlayback, ifSleepTimerRevision }) => {
+  if (command.type !== 'setSleepTimer' || command.timer?.kind !== 'time' || command.timer.endsAt === undefined) return true
+  // A deadline can expire in transit and immediately pause playback. Require
+  // the same timer, playback decision and recording even if the clock still matches.
+  return ifSleepTimerRevision !== undefined && ifPlayback?.playing !== undefined
+    && ifPlayback.revision !== undefined && (ifPlayback.entryId === null || ifPlayback.trackId !== undefined)
+    && ifPlayback.anchorAt !== undefined && ifPlayback.positionMs !== undefined
+}, 'Replaying a sleep deadline requires timer and playback revisions, the clock and the current recording')
 export type CommandEnvelope = z.infer<typeof CommandEnvelope>
 
 /**

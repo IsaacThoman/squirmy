@@ -155,7 +155,7 @@ struct MusicQuery: EntityStringQuery {
     let app = try IntentHost.model()
     try await app.readyForIntent()
     let scope = try AccountScope(app)
-    let results = try await app.intentFetch(.search(query, limit: 4), maxAge: 60).library
+    let results = try await app.intentFetch(.intentSearch(query), maxAge: 60).library
     var found: [MusicEntity] = []
     if Self.matchesLikedSongs(query) { found.append(.liked) }
     let all = results.albums.map(MusicEntity.init) + results.artists.map(MusicEntity.init)

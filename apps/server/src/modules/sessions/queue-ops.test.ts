@@ -265,4 +265,101 @@ describe('queue operations', () => {
     await a.send({ type: 'playTracks', tracks: seeds(3), seed: 2 })
     expect(await a.send({ type: 'undo', commandId: 'clear-7' })).toEqual({ ok: false, error: 'nothing_to_undo' })
   })
+
+  it('keeps >256 forward-skipped entries incremental over session:queueOps and persists skipped across reload', async () => {
+    const a = await device('queue-ops-a-8')
+    const b = await device('queue-ops-b-8')
+    expect((await a.send({ type: 'playTracks', tracks: seeds(5000), seed: 1, shuffle: false })).ok).toBe(true)
+    const before = await getSnapshot(user.id)
+    await reached([a, b], before.version)
+    a.clear()
+    b.clear()
+
+    // Forward jump past 300 entries sends incremental queueOps (not a full queue snapshot).
+    expect((await a.send({ type: 'playQueueEntry', entryId: before.queue.queue[300]!.id })).ok).toBe(true)
+    const afterJump = await getSnapshot(user.id)
+    await reached([a, b], afterJump.version)
+    expect(b.log.map(({ event }) => event)).toEqual(['session:queueOps', 'session:state'])
+    expect(b.log[0]!.bytes).toBeLessThan(32 * 1024)
+    const [jumpOps] = b.events<SessionQueueOps>('session:queueOps')
+    expect(applyQueueOps(before.queue, jumpOps!.ops, jumpOps!.lengths)).toEqual(afterJump.queue)
+    expect(afterJump.queue.playedInCycle[0]!.skipped).toBeUndefined()
+    expect(afterJump.queue.playedInCycle.slice(1).every((entry) => entry.skipped === true)).toBe(true)
+
+    // Unload and reload from Postgres: skipped flags survive persistence without any migration.
+    for (const socket of sockets.splice(0)) socket.disconnect()
+    await sessionsModule.stop!()
+    const c = await device('queue-ops-c-8')
+    const reloaded = await getSnapshot(user.id)
+    expect(reloaded.queue.playedInCycle[0]!.skipped).toBeUndefined()
+    expect(reloaded.queue.playedInCycle.slice(1).every((entry) => entry.skipped === true)).toBe(true)
+
+    // Clear history and shuffle on: the 300 skipped entries return to queue (without skipped), while the heard first entry stays behind.
+    expect((await c.send({ type: 'clearHistory' })).ok).toBe(true)
+    expect((await c.send({ type: 'setShuffle', value: true, seed: 9 })).ok).toBe(true)
+    const shuffled = await getSnapshot(user.id)
+    expect(shuffled.queue.playedInCycle.map((entry) => entry.id)).toEqual([afterJump.queue.playedInCycle[0]!.id])
+    expect(shuffled.queue.queue.every((entry) => entry.skipped === undefined)).toBe(true)
+    expect(shuffled.queue.queue).toHaveLength(5000 - 2)
+  })
+
+  it('does not re-queue heard songs past the 50-entry history cap on server round-trip', async () => {
+    const a1 = await device('queue-ops-a-9')
+    const a2 = await device('queue-ops-a-9')
+    expect((await a1.send({ type: 'playTracks', tracks: seeds(56), seed: 1, shuffle: false })).ok).toBe(true)
+    for (let i = 0; i < 51; i += 1) {
+      const snap = await getSnapshot(user.id)
+      const sender = i < 30 ? a1 : a2
+      expect((await sender.send({ type: 'trackEnded', entryId: snap.state.current!.id })).ok).toBe(true)
+    }
+    const beforeShuffle = await getSnapshot(user.id)
+    expect(beforeShuffle.queue.history).toHaveLength(50)
+    expect(beforeShuffle.queue.playedInCycle).toHaveLength(51)
+    expect(beforeShuffle.queue.queue).toHaveLength(4)
+
+    expect((await a2.send({ type: 'setShuffle', value: true, seed: 7 })).ok).toBe(true)
+    const afterShuffle = await getSnapshot(user.id)
+    expect(afterShuffle.queue.playedInCycle).toHaveLength(51)
+    expect(afterShuffle.queue.queue.map((entry) => entry.id).sort()).toEqual(beforeShuffle.queue.queue.map((entry) => entry.id).sort())
+  })
+
+  it('preserves undo album order across shuffle, repeat-one, stale trackEnded and clearHistory on the server', async () => {
+    const a = await device('queue-ops-a-10')
+    // Duplicate track IDs: [0, 1, 2, 1, 0]
+    const dupSeeds: QueueSeed[] = [0, 1, 2, 1, 0].map((idx) => ({
+      trackId: album.tracks[idx]!.recordingId,
+      albumId: album.albumId,
+      durationMs: 0,
+    }))
+    for (const moveToManual of [false, true]) {
+      expect((await a.send({ type: 'playTracks', tracks: dupSeeds, startIndex: 1, seed: 1, shuffle: false })).ok).toBe(true)
+      expect((await a.send({ type: 'setRepeat', value: 'one' })).ok).toBe(true)
+      const initial = await getSnapshot(user.id)
+      const originalCurrentId = initial.state.current!.id
+      const targetId = initial.queue.queue[0]!.id
+      const editId = moveToManual ? 'move-rep-10' : 'rm-rep-10'
+      expect((await a.send(
+        moveToManual
+          ? { type: 'moveInQueue', entryId: targetId, toList: 'manual', toIndex: 0 }
+          : { type: 'removeFromQueue', entryId: targetId },
+        editId,
+      )).ok).toBe(true)
+      expect((await a.send({ type: 'setShuffle', value: true, seed: 7 })).ok).toBe(true)
+      // Two repeat-one endings plus a stale trackEnded referencing the old entry id.
+      for (let i = 0; i < 2; i += 1) {
+        const cur = (await getSnapshot(user.id)).state.current!.id
+        expect((await a.send({ type: 'trackEnded', entryId: cur })).ok).toBe(true)
+      }
+      expect((await a.send({ type: 'trackEnded', entryId: originalCurrentId })).ok).toBe(true)
+      expect((await a.send({ type: 'clearHistory' })).ok).toBe(true)
+      expect((await a.send({ type: 'undo', commandId: editId })).ok).toBe(true)
+      expect((await a.send({ type: 'setShuffle', value: false, seed: 0 })).ok).toBe(true)
+
+      const after = await getSnapshot(user.id)
+      expect(after.queue.playedInCycle.map((e) => e.trackId)).toEqual([dupSeeds[0]!.trackId])
+      expect(after.queue.playedInCycle[0]?.skipped).toBe(true)
+      expect(after.queue.queue.map((e) => e.id)).toEqual(initial.queue.queue.map((e) => e.id))
+      expect(after.queue.manual).toEqual([])
+    }
+  })
 })

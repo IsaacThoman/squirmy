@@ -9,7 +9,7 @@ import { io as connect, type Socket } from 'socket.io-client'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { detachedSessions, plays } from '../../database/schema.js'
+import { detachedSessions, playbackSessions, plays } from '../../database/schema.js'
 import { startRealtime } from '../../realtime/index.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createUser } from '../../test/factories.js'
@@ -171,7 +171,8 @@ describe('detached sessions', () => {
     const moved = ok(await a.detach())
 
     expect(moved.snapshot.scope).toEqual({ type: 'device', deviceId: 'device-a-2' })
-    expect(moved.snapshot.state).toEqual(before.state)
+    expect(moved.snapshot.state).toEqual({ ...before.state, playbackRevision: expect.any(String) })
+    expect(moved.snapshot.state.playbackRevision).not.toBe(before.state.playbackRevision)
     expect(moved.snapshot.queue).toEqual(before.queue)
     expect(moved.snapshot.version).toBe(before.version)
 
@@ -214,6 +215,248 @@ describe('detached sessions', () => {
       expect(state?.sleepTimer).toBeUndefined()
     })
     expect((await getSnapshot(user.id)).state).toMatchObject({ playing: false })
+  })
+
+  it('rotates and isolates sleepTimerRevision across parked own, active detach, persistence and bringQueue', async () => {
+    const a = await device('device-a-32')
+    const aTab = await device('device-a-32')
+    const b = await device('device-b-32')
+    await a.send(play())
+    await a.send({ type: 'setSleepTimer', timer: { kind: 'track' } })
+    const sharedRev1 = (await getSnapshot(user.id)).state.sleepTimerRevision!
+    expect(typeof sharedRev1).toBe('string')
+
+    // Parked own detach (B is not active): drops timer and gets a fresh non-missing revision,
+    // never carrying shared's stale revision.
+    const parkedMove = ok(await b.detach())
+    expect(parkedMove.supportsSleepTimerRevision).toBe(true)
+    expect(parkedMove.supportsPlaybackRevision).toBe(true)
+    expect(parkedMove.snapshot.state.sleepTimer).toBeUndefined()
+    const parkedRev = parkedMove.snapshot.state.sleepTimerRevision
+    expect(typeof parkedRev).toBe('string')
+    expect(parkedRev).not.toBe(sharedRev1)
+    expect(await b.socket.emitWithAck('session:command', {
+      commandId: 'parked-stale-shared', command: { type: 'pause' }, ifSleepTimerRevision: sharedRev1,
+    })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+    expect(await b.socket.emitWithAck('session:command', {
+      commandId: 'parked-null', command: { type: 'pause' }, ifSleepTimerRevision: null,
+    })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+    expect((await getSnapshot(user.id)).state.sleepTimerRevision).toBe(sharedRev1)
+
+    // Re-attaching B without bringQueue leaves shared untouched and advertises support.
+    const bBack = ok(await b.attach())
+    expect(bBack.supportsSleepTimerRevision).toBe(true)
+    expect(bBack.supportsPlaybackRevision).toBe(true)
+    expect(bBack.snapshot.state.sleepTimerRevision).toBe(sharedRev1)
+
+    // Active detach (A is active with timer): own gets a fresh revision, shared rotates on leftBehind,
+    // and secondary sockets receive supportsSleepTimerRevision in session:moved.
+    const activeMove = ok(await a.detach())
+    expect(activeMove.supportsSleepTimerRevision).toBe(true)
+    const ownRev1 = activeMove.snapshot.state.sleepTimerRevision!
+    expect(activeMove.snapshot.state.sleepTimerCommandId).toBeUndefined()
+    expect(typeof ownRev1).toBe('string')
+    expect(ownRev1).not.toBe(sharedRev1)
+    await eventually(() => aTab.events<SessionHelloAck>('session:moved'), (moves) => {
+      expect(moves.at(-1)?.supportsSleepTimerRevision).toBe(true)
+      expect(moves.at(-1)?.supportsPlaybackRevision).toBe(true)
+      expect(moves.at(-1)?.snapshot.state.sleepTimerRevision).toBe(ownRev1)
+    })
+
+    const sharedAfterDetach = (await getSnapshot(user.id)).state
+    expect(sharedAfterDetach.sleepTimer).toBeUndefined()
+    const sharedRev2 = sharedAfterDetach.sleepTimerRevision!
+    expect(typeof sharedRev2).toBe('string')
+    expect(sharedRev2).not.toBe(sharedRev1)
+    expect(sharedRev2).not.toBe(ownRev1)
+
+    // Detached own revision persists across server restart in detached_sessions JSON.
+    a.socket.disconnect()
+    await close(aTab, b)
+    await sessionsModule.stop!()
+    const aBack = await open('device-a-32')
+    const aHello = await aBack.hello({ detached: true })
+    expect(aHello.supportsSleepTimerRevision).toBe(true)
+    expect(aHello.snapshot.state.sleepTimerRevision).toBe(ownRev1)
+
+    // bringQueue when both shared and own have the same timer kind still rotates to a brand-new revision.
+    await b.send({ type: 'setSleepTimer', timer: { kind: 'track' } })
+    const sharedRev3 = (await getSnapshot(user.id)).state.sleepTimerRevision!
+    const broughtWithTimer = ok(await aBack.attach(true))
+    expect(broughtWithTimer.supportsSleepTimerRevision).toBe(true)
+    const sharedRev4 = broughtWithTimer.snapshot.state.sleepTimerRevision!
+    expect(broughtWithTimer.snapshot.state.sleepTimerCommandId).toBeUndefined()
+    expect(typeof sharedRev4).toBe('string')
+    expect(sharedRev4).not.toBe(sharedRev3)
+    expect(sharedRev4).not.toBe(ownRev1)
+
+    // bringQueue when neither shared nor own has a timer preserves shared's revision rather than
+    // carrying own's stale or missing revision onto shared.
+    await aBack.send({ type: 'setSleepTimer', timer: null })
+    const sharedClearedRev = (await getSnapshot(user.id)).state.sleepTimerRevision!
+    const sharedClear = (await getSnapshot(user.id)).state.sleepTimerClearedBy
+    expect(sharedClear).toMatchObject({ commandId: expect.any(String) })
+    const bDetached = ok(await b.detach())
+    expect(bDetached.snapshot.state.sleepTimerRevision).not.toBe(sharedClearedRev)
+    expect(bDetached.snapshot.state.sleepTimerClearedBy).toBeUndefined()
+    await b.send(play(other))
+    await b.send({ type: 'setSleepTimer', timer: { kind: 'queue' } })
+    await b.send({ type: 'setSleepTimer', timer: null })
+    const bOwnClearedRev = b.lastState()!.sleepTimerRevision!
+    expect(bOwnClearedRev).not.toBe(sharedClearedRev)
+
+    const broughtNoTimer = ok(await b.attach(true))
+    expect(broughtNoTimer.snapshot.state.sleepTimer).toBeUndefined()
+    expect(broughtNoTimer.snapshot.state.sleepTimerRevision).toBe(sharedClearedRev)
+    expect(broughtNoTimer.snapshot.state.sleepTimerClearedBy).toEqual(sharedClear)
+    expect(broughtNoTimer.snapshot.state.sleepTimerRevision).not.toBe(bOwnClearedRev)
+  })
+
+  it('does not leave a missing revision when detaching from a pre-upgrade session or bringing a no-revision own session', async () => {
+    const a = await device('device-a-33')
+    const b = await device('device-b-33')
+    // Start with a clean session (no sleep timer or revision) so B's own session has no revision.
+    await a.send(play())
+    const bDetached = ok(await b.detach())
+    expect(bDetached.snapshot.state.sleepTimerRevision).toBeUndefined()
+    await b.send(play(other))
+
+    // Shared sets and clears a timer, giving shared a revision while B's detached session still has none.
+    await a.send({ type: 'setSleepTimer', timer: { kind: 'track' } })
+    await a.send({ type: 'setSleepTimer', timer: null })
+    const sharedRev = (await getSnapshot(user.id)).state.sleepTimerRevision!
+    expect(typeof sharedRev).toBe('string')
+
+    // Bringing B's no-revision own session back must NOT drop shared's revision to undefined.
+    const brought = ok(await b.attach(true))
+    expect(brought.snapshot.state.sleepTimer).toBeUndefined()
+    expect(brought.snapshot.state.sleepTimerRevision).toBe(sharedRev)
+
+    // Conversely, bringing a detached session that had a cleared timer (has a revision) back onto
+    // a shared session with no revision must not leak own's revision into shared.
+    await sessionsModule.stop!()
+    const [freshRow] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+    const freshRaw = freshRow!.state as { state: Record<string, unknown>; [key: string]: unknown }
+    const { sleepTimerRevision: _freshDrop, ...noRevState } = freshRaw.state
+    await db.update(playbackSessions).set({ state: { ...freshRaw, state: noRevState } }).where(eq(playbackSessions.userId, user.id))
+    const cBack = await device('device-c-33-back')
+    const cDetached = ok(await cBack.detach())
+    expect(cDetached.snapshot.state.sleepTimerRevision).toBeUndefined()
+    await cBack.send(play(other))
+    await cBack.send({ type: 'setSleepTimer', timer: { kind: 'track' } })
+    await cBack.send({ type: 'setSleepTimer', timer: null })
+    expect(typeof cBack.lastState()?.sleepTimerRevision).toBe('string')
+    const broughtOntoNoRev = ok(await cBack.attach(true))
+    expect(broughtOntoNoRev.snapshot.state.sleepTimer).toBeUndefined()
+    expect(broughtOntoNoRev.snapshot.state.sleepTimerRevision).toBeUndefined()
+
+    // Pre-upgrade persisted shared session with a timer and no sleepTimerRevision: detaching
+    // (both parked and active) must assign non-missing revisions rather than propagating undefined.
+    await cBack.send({ type: 'setSleepTimer', timer: { kind: 'queue' } })
+    await sessionsModule.stop!()
+    const [row] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+    const raw = row!.state as { state: Record<string, unknown>; [key: string]: unknown }
+    const { sleepTimerRevision: _dropped, ...legacyState } = raw.state
+    await db.update(playbackSessions).set({ state: { ...raw, state: legacyState } }).where(eq(playbackSessions.userId, user.id))
+
+    const aLegacy = await device('device-a-33-legacy')
+    const bLegacy = await device('device-b-33-legacy')
+    await bLegacy.send({ type: 'transfer', deviceId: bLegacy.deviceId })
+    const legacyParked = ok(await aLegacy.detach())
+    expect(legacyParked.snapshot.state.sleepTimer).toBeUndefined()
+    expect(typeof legacyParked.snapshot.state.sleepTimerRevision).toBe('string')
+    const legacyActive = ok(await bLegacy.detach())
+    expect(legacyActive.snapshot.state.sleepTimer).toEqual({ kind: 'queue' })
+    expect(typeof legacyActive.snapshot.state.sleepTimerRevision).toBe('string')
+    const sharedAfterLegacyDetach = (await getSnapshot(user.id)).state
+    expect(sharedAfterLegacyDetach.sleepTimer).toBeUndefined()
+    expect(typeof sharedAfterLegacyDetach.sleepTimerRevision).toBe('string')
+    expect(sharedAfterLegacyDetach.sleepTimerRevision).not.toBe(legacyActive.snapshot.state.sleepTimerRevision)
+  })
+
+  it('rotates and isolates playbackRevision across parked detach, active detach, restart, bringQueue and legacy state', async () => {
+    const a = await device('device-a-34')
+    const aTab = await device('device-a-34')
+    const b = await device('device-b-34')
+    await a.send(play())
+    const sharedBefore = (await getSnapshot(user.id)).state
+    const sharedRev1 = sharedBefore.playbackRevision!
+    const entryId = sharedBefore.current!.id
+    expect(typeof sharedRev1).toBe('string')
+
+    // Parked detach: own gets a fresh playbackRevision distinct from shared; shared is unchanged.
+    const parked = ok(await b.detach())
+    const parkedRev = parked.snapshot.state.playbackRevision!
+    expect(typeof parkedRev).toBe('string')
+    expect(parkedRev).not.toBe(sharedRev1)
+    expect((await getSnapshot(user.id)).state.playbackRevision).toBe(sharedRev1)
+    expect(await b.socket.emitWithAck('session:command', {
+      commandId: 'parked-stale-play-rev',
+      command: { type: 'pause' },
+      ifPlayback: { activeDeviceId: null, entryId, revision: sharedRev1 },
+    })).toEqual({ ok: false, error: 'output_changed' })
+    expect(await b.socket.emitWithAck('session:command', {
+      commandId: 'parked-null-play-rev',
+      command: { type: 'pause' },
+      ifPlayback: { activeDeviceId: null, entryId, revision: null },
+    })).toEqual({ ok: false, error: 'output_changed' })
+
+    // Re-attach without bringQueue leaves shared playbackRevision untouched.
+    const bBack = ok(await b.attach())
+    expect(bBack.snapshot.state.playbackRevision).toBe(sharedRev1)
+
+    // Active detach: own gets a fresh playbackRevision, shared rotates on leftBehind, and
+    // secondary sockets of A receive the rotated revision in session:moved.
+    const activeMoved = ok(await a.detach())
+    const ownRev1 = activeMoved.snapshot.state.playbackRevision!
+    expect(typeof ownRev1).toBe('string')
+    expect(ownRev1).not.toBe(sharedRev1)
+    await eventually(() => aTab.events<SessionHelloAck>('session:moved'), (moves) => {
+      expect(moves.at(-1)?.snapshot.state.playbackRevision).toBe(ownRev1)
+    })
+    const sharedRev2 = (await getSnapshot(user.id)).state.playbackRevision!
+    expect(typeof sharedRev2).toBe('string')
+    expect(sharedRev2).not.toBe(sharedRev1)
+    expect(sharedRev2).not.toBe(ownRev1)
+
+    // Detached playbackRevision persists across server restart.
+    a.socket.disconnect()
+    await close(aTab, b)
+    await sessionsModule.stop!()
+    const aRejoined = await open('device-a-34')
+    expect((await aRejoined.hello({ detached: true })).snapshot.state.playbackRevision).toBe(ownRev1)
+
+    // bringQueue rotates shared's playbackRevision to a brand-new token (never importing ownRev1).
+    const brought = ok(await aRejoined.attach(true))
+    const sharedRev3 = brought.snapshot.state.playbackRevision!
+    expect(typeof sharedRev3).toBe('string')
+    expect(sharedRev3).not.toBe(sharedRev2)
+    expect(sharedRev3).not.toBe(ownRev1)
+
+    // Pre-upgrade persisted shared session without playbackRevision: detaching assigns fresh tokens.
+    await sessionsModule.stop!()
+    const [row] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+    const raw = row!.state as { state: Record<string, unknown>; [key: string]: unknown }
+    const { playbackRevision: _dropped, ...legacyState } = raw.state
+    await db.update(playbackSessions).set({ state: { ...raw, state: legacyState } }).where(eq(playbackSessions.userId, user.id))
+
+    const aLegacy = await device('device-a-34-legacy')
+    const bLegacy = await device('device-b-34-legacy')
+    const legacyParked = ok(await bLegacy.detach())
+    expect(typeof legacyParked.snapshot.state.playbackRevision).toBe('string')
+    expect((await getSnapshot(user.id)).state.playbackRevision).toBeUndefined()
+    await aLegacy.send({ type: 'transfer', deviceId: aLegacy.deviceId })
+    await sessionsModule.stop!()
+    const [row2] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+    const raw2 = row2!.state as { state: Record<string, unknown>; [key: string]: unknown }
+    const { playbackRevision: _dropped2, ...legacyState2 } = raw2.state
+    await db.update(playbackSessions).set({ state: { ...raw2, state: legacyState2 } }).where(eq(playbackSessions.userId, user.id))
+    const aLegacy2 = await device('device-a-34-legacy')
+    const legacyActive = ok(await aLegacy2.detach())
+    expect(typeof legacyActive.snapshot.state.playbackRevision).toBe('string')
+    const sharedAfterLegacyActive = (await getSnapshot(user.id)).state.playbackRevision
+    expect(typeof sharedAfterLegacyActive).toBe('string')
+    expect(sharedAfterLegacyActive).not.toBe(legacyActive.snapshot.state.playbackRevision)
   })
 
   it('gives a device that was not playing a paused copy and leaves the shared session alone', async () => {

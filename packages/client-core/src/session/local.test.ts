@@ -239,4 +239,34 @@ describe('device-local session', () => {
     expect(client.getSnapshot().session.current?.id).toBe(initial[0]!.id)
     client.dispose()
   })
+
+  it('preserves undo album order across shuffle, repeat-one and clearHistory for remove and move to manual', async () => {
+    for (const moveToManual of [false, true]) {
+      const { client, engine } = setup()
+      client.dispatch({ type: 'playTracks', tracks: [1, 2, 3, 2, 4].map(track), startIndex: 1, seed: 1, shuffle: false })
+      client.dispatch({ type: 'setRepeat', value: 'one' })
+      await settle()
+      const targetId = client.getSnapshot().queue.queue[0]!.id // track 3
+      const editId = moveToManual
+        ? client.dispatch({ type: 'moveInQueue', entryId: targetId, toList: 'manual', toIndex: 0 })!
+        : client.dispatch({ type: 'removeFromQueue', entryId: targetId })!
+      client.dispatch({ type: 'setShuffle', value: true, seed: 7 })
+      await settle()
+      engine.finish()
+      await settle()
+      engine.finish()
+      await settle()
+      client.dispatch({ type: 'clearHistory' })
+      client.dispatch({ type: 'undo', commandId: editId })
+      client.dispatch({ type: 'setShuffle', value: false, seed: 0 })
+      await settle()
+      const { session, queue } = client.getSnapshot()
+      expect(session.current?.trackId).toBe(track(2).trackId)
+      expect(queue.playedInCycle.map(e => e.trackId)).toEqual([track(1).trackId])
+      expect(queue.playedInCycle[0]?.skipped).toBe(true)
+      expect(queue.queue.map(e => e.trackId)).toEqual([track(3).trackId, track(2).trackId, track(4).trackId])
+      expect(queue.manual).toEqual([])
+      client.dispose()
+    }
+  })
 })

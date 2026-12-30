@@ -17,7 +17,7 @@ import {
   splitSession,
 } from './reducer.js'
 import { sleepRemainingMs } from './sleep.js'
-import { applyUndo, undoStepFor } from './undo.js'
+import { applyUndo, undoStepFor, updateUndoStack, type UndoStep } from './undo.js'
 
 const track = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const album = track(999)
@@ -612,6 +612,88 @@ describe('reduceSession', () => {
   })
 
   describe('shuffle', () => {
+    it('keeps a repeated song at its original collection position under its new id', () => {
+      const before = run(playing(4, { shuffle: true, startIndex: 2 }), { type: 'setRepeat', value: 'one' })
+      const repeated = run(before, { type: 'trackEnded', entryId: before.current!.id })
+      expect(repeated.history.at(-1)).toBe(before.current)
+      expect(repeated.current!.id).not.toBe(before.current!.id)
+      expect(repeated.playOrder[2]).toBe(repeated.current!.id)
+      const back = run(repeated, { type: 'setShuffle', value: false, seed: 0 })
+      expect(trackNumbers(back.playedInCycle)).toEqual([1, 2])
+      expect(trackNumbers(back.queue)).toEqual([4])
+    })
+
+    it('preserves collection order when the final shuffled entry stops in place', () => {
+      let session = playing(4, { shuffle: true, seed: 1 })
+      while (session.queue.length) session = run(session, { type: 'next' })
+      expect(currentTrack(session)).toBe(1)
+      const stopped = run(session, { type: 'trackEnded', entryId: session.current!.id })
+      const back = run(stopped, { type: 'setShuffle', value: false, seed: 0 })
+      expect(back.playing).toBe(false)
+      expect(trackNumbers(back.playedInCycle)).toEqual([])
+      expect(trackNumbers(back.queue)).toEqual([2, 3, 4])
+    })
+
+    it.each([0, 1])('restores a removed context row at index %i when shuffle starts before undo', index => {
+      const before = playing(4)
+      const remove = { type: 'removeFromQueue' as const, entryId: before.queue[index]!.id }
+      const removed = run(before, remove)
+      const step = undoStepFor(remove, 'remove', before, removed, 1000)!
+      const shuffled = run(removed, { type: 'setShuffle', value: true, seed: 1 })
+      const restored = applyUndo(shuffled, step, 2000, 'undo')
+      if (typeof restored === 'string') throw new Error(restored)
+      expect(restored.playOrder).toEqual([before.current!, ...before.queue].map(entry => entry.id))
+      expect(run(restored, { type: 'setShuffle', value: false, seed: 0 }).queue).toEqual(before.queue)
+    })
+
+    it.each([
+      { count: 2, startIndex: 0, move: false, repeats: 1, clearHistory: false },
+      { count: 4, startIndex: 1, move: false, repeats: 2, clearHistory: false },
+      { count: 4, startIndex: 1, move: true, repeats: 1, clearHistory: false },
+      { count: 4, startIndex: 1, move: false, repeats: 1, clearHistory: true },
+      { count: 4, startIndex: 1, move: true, repeats: 1, clearHistory: true },
+      { count: 4, startIndex: 1, move: false, repeats: HISTORY_LIMIT + 1, clearHistory: false },
+      { count: 4, startIndex: 1, move: true, repeats: HISTORY_LIMIT + 1, clearHistory: false },
+    ])('restores the row after a repeated predecessor ($count tracks, move $move, repeats $repeats, clearHistory $clearHistory)', ({ count, startIndex, move, repeats, clearHistory }) => {
+      const before = run(playing(count, { startIndex }), { type: 'setRepeat', value: 'one' })
+      const entryId = before.queue[0]!.id
+      const edit = move
+        ? { type: 'moveInQueue', entryId, toList: 'manual', toIndex: 0 } as const
+        : { type: 'removeFromQueue', entryId } as const
+      const edited = run(before, edit)
+      let stack: UndoStep[] = updateUndoStack([], edit, 'edit', before, edited, 1000)
+      let shuffled = run(edited, { type: 'setShuffle', value: true, seed: 1 })
+      stack = updateUndoStack(stack, { type: 'setShuffle', value: true, seed: 1 }, 'shuf', edited, shuffled, 1100)
+      for (let i = 0; i < repeats; i += 1) {
+        const endCmd = { type: 'trackEnded' as const, entryId: shuffled.current!.id }
+        const next = run(shuffled, endCmd)
+        stack = updateUndoStack(stack, endCmd, `end-${i}`, shuffled, next, 1200 + i)
+        shuffled = next
+      }
+      if (clearHistory) {
+        const cleared = run(shuffled, { type: 'clearHistory' })
+        stack = updateUndoStack(stack, { type: 'clearHistory' }, 'clear', shuffled, cleared, 1500)
+        shuffled = cleared
+      }
+      const restored = applyUndo(shuffled, stack[0]!, 2000, 'undo')
+      if (typeof restored === 'string') throw new Error(restored)
+      const back = run(restored, { type: 'setShuffle', value: false, seed: 0 })
+      expect(back.queue).toEqual(before.queue)
+      expect(back.playedInCycle).toEqual(before.playedInCycle)
+    })
+
+    it('restores the context order when a move to manual is undone after shuffling', () => {
+      const before = playing(6)
+      const move = { type: 'moveInQueue', entryId: before.queue[1]!.id, toList: 'manual', toIndex: 0 } as const
+      const moved = run(before, move)
+      const step = undoStepFor(move, 'move', before, moved, 1000)!
+      const shuffled = run(moved, { type: 'setShuffle', value: true, seed: 1 })
+      const restored = applyUndo(shuffled, step, 2000, 'undo')
+      if (typeof restored === 'string') throw new Error(restored)
+      expect(restored.manual).toEqual([])
+      expect(run(restored, { type: 'setShuffle', value: false, seed: 0 }).queue).toEqual(before.queue)
+    })
+
     it('shuffling then un-shuffling restores collection order', () => {
       let session = playing(12)
       const original = session.queue
@@ -642,6 +724,311 @@ describe('reduceSession', () => {
     it('setting the current value is a no-op', () => {
       const session = playing()
       expect(run(session, { type: 'setShuffle', value: false, seed: 1 })).toBe(session)
+    })
+
+    it('does not bring back songs heard past the 50-entry history cap (56 songs, 51 natural endings)', () => {
+      let session = playing(56)
+      for (let i = 0; i < 51; i += 1) {
+        session = run(session, { type: 'trackEnded', entryId: session.current!.id })
+      }
+      expect(currentTrack(session)).toBe(52)
+      expect(session.history).toHaveLength(HISTORY_LIMIT)
+      expect(session.playedInCycle).toHaveLength(51)
+      expect(session.playedInCycle.every(entry => entry.skipped === undefined)).toBe(true)
+
+      const shuffled = run(session, { type: 'setShuffle', value: true, seed: 7 })
+      expect(currentTrack(shuffled)).toBe(52)
+      expect(trackNumbers(shuffled.queue).sort((a, b) => a - b)).toEqual([53, 54, 55, 56])
+      expect(shuffled.playedInCycle).toHaveLength(51)
+      expect(shuffled.queue.every(entry => entry.skipped === undefined)).toBe(true)
+    })
+
+    it('does not bring back heard songs after clearHistory, manual queue eviction, or repeat-one eviction', () => {
+      // clearHistory
+      let cleared = playing(10)
+      for (let i = 0; i < 3; i += 1) cleared = run(cleared, { type: 'trackEnded', entryId: cleared.current!.id })
+      cleared = run(cleared, { type: 'clearHistory' })
+      expect(cleared.history).toEqual([])
+      const clearedShuf = run(cleared, { type: 'setShuffle', value: true, seed: 3 })
+      expect(trackNumbers(clearedShuf.queue).sort((a, b) => a - b)).toEqual([5, 6, 7, 8, 9, 10])
+      expect(trackNumbers(clearedShuf.playedInCycle)).toEqual([1, 2, 3])
+
+      // manual queue pushing song 1 out of history
+      let manual = playing(10)
+      manual = run(manual, { type: 'trackEnded', entryId: manual.current!.id })
+      manual = run(manual, { type: 'enqueue', tracks: Array.from({ length: HISTORY_LIMIT }, (_, i) => seed(100 + i)), placement: 'last' })
+      for (let i = 0; i < HISTORY_LIMIT; i += 1) manual = run(manual, { type: 'trackEnded', entryId: manual.current!.id })
+      const manualShuf = run(manual, { type: 'setShuffle', value: true, seed: 4 })
+      expect(trackNumbers(manualShuf.queue).sort((a, b) => a - b)).toEqual([3, 4, 5, 6, 7, 8, 9, 10])
+      expect(trackNumbers(manualShuf.playedInCycle)).toEqual([1, 2])
+
+      // repeat-one pushing song 1 out of history
+      let repeated = playing(10)
+      repeated = run(repeated, { type: 'trackEnded', entryId: repeated.current!.id })
+      repeated = run(repeated, { type: 'setRepeat', value: 'one' })
+      for (let i = 0; i < HISTORY_LIMIT; i += 1) repeated = run(repeated, { type: 'trackEnded', entryId: repeated.current!.id })
+      const repeatedShuf = run(repeated, { type: 'setShuffle', value: true, seed: 5 })
+      expect(trackNumbers(repeatedShuf.queue).sort((a, b) => a - b)).toEqual([3, 4, 5, 6, 7, 8, 9, 10])
+      expect(trackNumbers(repeatedShuf.playedInCycle)).toEqual([1])
+    })
+
+    it('still shuffles in genuinely bypassed entries from startIndex, continueFrom, and forward jump even after clearHistory or 51+ endings', () => {
+      // startIndex: tracks 1..2 skipped, then 51 tracks heard naturally, then shuffle on
+      let started = playing(58, { startIndex: 2 })
+      expect(started.playedInCycle.map(entry => entry.skipped)).toEqual([true, true])
+      for (let i = 0; i < 51; i += 1) started = run(started, { type: 'trackEnded', entryId: started.current!.id })
+      const startedShuf = run(started, { type: 'setShuffle', value: true, seed: 9 })
+      expect(trackNumbers(startedShuf.queue).sort((a, b) => a - b)).toEqual([1, 2, 55, 56, 57, 58])
+      expect(startedShuf.queue.every(entry => entry.skipped === undefined)).toBe(true)
+      expect(trackNumbers(startedShuf.playedInCycle)).toEqual(range(3, 53))
+
+      // continueFrom: tracks before index are marked skipped
+      let cont = playing(3)
+      cont = run(cont, { type: 'continueFrom', tracks: seeds(20, 21, 1, 22, 23), index: 2, seed: 1, context: { type: 'album', id: 'b', title: 'B' } })
+      expect(cont.playedInCycle.map(entry => entry.skipped)).toEqual([true, true])
+      cont = run(cont, { type: 'clearHistory' })
+      const contShuf = run(cont, { type: 'setShuffle', value: true, seed: 6 })
+      expect(trackNumbers(contShuf.queue).sort((a, b) => a - b)).toEqual([20, 21, 22, 23])
+      expect(contShuf.queue.every(entry => entry.skipped === undefined)).toBe(true)
+
+      // forward playQueueEntry: displaced current is heard, bypassed queue entries are skipped
+      let jumped = playing(8)
+      jumped = run(jumped, { type: 'playQueueEntry', entryId: jumped.queue[3]!.id }) // jump from 1 to 5, skipping 2..4
+      expect(trackNumbers(jumped.playedInCycle)).toEqual([1, 2, 3, 4])
+      expect(jumped.playedInCycle.map(entry => entry.skipped)).toEqual([undefined, true, true, true])
+      jumped = run(jumped, { type: 'clearHistory' })
+      const jumpedShuf = run(jumped, { type: 'setShuffle', value: true, seed: 8 })
+      expect(trackNumbers(jumpedShuf.playedInCycle)).toEqual([1])
+      expect(trackNumbers(jumpedShuf.queue).sort((a, b) => a - b)).toEqual([2, 3, 4, 6, 7, 8])
+      expect(jumpedShuf.queue.every(entry => entry.skipped === undefined)).toBe(true)
+    })
+
+    it('preserves heard vs unheard entries across unshuffle -> reshuffle even after clearHistory or past history cap', () => {
+      // Shuffled 60-track session: play 52 songs so early heard songs fall out of history.
+      let session = playing(60, { shuffle: true, seed: 17 })
+      for (let i = 0; i < 52; i += 1) session = run(session, { type: 'trackEnded', entryId: session.current!.id })
+      const at = currentTrack(session)!
+      const heardBeforeUnshuffle = new Set(trackNumbers(session.playedInCycle))
+      const unheardBeforeUnshuffle = new Set(trackNumbers(session.queue))
+
+      const unshuffled = run(session, { type: 'setShuffle', value: false, seed: 0 })
+      expect(currentTrack(unshuffled)).toBe(at)
+      expect(trackNumbers(unshuffled.queue)).toEqual(range(at + 1, 60))
+      expect(unshuffled.queue.every(entry => entry.skipped === undefined)).toBe(true)
+      for (const entry of unshuffled.playedInCycle) {
+        const n = Number(entry.trackId.slice(-12))
+        if (heardBeforeUnshuffle.has(n)) expect(entry.skipped).toBeUndefined()
+        if (unheardBeforeUnshuffle.has(n)) expect(entry.skipped).toBe(true)
+      }
+
+      // Reshuffling after clearHistory keeps earlier-rank heard songs behind and pulls only earlier-rank unheard songs into queue.
+      const cleared = run(unshuffled, { type: 'clearHistory' })
+      const reshuffled = run(cleared, { type: 'setShuffle', value: true, seed: 23 })
+      const expectedBehind = [...heardBeforeUnshuffle].filter(n => n < at).sort((a, b) => a - b)
+      const expectedQueued = [
+        ...[...unheardBeforeUnshuffle].filter(n => n < at),
+        ...range(at + 1, 60),
+      ].sort((a, b) => a - b)
+      expect(trackNumbers(reshuffled.playedInCycle).sort((a, b) => a - b)).toEqual(expectedBehind)
+      expect(trackNumbers(reshuffled.queue).sort((a, b) => a - b)).toEqual(expectedQueued)
+      expect(reshuffled.queue.every(entry => entry.skipped === undefined)).toBe(true)
+    })
+
+    it('never leaks skipped onto current, manual, queue, history or autoplay on rewind, previous, repeat-all, or undo', () => {
+      // previous and rewind strip skipped from current and returned queue entries
+      let session = playing(6, { startIndex: 3 }) // playedInCycle: [1*, 2*, 3*], current: 4, queue: [5, 6]
+      const prev = run(session, { type: 'previous', restart: false })
+      expect(currentTrack(prev)).toBe(3)
+      expect(prev.current?.skipped).toBeUndefined()
+      expect(prev.queue.every(entry => entry.skipped === undefined)).toBe(true)
+      expect(prev.playedInCycle.map(entry => entry.skipped)).toEqual([true, true])
+
+      // Playing track 3 forward records it as heard (no skipped in playedInCycle or history)
+      const afterHeard = run(prev, { type: 'next' })
+      expect(afterHeard.history.every(entry => entry.skipped === undefined)).toBe(true)
+      expect(afterHeard.playedInCycle.map(entry => entry.skipped)).toEqual([true, true, undefined])
+
+      // Rewind via playQueueEntry strips skipped from target current and all returned queue entries
+      const rewound = run(session, { type: 'playQueueEntry', entryId: session.playedInCycle[0]!.id })
+      expect(currentTrack(rewound)).toBe(1)
+      expect(rewound.current?.skipped).toBeUndefined()
+      expect(trackNumbers(rewound.queue)).toEqual([2, 3, 4, 5, 6])
+      expect(rewound.queue.every(entry => entry.skipped === undefined)).toBe(true)
+
+      // repeat-all wrap strips skipped from current and queue
+      let wrapped = run(playing(4, { startIndex: 2 }), { type: 'setRepeat', value: 'all' })
+      wrapped = run(wrapped, { type: 'trackEnded', entryId: wrapped.current!.id }) // 3 -> 4
+      wrapped = run(wrapped, { type: 'trackEnded', entryId: wrapped.current!.id }) // 4 -> wrap to 1
+      expect(currentTrack(wrapped)).toBe(1)
+      expect(wrapped.current?.skipped).toBeUndefined()
+      expect(trackNumbers(wrapped.queue)).toEqual([2, 3, 4])
+      expect(wrapped.queue.every(entry => entry.skipped === undefined)).toBe(true)
+
+      // undo of removing a skipped entry restores skipped in playedInCycle and never leaks to other lists
+      const withSkipped = playing(5, { startIndex: 2 }) // playedInCycle: [1*, 2*]
+      const removeCmd = { type: 'removeFromQueue', entryId: withSkipped.playedInCycle[1]!.id } as const
+      const removed = run(withSkipped, removeCmd)
+      const step = undoStepFor(removeCmd, 'rm-skip', withSkipped, removed, 2000)!
+      const undone = applyUndo(removed, step, 3000, 'undo-skip')
+      if (typeof undone === 'string') throw new Error(undone)
+      expect(undone.playedInCycle.map(entry => entry.skipped)).toEqual([true, true])
+      const shufUndone = run(undone, { type: 'setShuffle', value: true, seed: 11 })
+      expect(trackNumbers(shufUndone.queue).sort((a, b) => a - b)).toEqual([1, 2, 4, 5])
+      expect(shufUndone.queue.every(entry => entry.skipped === undefined)).toBe(true)
+    })
+
+    it('preserves bypassed order and skipped marks across remove -> shuffleOn -> undo -> shuffleOff -> shuffleOn', () => {
+      const before = playing(5, { startIndex: 3 }) // playedInCycle: [1*, 2*, 3*], current: 4, queue: [5]
+      expect(trackNumbers(before.playedInCycle)).toEqual([1, 2, 3])
+      expect(before.playedInCycle.map(entry => entry.skipped)).toEqual([true, true, true])
+
+      const removeCmd = { type: 'removeFromQueue', entryId: before.playedInCycle[1]!.id } as const
+      const removed = run(before, removeCmd)
+      const step = undoStepFor(removeCmd, 'rm-bypassed', before, removed, 1000)!
+      const shuffled = run(removed, { type: 'setShuffle', value: true, seed: 5 })
+      const undone = applyUndo(shuffled, step, 2000, 'undo-bypassed')
+      if (typeof undone === 'string') throw new Error(undone)
+
+      const unshuffled = run(undone, { type: 'setShuffle', value: false, seed: 0 })
+      expect(currentTrack(unshuffled)).toBe(4)
+      expect(trackNumbers(unshuffled.playedInCycle)).toEqual([1, 2, 3])
+      expect(unshuffled.playedInCycle.map(entry => entry.skipped)).toEqual([true, true, true])
+      expect(trackNumbers(unshuffled.queue)).toEqual([5])
+      expect(unshuffled.queue.every(entry => entry.skipped === undefined)).toBe(true)
+
+      const reshuffled = run(unshuffled, { type: 'setShuffle', value: true, seed: 6 })
+      expect(currentTrack(reshuffled)).toBe(4)
+      expect(reshuffled.playedInCycle).toEqual([])
+      expect(trackNumbers(reshuffled.queue).sort((a, b) => a - b)).toEqual([1, 2, 3, 5])
+      expect(reshuffled.queue.every(entry => entry.skipped === undefined)).toBe(true)
+    })
+
+    it('preserves repeat-one order anchor across clearHistory and duplicate track IDs via updateUndoStack, while ignoring stale/non-repeat ends and truly removed predecessors', () => {
+      // Duplicate track IDs [1, 2, 3, 2, 4]: track 2 repeats, then clearHistory runs -> undo still lands track 3 after the first track 2.
+      let before = run(createInitialSession(), {
+        type: 'playTracks',
+        tracks: seeds(1, 2, 3, 2, 4),
+        startIndex: 1,
+        seed: 1,
+        shuffle: false,
+      })
+      before = run(before, { type: 'setRepeat', value: 'one' })
+      const originalCurrentId = before.current!.id
+      const track3Id = before.queue[0]!.id
+      const track4Id = before.queue[2]!.id
+      const rm3 = { type: 'removeFromQueue', entryId: track3Id } as const
+      const afterRm3 = run(before, rm3)
+      let stack: UndoStep[] = updateUndoStack([], rm3, 'rm-3', before, afterRm3, 1000)
+
+      // Unrelated edit (removing track 4, whose orderAfter is the second copy of track 2) plus an enqueue edit must stay untouched.
+      const rm4 = { type: 'removeFromQueue', entryId: track4Id } as const
+      const afterRm4 = run(afterRm3, rm4)
+      stack = updateUndoStack(stack, rm4, 'rm-4', afterRm3, afterRm4, 1010)
+      const unrelatedOrderAfter = (stack[1] as Extract<UndoStep, { type: 'removeFromQueue' }>).orderAfter
+      const enq = { type: 'enqueue', tracks: seeds(99), placement: 'last' } as const
+      const afterEnq = run(afterRm4, enq)
+      stack = updateUndoStack(stack, enq, 'enq-99', afterRm4, afterEnq, 1020)
+
+      let shuffled = run(afterEnq, { type: 'setShuffle', value: true, seed: 7 })
+      const endCmd = { type: 'trackEnded', entryId: shuffled.current!.id } as const
+      const repeated = run(shuffled, endCmd)
+      stack = updateUndoStack(stack, endCmd, 'rep-1', shuffled, repeated, 1100)
+      shuffled = repeated
+
+      // Stale trackEnded with old id is a no-op and must leave stack identity intact.
+      const staleCmd = { type: 'trackEnded', entryId: originalCurrentId } as const
+      expect(updateUndoStack(stack, staleCmd, 'stale', shuffled, run(shuffled, staleCmd), 1150)).toBe(stack)
+
+      // Only rm-3's orderAfter remapped to the new repeated current id; unrelated steps and physical placements stayed intact.
+      const step3 = stack[0] as Extract<UndoStep, { type: 'removeFromQueue' }>
+      const step4 = stack[1] as Extract<UndoStep, { type: 'removeFromQueue' }>
+      expect(step3.orderAfter).toBe(shuffled.current!.id)
+      expect(step3.placements).toEqual([{ list: 'queue', after: null }])
+      expect(step4.orderAfter).toBe(unrelatedOrderAfter)
+      expect(stack[2]!.type).toBe('enqueue')
+
+      // Clearing history does not break album order on undo -> shuffleOff.
+      const cleared = run(shuffled, { type: 'clearHistory' })
+      stack = updateUndoStack(stack, { type: 'clearHistory' }, 'clear', shuffled, cleared, 1200)
+      const undone = applyUndo(cleared, stack[0]!, 2000, 'u-dup')
+      if (typeof undone === 'string') throw new Error(undone)
+      const back = run(undone, { type: 'setShuffle', value: false, seed: 0 })
+      expect(trackNumbers(back.playedInCycle)).toEqual([1])
+      expect(back.playedInCycle.map(entry => entry.skipped)).toEqual([true])
+      expect(trackNumbers(back.queue)).toEqual([3, 2])
+
+      // Non-repeat advance into a second copy of the same song must NOT remap orderAfter.
+      let dupNoRepeat = run(createInitialSession(), {
+        type: 'playTracks',
+        tracks: seeds(2, 2, 3),
+        seed: 1,
+        shuffle: false,
+      })
+      const rmSecond2 = { type: 'removeFromQueue', entryId: dupNoRepeat.queue[1]!.id } as const // track 3, orderAfter = second copy of 2
+      const afterRmSecond = run(dupNoRepeat, rmSecond2)
+      let noRepeatStack = updateUndoStack([], rmSecond2, 'rm-t3', dupNoRepeat, afterRmSecond, 1000)
+      // Remove first track 2's successor (second track 2) after advancing into it? Here advance from first 2 -> second 2 with repeat off.
+      const rmFirstFollower = { type: 'removeFromQueue', entryId: dupNoRepeat.queue[0]!.id } as const
+      const afterRmFollower = run(dupNoRepeat, rmFirstFollower) // orderAfter = first copy of 2
+      let followerStack = updateUndoStack([], rmFirstFollower, 'rm-2b', dupNoRepeat, afterRmFollower, 1000)
+      const nonRepeatEnd = { type: 'trackEnded', entryId: afterRmFollower.current!.id } as const
+      const advancedNonRepeat = run(afterRmFollower, nonRepeatEnd) // advances to track 3 (repeat off)
+      expect(updateUndoStack(followerStack, nonRepeatEnd, 'end-off', afterRmFollower, advancedNonRepeat, 1100)).toBe(followerStack)
+      // Even when advancing into another copy of the same trackId (2 -> 2) with repeat off, never remap.
+      const dupEnd = { type: 'trackEnded', entryId: afterRmSecond.current!.id } as const
+      const advancedSameTrack = run(afterRmSecond, dupEnd)
+      expect(advancedSameTrack.current!.trackId).toBe(afterRmSecond.current!.trackId)
+      expect(updateUndoStack(noRepeatStack, dupEnd, 'end-same-track', afterRmSecond, advancedSameTrack, 1100)).toBe(noRepeatStack)
+
+      // Blocked current under repeat-one falls through to queue (not a repeat-one re-ID) and must NOT remap.
+      let blockedBase = run(createInitialSession(), {
+        type: 'playTracks',
+        tracks: [seed(1), seed(2), seed(3)],
+        seed: 1,
+        shuffle: false,
+      })
+      blockedBase = run(blockedBase, { type: 'setRepeat', value: 'one' })
+      const rmTrack2 = { type: 'removeFromQueue', entryId: blockedBase.queue[0]!.id } as const
+      const afterRm2 = run(blockedBase, rmTrack2)
+      let blockedStack = updateUndoStack([], rmTrack2, 'rm-b2', blockedBase, afterRm2, 1000)
+      const blockedCurrent: Session = { ...afterRm2, current: { ...afterRm2.current!, blocked: true } }
+      const blockedEnd = { type: 'trackEnded', entryId: blockedCurrent.current!.id } as const
+      const afterBlockedEnd = run(blockedCurrent, blockedEnd)
+      expect(updateUndoStack(blockedStack, blockedEnd, 'end-blocked', blockedCurrent, afterBlockedEnd, 1100)).toBe(blockedStack)
+
+      // Truly removed predecessor keeps documented front insertion without guessing across copies.
+      let goneBase = run(createInitialSession(), {
+        type: 'playTracks',
+        tracks: seeds(1, 2, 3, 2, 4),
+        seed: 1,
+        shuffle: false,
+      })
+      const predId = goneBase.queue[0]!.id // first copy of 2
+      const targetId = goneBase.queue[1]!.id // track 3 (orderAfter = predId)
+      const rmTarget = { type: 'removeFromQueue', entryId: targetId } as const
+      const afterRmTarget = run(goneBase, rmTarget)
+      let goneStack = updateUndoStack([], rmTarget, 'rm-t', goneBase, afterRmTarget, 1000)
+      const rmPred = { type: 'removeFromQueue', entryId: predId } as const
+      const afterRmPred = run(afterRmTarget, rmPred)
+      goneStack = updateUndoStack(goneStack, rmPred, 'rm-p', afterRmTarget, afterRmPred, 1050)
+      const goneShuf = run(afterRmPred, { type: 'setShuffle', value: true, seed: 3 })
+      const goneUndone = applyUndo(goneShuf, goneStack[0]!, 2000, 'u-gone')
+      if (typeof goneUndone === 'string') throw new Error(goneUndone)
+      // Predecessor genuinely gone -> front of playOrder (not after the second copy of track 2).
+      expect(goneUndone.playOrder[0]).toBe(targetId)
+    })
+
+    it('conservatively avoids re-queuing ambiguous pre-upgrade playedInCycle entries without skipped', () => {
+      // Simulate a pre-upgrade stored session whose playedInCycle entries have no `skipped` field and are not in history.
+      const base = playing(6, { startIndex: 2 })
+      const legacy: Session = {
+        ...base,
+        history: [],
+        playedInCycle: base.playedInCycle.map(({ skipped: _skipped, ...rest }) => rest),
+      }
+      const shuffled = run(legacy, { type: 'setShuffle', value: true, seed: 12 })
+      expect(trackNumbers(shuffled.playedInCycle)).toEqual([1, 2])
+      expect(trackNumbers(shuffled.queue).sort((a, b) => a - b)).toEqual([4, 5, 6])
     })
   })
 
@@ -1368,6 +1755,13 @@ describe('reduceSession under random commands', () => {
     if (session.history.length > HISTORY_LIMIT) problems.push('history too long')
     if (session.playedInCycle.length > CYCLE_LIMIT) problems.push('cycle too long')
     if (session.current && session.playedInCycle.some(entry => entry.id === session.current!.id)) problems.push('current entry behind itself')
+    if (session.current?.skipped !== undefined) problems.push('skipped leaked onto current')
+    if (session.manual.some(entry => entry.skipped !== undefined)) problems.push('skipped leaked onto manual')
+    if (session.queue.some(entry => entry.skipped !== undefined)) problems.push('skipped leaked onto queue')
+    if (session.history.some(entry => entry.skipped !== undefined)) problems.push('skipped leaked onto history')
+    if (session.autoplayQueue.some(entry => entry.skipped !== undefined)) problems.push('skipped leaked onto autoplayQueue')
+    const historyIds = new Set(session.history.map(entry => entry.id))
+    if (session.playedInCycle.some(entry => entry.skipped && historyIds.has(entry.id))) problems.push('skipped entry also in history')
     return problems
   }
 
@@ -1506,6 +1900,7 @@ describe('peekNextEntry', () => {
       [],
       [mkEntry(30, { state: 'failed' }), mkEntry(31, { blocked: true })],
       [mkEntry(30, { state: 'failed' }), mkEntry(32)],
+      [mkEntry(30, { state: 'failed', skipped: true }), mkEntry(33, { skipped: true })],
     ]
     const autoplays: QueueEntry[][] = [
       [],

@@ -39,7 +39,7 @@ const key = 'all';
 export function usePlayAll<T>({ list, fetchPage, tracksOf, sort, windowSize, history }: PlayAllSource<T>) {
   const store = useTrackStore();
   const starts = useCollectionStart();
-  const [request, setRequest] = useState({ key, mode: 'play' as 'play' | 'shuffle' });
+  const [request, setRequest] = useState({ key, sort, mode: 'play' as 'play' | 'shuffle' });
   const { failures, fail, drop } = useBriefFailures<'play' | 'shuffle'>();
 
   const run = (start: number | undefined, shuffle: boolean, play: (tracks: TrackSummary[]) => void) => {
@@ -57,7 +57,7 @@ export function usePlayAll<T>({ list, fetchPage, tracksOf, sort, windowSize, his
     if (end !== undefined && loaded.length >= end) return play(tracksOf(loaded.slice(0, end)));
     const cursor = list.data?.pages.at(-1)?.nextCursor;
     if (list.all || !list.hasNextPage || !cursor || !starts.api) return play(tracksOf(loaded));
-    setRequest({ key: selection, mode: shuffle ? 'shuffle' : 'play' });
+    setRequest({ key: selection, sort, mode: shuffle ? 'shuffle' : 'play' });
     drop(key);
     // A late tap may follow many repeated plays. Preserve the entire loaded prefix.
     const limit = end ?? Math.max(list.items.length, (start ?? 0) + maxPlayed);
@@ -91,6 +91,6 @@ export function usePlayAll<T>({ list, fetchPage, tracksOf, sort, windowSize, his
       add(tracks);
     }, failure, 'enqueue');
   };
-  const busy = starts.pending(request.key) ? request.mode : starts.pending('enqueue') ? 'play' : null;
+  const busy = request.sort === sort && starts.pending(request.key) ? request.mode : starts.pending('enqueue') ? 'play' : null;
   return { busy, failed: failures.get(key) ?? null, run, enqueue };
 }

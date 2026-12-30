@@ -26,7 +26,7 @@ import { currentSeq } from '../sync/log.js'
 import { syncLibrary } from '../sync/rows.js'
 import * as queueEntries from './entries.js'
 import { onPlayStart, sessionsModule } from './index.js'
-import { configureSessions, getSnapshot, guestCommand, remotes, markRecordingFailed, markRecordingReady, markRecordingRestored, markRecordingTierFailed, recordExternalPlay, replaceQueue } from './service.js'
+import { configureSessions, controlPlayback, getDevices, getSnapshot, guestCommand, remotes, markRecordingFailed, markRecordingReady, markRecordingRestored, markRecordingTierFailed, recordExternalPlay, replaceQueue, runCommand } from './service.js'
 
 const onDemand = vi.hoisted(() => new Set<string>())
 vi.mock('../acquisition/coverage.js', () => ({
@@ -568,6 +568,77 @@ describe('sessions', () => {
     expect(again.snapshot.state).toMatchObject({ stalled: false, positionMs: 13_000, anchorAt: clock.now() })
   })
 
+  it.each(['seek', 'seek while playing', 'rate', 'timer and repeat'] as const)(
+    'handles a remote %s in the same millisecond as a disconnect', async edit => {
+      const timers = manualTimers()
+      const clock = stoppedClock()
+      const phone = await device('same-tick-phone')
+      const web = await device('same-tick-web')
+      await phone.send(playAlbum())
+      const started = await web.state(1)
+      clock.advance(500)
+      const frozenAt = clock.now()
+      phone.socket.disconnect()
+      expect(await web.state(2)).toMatchObject({ stalled: true, positionMs: 500, anchorAt: frozenAt })
+
+      if (edit === 'timer and repeat') {
+        await web.send({ type: 'setSleepTimer', timer: null })
+        await web.send({ type: 'setRepeat', value: 'all' })
+      } else if (edit === 'rate') {
+        await web.send({ type: 'setRate', rate: 2 })
+      } else {
+        await web.send({ type: 'seek', positionMs: 3_456 })
+      }
+      clock.advance(2_000)
+      const heard = edit === 'seek while playing' ? { entryId: started.current!.id, positionMs: 2_500, at: clock.now() } : undefined
+      const hello = await (await open(phone.deviceId)).hello(true, true, heard)
+      expect(timers.pending()).toBe(0)
+      if (edit === 'timer and repeat') {
+        expect(hello.snapshot.state).toMatchObject({ stalled: false, positionMs: 500, anchorAt: clock.now(), repeat: 'all' })
+        expect(hello.restartedFromAnchorAt).toBe(started.anchorAt)
+      } else {
+        expect(hello.snapshot.state).toMatchObject({
+          activeDeviceId: phone.deviceId, playing: true, stalled: true, anchorAt: frozenAt,
+          positionMs: edit === 'rate' ? 500 : 3_456, rate: edit === 'rate' ? 2 : 1,
+        })
+        expect(hello.restartedFromAnchorAt).toBeUndefined()
+      }
+    },
+  )
+
+  it.each(['timer', 'seek'] as const)('distinguishes a same-millisecond %s on a legacy session without a playback revision', async edit => {
+    manualTimers()
+    const clock = stoppedClock()
+    const phone = await device('legacy-clock-phone')
+    await phone.send(playAlbum())
+    await phone.state(1)
+    // Keep the phone connected while reloading the legacy row. Only the disconnect below should freeze playback.
+    await sessionsModule.stop!()
+    const [row] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+    const raw = row!.state as { state: Record<string, unknown> }
+    const { playbackRevision: _dropped, ...state } = raw.state
+    await db.update(playbackSessions).set({ state: { ...raw, state } }).where(eq(playbackSessions.userId, user.id))
+
+    const started = (await getSnapshot(user.id)).state
+    expect(started).toMatchObject({ activeDeviceId: phone.deviceId, playing: true, stalled: false })
+    expect(started.playbackRevision).toBeUndefined()
+    const web = await device('legacy-clock-web')
+    clock.advance(500)
+    phone.socket.disconnect()
+    await eventually(() => getSnapshot(user.id), snapshot => expect(snapshot.state).toMatchObject({
+      stalled: true, positionMs: started.positionMs + 500, anchorAt: clock.now(),
+    }))
+    await web.send(edit === 'timer' ? { type: 'setSleepTimer', timer: { kind: 'time', durationMs: 300_000 } } : { type: 'seek', positionMs: 3_456 })
+    clock.advance(1_000)
+    const hello = await (await open(phone.deviceId)).hello()
+    // Both edits create the first playback revision, but only the seek supersedes the frozen position.
+    expect(hello.snapshot.state.playbackRevision).toEqual(expect.any(String))
+    expect(hello.snapshot.state).toMatchObject({
+      stalled: edit === 'seek', positionMs: edit === 'seek' ? 3_456 : started.positionMs + 500,
+    })
+    expect(hello.restartedFromAnchorAt).toBe(edit === 'seek' ? undefined : started.anchorAt)
+  })
+
   it('never shows one user the session of another', async () => {
     const other = await newUser()
     const mine = await device('device-a-0008')
@@ -990,6 +1061,17 @@ describe('sessions', () => {
     })
   })
 
+  function replayGuards(state: SessionState) {
+    const { activeDeviceId, current, playing, anchorAt, positionMs } = state
+    return {
+      ifPlayback: {
+        activeDeviceId, entryId: current?.id ?? null, trackId: current?.trackId, playing, anchorAt, positionMs,
+        revision: state.playbackRevision ?? null,
+      },
+      ifSleepTimerRevision: state.sleepTimerRevision ?? null,
+    }
+  }
+
   describe('sleep timer', () => {
     const minutes = (count: number) => count * 60_000
 
@@ -1009,6 +1091,101 @@ describe('sessions', () => {
       expect(stopped).toMatchObject({ playing: false, activeDeviceId: 'device-tv-0041', anchorAt: clock.now() })
       expect(stopped.sleepTimer).toBeUndefined()
       expect(await phone.state(3)).toEqual(stopped)
+    })
+
+    it.each(['playing', 'paused', 'unclaimed', 'controller', 'controller without timer'] as const)('consumes a late timer revision exactly once while %s', async mode => {
+      const clock = stoppedClock()
+      const timers = manualTimers()
+      const phone = await device('late-replay-phone')
+      const controller = mode === 'controller' || mode === 'controller without timer'
+      const web = await device('late-replay-web', { canPlay: !controller })
+      await phone.send(playAlbum())
+      if (mode === 'paused') await phone.send({ type: 'pause' })
+      const unclaimed = mode === 'unclaimed' || controller
+      if (unclaimed) {
+        const armed = mode !== 'controller without timer'
+        if (armed) await phone.send({ type: 'setSleepTimer', timer: { kind: 'track' } })
+        phone.socket.disconnect()
+        await web.state(armed ? 3 : 2)
+        timers.fireAll()
+        await web.state(armed ? 4 : 3)
+      }
+      const sender = unclaimed ? web : phone
+      const before = await getSnapshot(user.id)
+      if (unclaimed) expect(before.state).toMatchObject({ activeDeviceId: null, playing: false })
+      const timer = { kind: 'time', durationMs: minutes(5), endsAt: clock.now() } as const
+      const command = { type: 'setSleepTimer', timer } as const
+      const guards = replayGuards(before.state)
+      const send = (commandId: string) => sender.socket.emitWithAck('session:command', { commandId, command, ...guards })
+      expect(await send('late-1')).toMatchObject({ ok: true })
+      const after = await getSnapshot(user.id)
+      expect(after.state.playing).toBe(false)
+      expect(after.state.sleepTimer).toBeUndefined()
+      expect(after.state.sleepTimerRevision).toBeTruthy()
+      expect(after.state.sleepTimerRevision).not.toBe(before.state.sleepTimerRevision)
+      expect(after.state.sleepTimerClearedBy).toEqual({ commandId: 'late-1' })
+      expect(await send('late-1')).toEqual({ ok: true, version: after.version })
+      expect(await send('new-id-old-guards')).toMatchObject({ ok: false })
+      expect(await getSnapshot(user.id)).toEqual(after)
+    })
+
+    it('uses the original deadline after reconnect without changing the selected preset', async () => {
+      const clock = stoppedClock()
+      const timers = manualTimers()
+      const phone = await open('timer-deadline-phone')
+      expect((await phone.hello()).supportsSleepTimerDeadline).toBe(true)
+      await phone.send(playAlbum())
+      const timer = { kind: 'time', durationMs: minutes(15), endsAt: clock.now() + minutes(15) } as const
+      clock.advance(13_600)
+      const command = { type: 'setSleepTimer', timer } as const
+      const guards = replayGuards(await phone.state(1))
+      expect(await phone.send(command)).toEqual({ ok: false, error: 'invalid_command' })
+      expect(await phone.socket.emitWithAck('session:command', { commandId: 'later', command, ...guards })).toMatchObject({ ok: true })
+      expect((await phone.state(2)).sleepTimer).toEqual(timer)
+      expect(timers.delays()).toEqual([minutes(15) - 13_600])
+      clock.advance(minutes(15) - 13_600)
+      timers.fireAll()
+      const stopped = await phone.state(3)
+      expect(stopped.playing).toBe(false)
+      expect(stopped.sleepTimer).toBeUndefined()
+    })
+
+    it('rejects an expired deadline after another device seeks to the same position', async () => {
+      const clock = stoppedClock()
+      const phone = await device('late-seek-phone')
+      const web = await device('late-seek-web')
+      await phone.send(playAlbum())
+      const before = await phone.state(1)
+      await web.send({ type: 'seek', positionMs: before.positionMs })
+      const after = await phone.state(2)
+      expect(after).toMatchObject({ playing: true, anchorAt: before.anchorAt, positionMs: before.positionMs })
+      expect(after.playbackRevision).not.toBe(before.playbackRevision)
+      const timer = { kind: 'time', durationMs: minutes(5), endsAt: clock.now() } as const
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'before-remote-seek', command: { type: 'setSleepTimer', timer }, ...replayGuards(before),
+      })).toEqual({ ok: false, error: 'output_changed' })
+      expect((await getSnapshot(user.id)).state).toEqual(after)
+    })
+
+    it('does not arm a second stop if a timer expires in transit', async () => {
+      const clock = stoppedClock()
+      const timers = manualTimers()
+      const phone = await device('timer-late-phone')
+      const remote = await device('timer-late-remote', { canPlay: false })
+      await phone.send(playAlbum())
+      const timer = { kind: 'time', durationMs: minutes(5), endsAt: clock.now() } as const
+      const command = { type: 'setSleepTimer', timer } as const
+      const guards = replayGuards(await phone.state(1))
+      expect(await remote.socket.emitWithAck('session:command', { commandId: 'late-remote', command, ...guards })).toEqual({ ok: true, version: 1 })
+      const replay = { commandId: 'late', command, ...guards }
+      await phone.socket.emitWithAck('session:command', replay)
+      const stopped = await phone.state(2)
+      expect(stopped.playing).toBe(false)
+      expect(stopped.sleepTimer).toBeUndefined()
+      expect(timers.pending()).toBe(0)
+      await phone.send({ type: 'play' })
+      expect(await phone.socket.emitWithAck('session:command', replay)).toEqual({ ok: true, version: 3 })
+      expect((await getSnapshot(user.id)).state.playing).toBe(true)
     })
 
     it('waits for the rest when woken early, and does nothing for a timer replaced meanwhile', async () => {
@@ -1072,6 +1249,1370 @@ describe('sessions', () => {
         expect(snapshot.state.playing).toBe(false)
         expect(snapshot.state.sleepTimer).toBeUndefined()
       })
+    })
+
+    it('rejects a stale pause even when a timer has been set and cleared since hello', async () => {
+      const phone = await open('timer-rev-phone')
+      const web = await device('timer-rev-web')
+      const initialHello = await phone.hello()
+      expect(initialHello.supportsSleepTimerRevision).toBe(true)
+      expect(initialHello.snapshot.state.sleepTimerRevision).toBeUndefined()
+
+      // Malformed guard values are rejected by schema validation.
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'bad-empty-rev', command: { type: 'pause' }, ifSleepTimerRevision: '',
+      })).toEqual({ ok: false, error: 'invalid_command' })
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'bad-long-rev', command: { type: 'pause' }, ifSleepTimerRevision: 'x'.repeat(65),
+      })).toEqual({ ok: false, error: 'invalid_command' })
+
+      // Explicit null guard succeeds before any sleep timer has ever changed.
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'start-null-rev', command: playAlbum(), ifSleepTimerRevision: null,
+      })).toEqual({ ok: true, version: 1 })
+
+      // Null guard + set/clear race: once a timer is set and cleared, sleepTimer is absent again
+      // but sleepTimerRevision has rotated, so an explicit null guard must reject.
+      expect(await web.send({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: minutes(15) } })).toEqual({ ok: true, version: 2 })
+      const rev1 = (await phone.state(2)).sleepTimerRevision
+      expect(typeof rev1).toBe('string')
+      expect(rev1!.length).toBeGreaterThan(0)
+      expect(rev1!.length).toBeLessThanOrEqual(64)
+
+      expect(await web.send({ type: 'setSleepTimer', timer: null })).toEqual({ ok: true, version: 3 })
+      const rev2 = (await phone.state(3)).sleepTimerRevision
+      expect(typeof rev2).toBe('string')
+      expect(rev2).not.toBe(rev1)
+      expect((await getSnapshot(user.id)).state.sleepTimer).toBeUndefined()
+
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'stale-null-pause', command: { type: 'pause' }, ifSleepTimerRevision: null,
+      })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+      expect((await getSnapshot(user.id)).state.playing).toBe(true)
+    })
+
+    it.each(['track', 'queue', 'time'] as const)('protects an identical %s timer set again by another device', async (kind) => {
+      stoppedClock()
+      const phone = await device('timer-rearm-phone')
+      const web = await device('timer-rearm-web')
+      await phone.send(playAlbum())
+      const timer = kind === 'time' ? { kind, durationMs: minutes(15) } : { kind }
+      await phone.send({ type: 'setSleepTimer', timer }, 'phone-arm')
+      const initial = await web.state(2)
+      expect(initial.sleepTimerCommandId).toBe('phone-arm')
+      const entryId = initial.current!.id
+      const first = initial.sleepTimerRevision!
+      expect(first).toBeTruthy()
+      if (kind !== 'time') {
+        expect(await phone.send({ type: 'setSleepTimer', timer })).toEqual({ ok: true, version: 2 })
+        expect((await getSnapshot(user.id)).state.sleepTimerRevision).toBe(first)
+        expect((await getSnapshot(user.id)).state.sleepTimerCommandId).toBe('phone-arm')
+      }
+
+      await web.send({ type: 'setSleepTimer', timer: null })
+      const cleared = (await phone.state(3)).sleepTimerRevision!
+      expect(cleared).not.toBe(first)
+      await web.send({ type: 'setSleepTimer', timer }, 'web-arm')
+      const rearmed = await phone.state(4)
+      expect(rearmed.sleepTimerCommandId).toBe('web-arm')
+      expect(rearmed.sleepTimer).toEqual(initial.sleepTimer)
+      expect(rearmed.sleepTimerRevision).not.toBe(first)
+      expect(rearmed.sleepTimerRevision).not.toBe(cleared)
+
+      expect(await web.send({ type: 'enqueue', tracks: seeds().slice(0, 1), placement: 'last' }, 'undo-target-rev')).toEqual({ ok: true, version: 5 })
+      await web.state(5)
+      const beforeReject = await getSnapshot(user.id)
+      const statesBefore = web.states().length
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'stale-clear-track', command: { type: 'setSleepTimer', timer: null }, ifSleepTimerRevision: first,
+      })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'stale-pause-track',
+        command: { type: 'pause' },
+        ifPlayback: { activeDeviceId: phone.deviceId, entryId, playing: true },
+        ifSleepTimerRevision: first,
+      })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+      // Composition with ifPlayback: output mismatch reports output_changed before sleep_timer_changed.
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'wrong-output-and-rev',
+        command: { type: 'pause' },
+        ifPlayback: { activeDeviceId: web.deviceId, entryId, playing: true },
+        ifSleepTimerRevision: first,
+      })).toEqual({ ok: false, error: 'output_changed' })
+      expect(await getSnapshot(user.id)).toEqual(beforeReject)
+      expect(web.states()).toHaveLength(statesBefore)
+      // A rejected commandId is not remembered as applied, so re-sending it still rejects,
+      // and prior undo state remains intact.
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'stale-clear-track', command: { type: 'setSleepTimer', timer: null }, ifSleepTimerRevision: first,
+      })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+      expect(await web.send({ type: 'undo', commandId: 'undo-target-rev' })).toEqual({ ok: true, version: 6 })
+      expect((await getSnapshot(user.id)).state.sleepTimerRevision).toBe(rearmed.sleepTimerRevision)
+    })
+
+    it('preserves the timer through reconnects and acknowledges a retry without clearing a replacement', async () => {
+      const clock = stoppedClock()
+      const timers = manualTimers()
+      const phone = await device('timer-rejoin-phone')
+      const web = await device('timer-rejoin-web')
+      await phone.send(playAlbum())
+      await phone.send({ type: 'setSleepTimer', timer: { kind: 'track' } }, 'before-disconnect')
+      const initial = await web.state(2)
+      const entryId = initial.current!.id
+      const revision = initial.sleepTimerRevision!
+      expect(revision).toBeTruthy()
+
+      // Unrelated edits, stopClock and restartClock (+2 versions) preserve sleepTimerRevision.
+      await web.send({ type: 'setVolume', deviceId: phone.deviceId, value: 0.4 })
+      await web.send({ type: 'setRepeat', value: 'all' })
+      await web.send({ type: 'enqueue', tracks: seeds().slice(0, 1), placement: 'last' })
+      const versionBeforeDrop = (await getSnapshot(user.id)).version
+      expect((await getSnapshot(user.id)).state.sleepTimerRevision).toBe(revision)
+
+      clock.advance(4_000)
+      phone.socket.disconnect()
+      await eventually(() => web.lastDevices()?.map((item) => item.id), (ids) => expect(ids).not.toContain(phone.deviceId))
+      const frozen = await web.state(versionBeforeDrop + 1)
+      expect(frozen.stalled).toBe(true)
+      expect(frozen.sleepTimerRevision).toBe(revision)
+
+      clock.advance(2_000)
+      const phoneBack = await open(phone.deviceId)
+      const helloBack = await phoneBack.hello(true, true, { entryId, positionMs: 6_000, at: clock.now() })
+      expect(helloBack.supportsSleepTimerRevision).toBe(true)
+      expect(helloBack.snapshot.version).toBe(versionBeforeDrop + 2)
+      expect(helloBack.snapshot.state.sleepTimerRevision).toBe(revision)
+      expect(helloBack.snapshot.state.sleepTimerCommandId).toBe('before-disconnect')
+
+      // Matching composed guard succeeds after unrelated edits + stopClock/restartClock.
+      const clearCmd = {
+        commandId: 'clear-after-rejoin',
+        command: { type: 'setSleepTimer' as const, timer: null },
+        ifPlayback: { activeDeviceId: phone.deviceId, entryId, playing: true },
+        ifSleepTimerRevision: revision,
+      }
+      const clearedAck = await phoneBack.socket.emitWithAck('session:command', clearCmd)
+      expect(clearedAck).toEqual({ ok: true, version: versionBeforeDrop + 3 })
+      const revAfterClear = (await getSnapshot(user.id)).state.sleepTimerRevision!
+      expect(revAfterClear).not.toBe(revision)
+      expect((await getSnapshot(user.id)).state.sleepTimerCommandId).toBeUndefined()
+      expect((await getSnapshot(user.id)).state.sleepTimerClearedBy).toEqual({ commandId: clearCmd.commandId })
+
+      // Duplicate retry of a succeeded guarded command returns ok after a competing timer mutation
+      // without re-applying or clearing the competing device's newer timer.
+      expect(await web.send({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: minutes(20) } })).toEqual({ ok: true, version: versionBeforeDrop + 4 })
+      const revWebTimer = (await getSnapshot(user.id)).state.sleepTimerRevision!
+      expect(revWebTimer).not.toBe(revAfterClear)
+      expect((await getSnapshot(user.id)).state.sleepTimerClearedBy).toBeUndefined()
+      expect(await phoneBack.socket.emitWithAck('session:command', clearCmd)).toEqual({ ok: true, version: versionBeforeDrop + 4 })
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        sleepTimer: { kind: 'time', durationMs: minutes(20) },
+        sleepTimerRevision: revWebTimer,
+      })
+
+      // Omitted guard remains accepted for existing/legacy clients.
+      expect(await web.send({ type: 'pause' })).toEqual({ ok: true, version: versionBeforeDrop + 5 })
+      expect((await getSnapshot(user.id)).state.sleepTimerRevision).toBe(revWebTimer)
+
+      // Also verify deviceLost preserves sleepTimerRevision.
+      expect(await phoneBack.send({ type: 'play' }, 'resume-before-lost')).toEqual({ ok: true, version: versionBeforeDrop + 6 })
+      await web.state(versionBeforeDrop + 6)
+      phoneBack.socket.disconnect()
+      const stalledAgain = await web.state(versionBeforeDrop + 7)
+      expect(stalledAgain).toMatchObject({ stalled: true, sleepTimerRevision: revWebTimer })
+      timers.fireAll()
+      const lost = await web.state(versionBeforeDrop + 8)
+      expect(lost).toMatchObject({ activeDeviceId: null, playing: false, sleepTimerRevision: revWebTimer })
+    })
+
+    it.each(['track', 'queue'] as const)('invalidates the %s revision when the last song ends', async (kind) => {
+      const host = await device('timer-consume-host')
+      await host.send({ type: 'playTracks', tracks: seeds().slice(0, 1), seed: 1 })
+      await host.send({ type: 'setSleepTimer', timer: { kind } })
+      const initial = await host.state(2)
+      await host.send({ type: 'trackEnded', entryId: initial.current!.id })
+      const afterEnd = await host.state(3)
+      expect(afterEnd.sleepTimer).toBeUndefined()
+      expect(afterEnd.sleepTimerRevision).toBeTruthy()
+      expect(afterEnd.sleepTimerRevision).not.toBe(initial.sleepTimerRevision)
+      expect(afterEnd.sleepTimerClearedBy).toEqual({ expiredRevision: initial.sleepTimerRevision })
+      expect(await host.socket.emitWithAck('session:command', {
+        commandId: 'stale-after-track-end', command: { type: 'pause' }, ifSleepTimerRevision: initial.sleepTimerRevision,
+      })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+    })
+
+    it('rejects a stale clear after the timer expires', async () => {
+      const clock = stoppedClock()
+      const timers = manualTimers()
+      const host = await device('timer-expire-host')
+      const remote = await device('timer-expire-remote', { canPlay: false })
+      await host.send(playAlbum())
+      await host.send({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: minutes(5) } })
+      const revTimed = (await host.state(2)).sleepTimerRevision!
+      clock.advance(minutes(5))
+      timers.fireAll()
+      const afterExpire = await host.state(3)
+      expect(afterExpire.playing).toBe(false)
+      expect(afterExpire.sleepTimer).toBeUndefined()
+      expect(afterExpire.sleepTimerRevision).toBeTruthy()
+      expect(afterExpire.sleepTimerRevision).not.toBe(revTimed)
+      expect(await remote.socket.emitWithAck('session:command', {
+        commandId: 'stale-after-expiry', command: { type: 'setSleepTimer', timer: null }, ifSleepTimerRevision: revTimed,
+      })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+    })
+
+    it('protects a timer chosen by a guest from an older host clear', async () => {
+      const host = await device('timer-guest-host')
+      await host.send(playAlbum())
+      expect(await host.socket.emitWithAck('session:jam', { action: 'start' })).toMatchObject({ ok: true })
+      const joined = await remotes.join({ token: remotes.tokenForHost(user.id) })
+      const guest = remotes.guestFor(joined.guestToken)
+      const revBeforeGuest = (await getSnapshot(user.id)).state.sleepTimerRevision ?? null
+      expect(revBeforeGuest).toBeNull()
+      expect(await guestCommand(guest, { commandId: 'guest-sleep', command: { type: 'setSleepTimer', timer: { kind: 'queue' } } })).toMatchObject({ ok: true })
+      const revAfterGuest = (await getSnapshot(user.id)).state.sleepTimerRevision!
+      expect(revAfterGuest).toBeTruthy()
+      expect((await getSnapshot(user.id)).state.sleepTimerCommandId).toBeUndefined()
+      expect(await host.socket.emitWithAck('session:command', {
+        commandId: 'stale-after-guest', command: { type: 'setSleepTimer', timer: null }, ifSleepTimerRevision: revBeforeGuest,
+      })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+      expect((await getSnapshot(user.id)).state.sleepTimer).toEqual({ kind: 'queue' })
+      await host.send({ type: 'setSleepTimer', timer: { kind: 'track' } }, 'host-arm')
+      expect((await getSnapshot(user.id)).state.sleepTimerCommandId).toBe('host-arm')
+      expect(await guestCommand(guest, { commandId: 'guest-replace', command: { type: 'setSleepTimer', timer: { kind: 'queue' } } })).toMatchObject({ ok: true })
+      expect((await getSnapshot(user.id)).state.sleepTimerCommandId).toBeUndefined()
+    })
+
+    it('keeps the revision on restart until the timer expires offline', async () => {
+      const clock = stoppedClock()
+      const timers = manualTimers()
+      const host = await device('timer-persist-host')
+      await host.send(playAlbum())
+      await host.send({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: minutes(2) } }, 'before-restart')
+      const revPersisted = (await getSnapshot(user.id)).state.sleepTimerRevision!
+      await sessionsModule.stop!()
+      const reloaded = await getSnapshot(user.id)
+      expect(reloaded.state.sleepTimerRevision).toBe(revPersisted)
+      expect(reloaded.state.sleepTimerCommandId).toBe('before-restart')
+
+      await sessionsModule.stop!()
+      clock.advance(minutes(3))
+      await getSnapshot(user.id)
+      timers.fireAll()
+      await eventually(() => getSnapshot(user.id), (snapshot) => {
+        expect(snapshot.state.sleepTimer).toBeUndefined()
+        expect(snapshot.state.sleepTimerRevision).toBeTruthy()
+        expect(snapshot.state.sleepTimerRevision).not.toBe(revPersisted)
+        expect(snapshot.state.sleepTimerCommandId).toBeUndefined()
+        expect(snapshot.state.sleepTimerClearedBy).toEqual({ expiredRevision: revPersisted })
+      })
+      await sessionsModule.stop!()
+      const remote = await device('timer-after-expiry', { canPlay: false })
+      await remote.send({ type: 'setRepeat', value: 'one' })
+      expect((await getSnapshot(user.id)).state.sleepTimerClearedBy).toEqual({ expiredRevision: revPersisted })
+      await remote.send({ type: 'setSleepTimer', timer: null }, 'off-after-expiry')
+      const cleared = await getSnapshot(user.id)
+      expect(cleared.state.sleepTimerClearedBy).toEqual({ commandId: 'off-after-expiry' })
+      // Retrying a lost reply is harmless, but another controller's Off cancels
+      // timer edits that were queued offline on top of the first receipt.
+      await remote.send({ type: 'setSleepTimer', timer: null }, 'off-after-expiry')
+      expect(await getSnapshot(user.id)).toEqual(cleared)
+      const other = await device('other-controller', { canPlay: false })
+      await other.send({ type: 'setSleepTimer', timer: null }, 'other-off')
+      const newer = await getSnapshot(user.id)
+      expect(newer.state.sleepTimerClearedBy).toEqual({ commandId: 'other-off' })
+      expect(newer.state.sleepTimerRevision).not.toBe(cleared.state.sleepTimerRevision)
+      expect(await remote.socket.emitWithAck('session:command', {
+        commandId: 'offline-replacement', command: { type: 'setSleepTimer', timer: { kind: 'time', durationMs: minutes(15) } },
+        ifSleepTimerRevision: cleared.state.sleepTimerRevision,
+      })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+      expect(await getSnapshot(user.id)).toEqual(newer)
+    })
+
+    it('accepts a null guard on a pre-upgrade persisted session without sleepTimerRevision and rotates on change', async () => {
+      const a = await device('device-legacy-rev')
+      await a.send(playAlbum())
+      await a.send({ type: 'setSleepTimer', timer: { kind: 'track' } })
+      await a.state(2)
+      await sessionsModule.stop!()
+
+      // Simulate a pre-upgrade playback_sessions row lacking sleepTimerRevision in JSON.
+      const [row] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+      const raw = row!.state as { state: Record<string, unknown>; [key: string]: unknown }
+      const { sleepTimerRevision: _dropped, ...legacyState } = raw.state
+      await db.update(playbackSessions).set({ state: { ...raw, state: legacyState } }).where(eq(playbackSessions.userId, user.id))
+
+      const peer = await open('device-legacy-rev-2')
+      const hello = await peer.hello()
+      expect(hello.supportsSleepTimerRevision).toBe(true)
+      expect(hello.snapshot.state.sleepTimer).toEqual({ kind: 'track' })
+      expect(hello.snapshot.state.sleepTimerRevision).toBeUndefined()
+
+      expect(await peer.socket.emitWithAck('session:command', {
+        commandId: 'legacy-wrong-rev', command: { type: 'setSleepTimer', timer: null }, ifSleepTimerRevision: 'nonexistent',
+      })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+      expect(await peer.socket.emitWithAck('session:command', {
+        commandId: 'legacy-clear', command: { type: 'setSleepTimer', timer: null }, ifSleepTimerRevision: null,
+      })).toEqual({ ok: true, version: 3 })
+      const rotated = (await getSnapshot(user.id)).state.sleepTimerRevision
+      expect(typeof rotated).toBe('string')
+      expect(await peer.socket.emitWithAck('session:command', {
+        commandId: 'legacy-null-after-rotate', command: { type: 'pause' }, ifSleepTimerRevision: null,
+      })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+    })
+
+    it('rotates sleepTimerRevision on an explicit Off even with no timer or prior marker (pristine, after guest clear, after detach)', async () => {
+      // 1. Pristine session: no timer, no revision, no sleepTimerClearedBy marker.
+      const phone = await device('explicit-off-phone')
+      const web = await device('explicit-off-web')
+      await phone.send(playAlbum())
+      const initial = await web.state(1)
+      expect(initial.sleepTimer).toBeUndefined()
+      expect(initial.sleepTimerRevision).toBeUndefined()
+      expect(initial.sleepTimerClearedBy).toBeUndefined()
+
+      expect(await web.socket.emitWithAck('session:command', {
+        commandId: 'pristine-off', command: { type: 'setSleepTimer', timer: null }, ifSleepTimerRevision: null,
+      })).toEqual({ ok: true, version: 2 })
+      const afterPristineOff = await phone.state(2)
+      // The two sockets can receive the Off broadcast in either order.
+      expect(await web.state(2)).toEqual(afterPristineOff)
+      expect(afterPristineOff.sleepTimer).toBeUndefined()
+      expect(typeof afterPristineOff.sleepTimerRevision).toBe('string')
+      expect(afterPristineOff.sleepTimerClearedBy).toEqual({ commandId: 'pristine-off' })
+      expect(afterPristineOff.playbackRevision).toBe(initial.playbackRevision)
+
+      // An older controller holding the pristine null revision cannot arm a timer or pause over it.
+      const statesBeforeReject = web.states().length
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'stale-arm-over-pristine-off',
+        command: { type: 'setSleepTimer', timer: { kind: 'time', durationMs: minutes(15) } },
+        ifSleepTimerRevision: null,
+      })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'stale-pause-over-pristine-off',
+        command: { type: 'pause' },
+        ifSleepTimerRevision: null,
+      })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+      await web.socket.emitWithAck('session:sync', {})
+      expect(web.states()).toHaveLength(statesBeforeReject)
+      expect((await getSnapshot(user.id)).state).toEqual(afterPristineOff)
+
+      // 2. Guest cleared last: sleepTimerClearedBy is absent (guest command IDs are not exposed).
+      expect(await phone.socket.emitWithAck('session:jam', { action: 'start' })).toMatchObject({ ok: true })
+      const joined = await remotes.join({ token: remotes.tokenForHost(user.id) })
+      const guest = remotes.guestFor(joined.guestToken)
+      await phone.send({ type: 'setSleepTimer', timer: { kind: 'track' } })
+      const armedRev = (await getSnapshot(user.id)).state.sleepTimerRevision!
+      expect(await guestCommand(guest, { commandId: 'guest-clear-1', command: { type: 'setSleepTimer', timer: null } })).toMatchObject({ ok: true })
+      const afterGuestClear = await getSnapshot(user.id)
+      expect(afterGuestClear.state.sleepTimer).toBeUndefined()
+      expect(afterGuestClear.state.sleepTimerRevision).toBeTruthy()
+      expect(afterGuestClear.state.sleepTimerRevision).not.toBe(armedRev)
+      expect(afterGuestClear.state.sleepTimerClearedBy).toBeUndefined()
+
+      // A new host Off after the guest clear rotates again and blocks older revisions from arming over it.
+      expect(await web.socket.emitWithAck('session:command', {
+        commandId: 'host-off-after-guest',
+        command: { type: 'setSleepTimer', timer: null },
+        ifSleepTimerRevision: afterGuestClear.state.sleepTimerRevision,
+      })).toEqual({ ok: true, version: afterGuestClear.version + 1 })
+      const afterHostOff = await phone.state(afterGuestClear.version + 1)
+      expect(afterHostOff.sleepTimer).toBeUndefined()
+      expect(afterHostOff.sleepTimerRevision).not.toBe(afterGuestClear.state.sleepTimerRevision)
+      expect(afterHostOff.sleepTimerClearedBy).toEqual({ commandId: 'host-off-after-guest' })
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'stale-arm-after-guest-clear',
+        command: { type: 'setSleepTimer', timer: { kind: 'queue' } },
+        ifSleepTimerRevision: afterGuestClear.state.sleepTimerRevision,
+      })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+
+      // A guest Off with no timer active also rotates sleepTimerRevision without exposing a guest commandId,
+      // and retrying the same guest commandId remains idempotent.
+      expect(await guestCommand(guest, { commandId: 'guest-clear-2', command: { type: 'setSleepTimer', timer: null } })).toMatchObject({ ok: true })
+      const afterGuestOff2 = await getSnapshot(user.id)
+      expect(afterGuestOff2.state.sleepTimerRevision).not.toBe(afterHostOff.sleepTimerRevision)
+      expect(afterGuestOff2.state.sleepTimerClearedBy).toBeUndefined()
+      expect(await guestCommand(guest, { commandId: 'guest-clear-2', command: { type: 'setSleepTimer', timer: null } })).toMatchObject({ ok: true })
+      expect(await getSnapshot(user.id)).toEqual(afterGuestOff2)
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'stale-arm-after-guest-off-2',
+        command: { type: 'setSleepTimer', timer: { kind: 'track' } },
+        ifSleepTimerRevision: afterHostOff.sleepTimerRevision,
+      })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+
+      // 3. After detach: both parked detached own session and left-behind shared session have no timer and no marker.
+      expect(await phone.socket.emitWithAck('session:jam', { action: 'end' })).toMatchObject({ ok: true })
+      await phone.send({ type: 'setSleepTimer', timer: { kind: 'track' } })
+      const sharedBeforeDetach = await getSnapshot(user.id)
+      const parked = await web.socket.emitWithAck('session:detach', {})
+      expect(parked.ok).toBe(true)
+      if (!parked.ok) throw new Error('expected detach to succeed')
+      const parkedRev = parked.snapshot.state.sleepTimerRevision!
+      expect(parked.snapshot.state.sleepTimer).toBeUndefined()
+      expect(parked.snapshot.state.sleepTimerClearedBy).toBeUndefined()
+      expect(parkedRev).toBeTruthy()
+
+      expect(await web.socket.emitWithAck('session:command', {
+        commandId: 'parked-explicit-off',
+        command: { type: 'setSleepTimer', timer: null },
+        ifSleepTimerRevision: parkedRev,
+      })).toEqual({ ok: true, version: parked.snapshot.version + 1 })
+      const parkedAfterOff = await web.state(parked.snapshot.version + 1)
+      expect(parkedAfterOff.sleepTimerRevision).not.toBe(parkedRev)
+      expect(parkedAfterOff.sleepTimerClearedBy).toEqual({ commandId: 'parked-explicit-off' })
+      expect(await web.socket.emitWithAck('session:command', {
+        commandId: 'stale-arm-parked',
+        command: { type: 'setSleepTimer', timer: { kind: 'queue' } },
+        ifSleepTimerRevision: parkedRev,
+      })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+      // Shared session stayed isolated from web's detached explicit Off.
+      expect((await getSnapshot(user.id)).state.sleepTimerRevision).toBe(sharedBeforeDetach.state.sleepTimerRevision)
+
+      // Active device detaches: leftBehind drops shared's timer with no sleepTimerClearedBy marker.
+      const extra = await device('explicit-off-extra', { canPlay: false })
+      const activeDetached = await phone.socket.emitWithAck('session:detach', {})
+      expect(activeDetached.ok).toBe(true)
+      const sharedLeftBehind = await getSnapshot(user.id)
+      expect(sharedLeftBehind.state.sleepTimer).toBeUndefined()
+      expect(sharedLeftBehind.state.sleepTimerClearedBy).toBeUndefined()
+      const leftBehindRev = sharedLeftBehind.state.sleepTimerRevision!
+
+      expect(await extra.socket.emitWithAck('session:command', {
+        commandId: 'shared-off-after-detach',
+        command: { type: 'setSleepTimer', timer: null },
+        ifSleepTimerRevision: leftBehindRev,
+      })).toEqual({ ok: true, version: sharedLeftBehind.version + 1 })
+      const sharedAfterOff = await extra.state(sharedLeftBehind.version + 1)
+      expect(sharedAfterOff.sleepTimerRevision).not.toBe(leftBehindRev)
+      expect(sharedAfterOff.sleepTimerClearedBy).toEqual({ commandId: 'shared-off-after-detach' })
+      expect(await extra.socket.emitWithAck('session:command', {
+        commandId: 'stale-arm-shared-after-detach',
+        command: { type: 'setSleepTimer', timer: { kind: 'time', durationMs: minutes(10) } },
+        ifSleepTimerRevision: leftBehindRev,
+      })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+    })
+
+    it('does not extend the countdown when the original set is retried after history eviction', async () => {
+      const clock = stoppedClock()
+      const phone = await device('timer-retry-arm')
+      const command = { type: 'setSleepTimer', timer: { kind: 'time', durationMs: minutes(15) } } as const
+      await phone.send(command, 'delayed-arm')
+      for (let i = 0; i < 105; i++) {
+        await runCommand(user.id, phone.deviceId, {
+          commandId: `repeat-${i}`, command: { type: 'setRepeat', value: i % 2 ? 'all' : 'off' },
+        }, reply => expect(reply.ok).toBe(true))
+      }
+      await sessionsModule.stop!()
+      const [row] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+      expect((row!.state as { commandIds: string[] }).commandIds).not.toContain('delayed-arm')
+      const back = await device('timer-retry-back')
+      const before = await getSnapshot(user.id)
+      clock.advance(minutes(2))
+      expect.soft(await back.send(command, 'delayed-arm')).toEqual({ ok: true, version: before.version })
+      expect(await getSnapshot(user.id)).toEqual(before)
+      await back.send(command, 'fresh-arm')
+      expect((await getSnapshot(user.id)).state.sleepTimer).toEqual({ ...command.timer, endsAt: clock.now() + minutes(15) })
+    })
+
+    it('recognizes retries of the active host sleep timer receipt even after >100 unrelated edits and restart', async () => {
+      const clock = stoppedClock()
+      const phone = await device('receipt-retry-phone')
+      const web = await device('receipt-retry-web')
+      await phone.send(playAlbum())
+      await phone.send({ type: 'setSleepTimer', timer: { kind: 'track' } })
+      const armed = await web.state(2)
+      const revBeforeOff = armed.sleepTimerRevision!
+
+      const offEnvelope = {
+        commandId: 'evicted-host-off',
+        command: { type: 'setSleepTimer' as const, timer: null },
+        ifSleepTimerRevision: revBeforeOff,
+      }
+      expect(await phone.socket.emitWithAck('session:command', offEnvelope)).toEqual({ ok: true, version: 3 })
+      const afterOff = await web.state(3)
+      const revAfterOff = afterOff.sleepTimerRevision!
+      expect(afterOff.sleepTimerClearedBy).toEqual({ commandId: 'evicted-host-off' })
+      expect(revAfterOff).not.toBe(revBeforeOff)
+
+      const restartServer = async (...peers: Peer[]) => {
+        for (const peer of peers) peer.socket.disconnect()
+        await eventually(async () => (await get('/me/devices')).json().items, (items) => expect(items).toHaveLength(0))
+        await sessionsModule.stop!()
+      }
+
+      // Apply >100 unrelated edits so persisted commandIds (capped at 100) evict 'evicted-host-off'.
+      for (let i = 0; i < 105; i += 1) {
+        let reply: CommandAck | undefined
+        await runCommand(user.id, web.deviceId, {
+          commandId: `unrelated-${i}`,
+          command: { type: 'setRepeat', value: i % 2 === 0 ? 'all' : 'off' },
+        }, (ack) => { reply = ack })
+        expect(reply?.ok).toBe(true)
+      }
+      await restartServer(phone, web)
+
+      // Confirm 'evicted-host-off' is no longer in stored commandIds while sleepTimerClearedBy still holds it.
+      const [storedRow] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+      const storedPayload = storedRow!.state as { commandIds?: string[]; state: SessionState }
+      expect(storedPayload.commandIds).not.toContain('evicted-host-off')
+      expect(storedPayload.state.sleepTimerClearedBy).toEqual({ commandId: 'evicted-host-off' })
+
+      const phoneBack = await device(phone.deviceId)
+      const webBack = await device(web.deviceId)
+      const beforeRetry = await getSnapshot(user.id)
+      const statesBefore = webBack.states().length
+
+      // Retrying the original guarded envelope (even with stale ifPlayback) and an unguarded retry
+      // both succeed without rotating sleepTimerRevision or broadcasting.
+      expect(await phoneBack.socket.emitWithAck('session:command', offEnvelope)).toEqual({ ok: true, version: beforeRetry.version })
+      expect(await phoneBack.socket.emitWithAck('session:command', {
+        ...offEnvelope,
+        ifPlayback: { activeDeviceId: web.deviceId, entryId: 'stale-entry', revision: 'stale-rev' },
+      })).toEqual({ ok: true, version: beforeRetry.version })
+      expect(await phoneBack.socket.emitWithAck('session:command', {
+        commandId: 'evicted-host-off',
+        command: { type: 'setSleepTimer', timer: null },
+      })).toEqual({ ok: true, version: beforeRetry.version })
+      // A different commandId carrying the old revision is still rejected by the guard.
+      expect(await phoneBack.socket.emitWithAck('session:command', {
+        commandId: 'other-stale-off',
+        command: { type: 'setSleepTimer', timer: null },
+        ifSleepTimerRevision: revBeforeOff,
+      })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+      expect(await getSnapshot(user.id)).toEqual(beforeRetry)
+      expect((await getSnapshot(user.id)).state.sleepTimerRevision).toBe(revAfterOff)
+      expect(webBack.states()).toHaveLength(statesBefore)
+
+      // A guest using the same raw string as the host receipt is scoped by guest ID and supersedes the host Off
+      // without exposing guest command IDs to hosts.
+      expect(await phoneBack.socket.emitWithAck('session:jam', { action: 'start' })).toMatchObject({ ok: true })
+      const joined = await remotes.join({ token: remotes.tokenForHost(user.id) })
+      const guest = remotes.guestFor(joined.guestToken)
+      expect(await guestCommand(guest, { commandId: 'evicted-host-off', command: { type: 'setSleepTimer', timer: null } })).toMatchObject({ ok: true })
+      const afterGuestSupersede = await getSnapshot(user.id)
+      expect(afterGuestSupersede.state.sleepTimerRevision).not.toBe(revAfterOff)
+      expect(afterGuestSupersede.state.sleepTimerClearedBy).toBeUndefined()
+
+      // Once superseded after eviction, the old guarded host receipt rejects with sleep_timer_changed (bounded idempotency).
+      expect(await phoneBack.socket.emitWithAck('session:command', offEnvelope)).toEqual({ ok: false, error: 'sleep_timer_changed' })
+      expect(await phoneBack.socket.emitWithAck('session:jam', { action: 'end' })).toMatchObject({ ok: true })
+
+      // Active expired-in-transit host receipt is also recognized after >100 unrelated edits + restart,
+      // even after playback has resumed, without pausing again or rotating sleepTimerRevision.
+      const beforeExpired = (await getSnapshot(user.id)).state
+      const expiredReplay = {
+        commandId: 'evicted-expired-replay',
+        command: { type: 'setSleepTimer' as const, timer: { kind: 'time' as const, durationMs: minutes(5), endsAt: clock.now() } },
+        ...replayGuards(beforeExpired),
+      }
+      expect(await phoneBack.socket.emitWithAck('session:command', expiredReplay)).toMatchObject({ ok: true })
+      const afterExpired = await getSnapshot(user.id)
+      expect(afterExpired.state.playing).toBe(false)
+      expect(afterExpired.state.sleepTimerClearedBy).toEqual({ commandId: 'evicted-expired-replay' })
+      const revAfterExpired = afterExpired.state.sleepTimerRevision!
+
+      await phoneBack.send({ type: 'play' })
+      for (let i = 0; i < 105; i += 1) {
+        let reply: CommandAck | undefined
+        await runCommand(user.id, webBack.deviceId, {
+          commandId: `unrelated-expired-${i}`,
+          command: { type: 'setRepeat', value: i % 2 === 0 ? 'one' : 'off' },
+        }, (ack) => { reply = ack })
+        expect(reply?.ok).toBe(true)
+      }
+      await restartServer(phoneBack, webBack)
+
+      const phoneReloaded = await device(phone.deviceId)
+      const webReloaded = await device(web.deviceId)
+      const beforeExpiredRetry = await getSnapshot(user.id)
+      const statesBeforeExpiredRetry = webReloaded.states().length
+      expect(beforeExpiredRetry.state.playing).toBe(true)
+      expect(await phoneReloaded.socket.emitWithAck('session:command', expiredReplay)).toEqual({ ok: true, version: beforeExpiredRetry.version })
+      expect(await getSnapshot(user.id)).toEqual(beforeExpiredRetry)
+      expect((await getSnapshot(user.id)).state.sleepTimerRevision).toBe(revAfterExpired)
+      expect(webReloaded.states()).toHaveLength(statesBeforeExpiredRetry)
+
+      // A different command reusing the evicted receipt ID is NOT falsely deduplicated as a sleep receipt retry.
+      expect(await phoneReloaded.socket.emitWithAck('session:command', {
+        commandId: 'evicted-expired-replay',
+        command: { type: 'pause' },
+      })).toEqual({ ok: true, version: beforeExpiredRetry.version + 1 })
+      expect((await getSnapshot(user.id)).state.playing).toBe(false)
+      expect((await getSnapshot(user.id)).state.sleepTimerRevision).toBe(revAfterExpired)
+
+      // Detached session receipt isolation after >100 edits + restart.
+      const detachedMove = await webReloaded.socket.emitWithAck('session:detach', {})
+      expect(detachedMove.ok).toBe(true)
+      if (!detachedMove.ok) throw new Error('expected detach to succeed')
+      const detachedRevBefore = detachedMove.snapshot.state.sleepTimerRevision!
+      const detachedOff = {
+        commandId: 'detached-evicted-off',
+        command: { type: 'setSleepTimer' as const, timer: null },
+        ifSleepTimerRevision: detachedRevBefore,
+      }
+      expect(await webReloaded.socket.emitWithAck('session:command', detachedOff)).toEqual({ ok: true, version: detachedMove.snapshot.version + 1 })
+      const detachedAfterOff = await webReloaded.state(detachedMove.snapshot.version + 1)
+      const detachedRevAfter = detachedAfterOff.sleepTimerRevision!
+      expect(detachedAfterOff.sleepTimerClearedBy).toEqual({ commandId: 'detached-evicted-off' })
+      for (let i = 0; i < 105; i += 1) {
+        let reply: CommandAck | undefined
+        await runCommand(user.id, webReloaded.deviceId, {
+          commandId: `detached-unrelated-${i}`,
+          command: { type: 'setRepeat', value: i % 2 === 0 ? 'all' : 'off' },
+        }, (ack) => { reply = ack })
+        expect(reply?.ok).toBe(true)
+      }
+      await restartServer(phoneReloaded, webReloaded)
+
+      const [storedDetached] = await db.select().from(detachedSessions).where(eq(detachedSessions.userId, user.id))
+      const storedDetachedPayload = storedDetached!.state as { commandIds?: string[]; state: SessionState }
+      expect(storedDetachedPayload.commandIds).not.toContain('detached-evicted-off')
+      expect(storedDetachedPayload.state.sleepTimerClearedBy).toEqual({ commandId: 'detached-evicted-off' })
+
+      const webOwnReloaded = await open(web.deviceId)
+      const ownHello: SessionHelloAck = await webOwnReloaded.socket.emitWithAck('session:hello', {
+        device: { id: web.deviceId, name: `Device ${web.deviceId}`, kind: 'web' }, canPlay: true, detached: true, prepareHandoff: true,
+      })
+      expect(ownHello.snapshot.scope).toEqual({ type: 'device', deviceId: web.deviceId })
+      expect(ownHello.snapshot.state.sleepTimerRevision).toBe(detachedRevAfter)
+      const ownStatesBefore = webOwnReloaded.states().length
+      expect(await webOwnReloaded.socket.emitWithAck('session:command', detachedOff)).toEqual({ ok: true, version: ownHello.snapshot.version })
+      expect(webOwnReloaded.states()).toHaveLength(ownStatesBefore)
+      const ownHelloCheck: SessionHelloAck = await webOwnReloaded.socket.emitWithAck('session:hello', {
+        device: { id: web.deviceId, name: `Device ${web.deviceId}`, kind: 'web' }, canPlay: true, detached: true, prepareHandoff: true,
+      })
+      expect(ownHelloCheck.snapshot.state.sleepTimerRevision).toBe(detachedRevAfter)
+
+      // The same commandId on the shared session is NOT matched against the detached session's receipt.
+      const phoneSharedReloaded = await device(phone.deviceId)
+      const sharedBeforeSameId = await getSnapshot(user.id)
+      expect(await phoneSharedReloaded.socket.emitWithAck('session:command', {
+        commandId: 'detached-evicted-off',
+        command: { type: 'setSleepTimer', timer: null },
+      })).toEqual({ ok: true, version: sharedBeforeSameId.version + 1 })
+      expect((await getSnapshot(user.id)).state.sleepTimerRevision).not.toBe(sharedBeforeSameId.state.sleepTimerRevision)
+    })
+  })
+
+  describe('playbackRevision', () => {
+    const minutes = (n: number) => n * 60_000
+
+    it('distinguishes disconnected countdown expiry and harmless edits from a same-position remote seek', async () => {
+      const clock = stoppedClock()
+      const timers = manualTimers()
+      const phone = await open('play-rev-phone')
+      const web = await device('play-rev-web')
+      const initialHello = await phone.hello()
+      expect(initialHello.supportsPlaybackRevision).toBe(true)
+      expect(initialHello.snapshot.state.playbackRevision).toBeUndefined()
+
+      // Malformed guard values are rejected by schema validation.
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'bad-empty-play-rev',
+        command: { type: 'pause' },
+        ifPlayback: { activeDeviceId: null, entryId: null, revision: '' },
+      })).toEqual({ ok: false, error: 'invalid_command' })
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'bad-long-play-rev',
+        command: { type: 'pause' },
+        ifPlayback: { activeDeviceId: null, entryId: null, revision: 'p'.repeat(65) },
+      })).toEqual({ ok: false, error: 'invalid_command' })
+
+      // Explicit null guard matches an untouched session before any playback change.
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'start-null-play-rev',
+        command: playAlbum(),
+        ifPlayback: { activeDeviceId: null, entryId: null, revision: null },
+      })).toEqual({ ok: true, version: 1 })
+      const started = await web.state(1)
+      const rev1 = started.playbackRevision!
+      expect(typeof rev1).toBe('string')
+      expect(rev1.length).toBeGreaterThan(0)
+      expect(rev1.length).toBeLessThanOrEqual(64)
+
+      // Arming a timed sleep timer preserves an existing playbackRevision.
+      await phone.send({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: minutes(5) } })
+      const armed = await web.state(2)
+      expect(armed.playbackRevision).toBe(rev1)
+      const sleepRev1 = armed.sleepTimerRevision!
+
+      // Phone disconnects while playing; freeze -> harmless remote edits -> natural timer expiry -> grace deviceLost
+      // all advance version while preserving playbackRevision.
+      clock.advance(4_000)
+      phone.socket.disconnect()
+      await eventually(() => web.lastDevices()?.map((item) => item.id), (ids) => expect(ids).not.toContain(phone.deviceId))
+      const frozen = await web.state(3)
+      expect(frozen).toMatchObject({ stalled: true, playbackRevision: rev1 })
+
+      await web.send({ type: 'setVolume', deviceId: phone.deviceId, value: 0.4 })
+      await web.send({ type: 'setRepeat', value: 'all' })
+      await web.send({ type: 'setShuffle', value: true, seed: 7 })
+      await web.send({ type: 'setAutoplay', value: false })
+      await web.send({ type: 'enqueue', tracks: seeds().slice(0, 1), placement: 'last' }, 'harmless-enq')
+      await web.send({ type: 'undo', commandId: 'harmless-enq' })
+      expect((await getSnapshot(user.id)).state.playbackRevision).toBe(rev1)
+
+      // Natural timer expiry and automatic grace deviceLost both preserve playbackRevision.
+      clock.advance(minutes(5))
+      timers.fireAll()
+      await eventually(() => getSnapshot(user.id), (snapshot) => {
+        expect(snapshot.state).toMatchObject({
+          activeDeviceId: null,
+          playing: false,
+          playbackRevision: rev1,
+          sleepTimerClearedBy: { expiredRevision: sleepRev1 },
+        })
+        expect(snapshot.state.sleepTimer).toBeUndefined()
+      })
+      const released = await getSnapshot(user.id)
+      const entryId = released.state.current!.id
+
+      // Reconnecting client can still pass ifPlayback.revision === rev1 after freeze -> expiry -> grace release.
+      const phoneBack = await device(phone.deviceId)
+      const sameClock = {
+        activeDeviceId: null,
+        entryId,
+        trackId: released.state.current!.trackId,
+        playing: false,
+        anchorAt: released.state.anchorAt,
+        positionMs: released.state.positionMs,
+        revision: rev1,
+      }
+      // Remote performs an explicit same-position seek at the exact same timestamp and position.
+      // Every visible playback field stays identical, yet playbackRevision rotates.
+      await web.send({ type: 'seek', positionMs: released.state.positionMs })
+      const afterSamePosSeek = await getSnapshot(user.id)
+      await web.state(afterSamePosSeek.version)
+      expect(afterSamePosSeek.state).toMatchObject({
+        activeDeviceId: null,
+        playing: false,
+        anchorAt: released.state.anchorAt,
+        positionMs: released.state.positionMs,
+        sleepTimerClearedBy: { expiredRevision: sleepRev1 },
+      })
+      const rev2 = afterSamePosSeek.state.playbackRevision!
+      expect(rev2).toBeTruthy()
+      expect(rev2).not.toBe(rev1)
+
+      // Stale revision is rejected with output_changed even though activeDeviceId, entryId,
+      // trackId, playing, anchorAt and positionMs all still match, and rejected commandIds are not remembered.
+      const statesBefore = web.states().length
+      expect(await phoneBack.socket.emitWithAck('session:command', {
+        commandId: 'stale-after-same-pos-seek',
+        command: { type: 'seek', positionMs: 1_000 },
+        ifPlayback: sameClock,
+        ifSleepTimerRevision: 'wrong-timer-rev',
+      })).toEqual({ ok: false, error: 'output_changed' })
+      expect(await phoneBack.socket.emitWithAck('session:command', {
+        commandId: 'stale-after-same-pos-seek',
+        command: { type: 'seek', positionMs: 1_000 },
+        ifPlayback: sameClock,
+      })).toEqual({ ok: false, error: 'output_changed' })
+      expect(await getSnapshot(user.id)).toEqual(afterSamePosSeek)
+      expect(web.states()).toHaveLength(statesBefore)
+
+      // Matching revision succeeds, and duplicate retry after a later rotation stays idempotent.
+      const guarded = {
+        commandId: 'accepted-with-rev2',
+        command: { type: 'seek' as const, positionMs: 9_000 },
+        ifPlayback: { ...sameClock, revision: rev2 },
+      }
+      expect(await phoneBack.socket.emitWithAck('session:command', guarded)).toEqual({ ok: true, version: afterSamePosSeek.version + 1 })
+      const rev3 = (await getSnapshot(user.id)).state.playbackRevision!
+      expect(rev3).not.toBe(rev2)
+      await web.send({ type: 'pause' })
+      await web.send({ type: 'play' })
+      const afterPlay = await getSnapshot(user.id)
+      expect(afterPlay.state.playbackRevision).not.toBe(rev3)
+      expect(await phoneBack.socket.emitWithAck('session:command', guarded)).toEqual({ ok: true, version: afterPlay.version })
+      expect((await getSnapshot(user.id)).state.positionMs).toBe(afterPlay.state.positionMs)
+    })
+
+    it('rotates on deliberate playback and scope changes and preserves on reports, clock restarts, metadata and queue edits', async () => {
+      const clock = stoppedClock()
+      const timers = manualTimers()
+      const phone = await device('play-rev-matrix-phone', { prepareHandoff: true })
+      const web = await open('play-rev-matrix-web')
+      await web.hello(true, true)
+
+      const revOf = async () => (await getSnapshot(user.id)).state.playbackRevision!
+
+      await phone.send(playAlbum())
+      let rev = await revOf()
+      const expectRotated = async () => {
+        const next = await revOf()
+        expect(next).toBeTruthy()
+        expect(next).not.toBe(rev)
+        rev = next
+      }
+      const expectPreserved = async () => {
+        expect(await revOf()).toBe(rev)
+      }
+
+      // Deliberate playback actions rotate.
+      await phone.send({ type: 'pause' })
+      await expectRotated()
+      await phone.send({ type: 'play' })
+      await expectRotated()
+      await phone.send({ type: 'seek', positionMs: 0 })
+      await expectRotated()
+      await phone.send({ type: 'previous' }) // restart at position 0
+      await expectRotated()
+      await phone.send({ type: 'setRate', rate: 1.25 })
+      await expectRotated()
+      await phone.send({ type: 'next' })
+      await expectRotated()
+      const queueEntryId = (await getSnapshot(user.id)).queue.queue[0]!.id
+      await phone.send({ type: 'playQueueEntry', entryId: queueEntryId })
+      await expectRotated()
+      await phone.send({ type: 'transfer', deviceId: web.deviceId })
+      await expectRotated()
+      await controlPlayback(user.id, { type: 'previous' })
+      await expectRotated()
+      await controlPlayback(user.id, { type: 'volume', value: 0.6 })
+      await expectPreserved()
+
+      // Confirmed handoff rotates.
+      const handoffPromise = web.socket.emitWithAck('session:handoff', {
+        deviceId: phone.deviceId, deadlineAt: clock.now() + 10_000, id: 'rev-handoff',
+      })
+      await eventually(() => phone.events('session:handoffPrepare').length, (count) => expect(count).toBeGreaterThan(0))
+      const prepare = phone.events('session:handoffPrepare').at(-1) as SessionHandoffPrepare
+      phone.socket.emit('session:report', { entryId: prepare.entry.id, status: 'playing', positionMs: 0, at: clock.now(), handoffId: 'rev-handoff' })
+      expect(await handoffPromise).toMatchObject({ ok: true })
+      await expectRotated()
+
+      // Reports (drift / buffering), freeze / restartClock, and queue/metadata edits preserve.
+      const current = (await getSnapshot(user.id)).state.current!
+      phone.socket.emit('session:report', { entryId: current.id, status: 'buffering', positionMs: 5_000, at: clock.now() })
+      await eventually(() => getSnapshot(user.id), (snapshot) => expect(snapshot.state.stalled).toBe(true))
+      await expectPreserved()
+      phone.socket.emit('session:report', { entryId: current.id, status: 'playing', positionMs: 7_500, at: clock.now() })
+      await eventually(() => getSnapshot(user.id), (snapshot) => expect(snapshot.state.stalled).toBe(false))
+      await expectPreserved()
+
+      clock.advance(2_000)
+      phone.socket.disconnect()
+      await eventually(() => getSnapshot(user.id), (snapshot) => expect(snapshot.state.stalled).toBe(true))
+      await expectPreserved()
+      const phoneRejoined = await open(phone.deviceId)
+      const rejoinHello = await phoneRejoined.hello(true, true, { entryId: current.id, positionMs: 9_500, at: clock.now() })
+      expect(rejoinHello.restartedFromAnchorAt).toBeDefined()
+      expect(rejoinHello.snapshot.state.playbackRevision).toBe(rev)
+
+      await web.send({ type: 'continueFrom', tracks: seeds(), index: 2, seed: 1, context: { type: 'album', id: album.albumId, title: 'Album' } })
+      await expectPreserved()
+      await web.send({ type: 'enqueue', tracks: seeds().slice(0, 2), placement: 'last' })
+      const manualId = (await getSnapshot(user.id)).queue.manual[0]!.id
+      await web.send({ type: 'moveInQueue', entryId: manualId, toIndex: 1 })
+      await web.send({ type: 'removeFromQueue', entryId: manualId })
+      await web.send({ type: 'clearQueue' })
+      await web.send({ type: 'clearHistory' })
+      await expectPreserved()
+
+      // trackEnded rotates.
+      await phoneRejoined.send({ type: 'trackEnded', entryId: (await getSnapshot(user.id)).state.current!.id }, 'rejoined-track-ended')
+      await expectRotated()
+
+      // Consumed late timer expiry preserves playbackRevision while rotating sleepTimerRevision.
+      const beforeConsumed = (await getSnapshot(user.id)).state
+      const lateGuards = replayGuards(beforeConsumed)
+      expect(await phoneRejoined.socket.emitWithAck('session:command', {
+        commandId: 'consumed-preserves-play-rev',
+        command: { type: 'setSleepTimer', timer: { kind: 'time', durationMs: minutes(5), endsAt: clock.now() } },
+        ...lateGuards,
+      })).toMatchObject({ ok: true })
+      await expectPreserved()
+
+      // Jam: guest join/volume preserve, guest playback and jam away-takeover rotate.
+      await phoneRejoined.send({ type: 'play' }, 'rejoined-play')
+      await expectRotated()
+      expect(await phoneRejoined.socket.emitWithAck('session:jam', { action: 'start' })).toMatchObject({ ok: true })
+      await expectPreserved()
+      const joined = await remotes.join({ token: remotes.tokenForHost(user.id) })
+      await expectPreserved()
+      const guest = remotes.guestFor(joined.guestToken)
+      expect(await guestCommand(guest, { commandId: 'guest-vol', command: { type: 'setVolume', value: 0.5 } })).toMatchObject({ ok: true })
+      await expectPreserved()
+      expect(await guestCommand(guest, { commandId: 'guest-seek', command: { type: 'seek', positionMs: 0 } })).toMatchObject({ ok: true })
+      await expectRotated()
+      expect(await phoneRejoined.socket.emitWithAck('session:jam', { action: 'end' })).toMatchObject({ ok: true })
+      await expectPreserved()
+
+      // Jam start taking over an away device rotates playbackRevision.
+      phoneRejoined.socket.disconnect()
+      await eventually(() => getSnapshot(user.id), (snapshot) => expect(snapshot.state.stalled).toBe(true))
+      await expectPreserved()
+      expect(await web.socket.emitWithAck('session:jam', { action: 'start' })).toMatchObject({ ok: true })
+      await expectRotated()
+      expect(await web.socket.emitWithAck('session:jam', { action: 'end' })).toMatchObject({ ok: true })
+
+      // Subsonic replaceQueue rotates playbackRevision.
+      await replaceQueue(user.id, { trackIds: album.tracks.map((track) => track.recordingId), positionMs: 1_000 })
+      await expectRotated()
+      timers.fireAll()
+    })
+
+    it('preserves playbackRevision across preparing-to-ready and catalog track metadata updates', async () => {
+      const partial = await createAlbum({ owned: [0], tracks: [{ title: 'Ready', durationMs: 120_000 }, { title: 'OnDemand', durationMs: 180_000 }] })
+      const onDemandId = partial.tracks[1]!.recordingId
+      onDemand.add(onDemandId)
+      const phone = await device('play-rev-meta-phone')
+      await phone.send({
+        type: 'playTracks',
+        tracks: partial.tracks.map((track) => ({ trackId: track.recordingId, albumId: partial.albumId, durationMs: 120_000 })),
+        startIndex: 1,
+        seed: 1,
+      })
+      const preparing = (await getSnapshot(user.id)).state
+      expect(preparing.current?.state).toBe('preparing')
+      const rev = preparing.playbackRevision!
+      expect(rev).toBeTruthy()
+
+      await markRecordingReady(onDemandId)
+      const ready = (await getSnapshot(user.id)).state
+      expect(ready.current?.state).toBe('ready')
+      expect(ready.playbackRevision).toBe(rev)
+
+      // Recording merge / catalog duration update preserves playbackRevision.
+      const survivor = await createAlbum({ owned: [0], tracks: [{ title: 'Merged', durationMs: 150_000 }] })
+      await mergeRecording(onDemandId, survivor.tracks[0]!.recordingId)
+      await sessionsModule.stop!()
+      const reloaded = (await getSnapshot(user.id)).state
+      expect(reloaded.current?.trackId).toBe(survivor.tracks[0]!.recordingId)
+      expect(reloaded.playbackRevision).toBe(rev)
+    })
+
+    it('initializes playbackRevision on the first timed countdown of a legacy session and preserves proof across shutdown', async () => {
+      const clock = stoppedClock()
+      const timers = manualTimers()
+      const a = await device('play-rev-legacy-a')
+      await a.send(playAlbum())
+      await a.state(1)
+      a.socket.disconnect()
+      await sessionsModule.stop!()
+
+      // Simulate a pre-upgrade playback_sessions row lacking playbackRevision.
+      const [row] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+      const raw = row!.state as { state: Record<string, unknown>; [key: string]: unknown }
+      const { playbackRevision: _dropped, ...legacyState } = raw.state
+      await db.update(playbackSessions).set({ state: { ...raw, state: legacyState } }).where(eq(playbackSessions.userId, user.id))
+
+      const phone = await open('play-rev-legacy-a')
+      const hello = await phone.hello()
+      expect(hello.snapshot.state.playbackRevision).toBeUndefined()
+      const entryId = hello.snapshot.state.current!.id
+
+      // Legacy null guard matches and omitted revision stays compatible.
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'legacy-wrong-play-rev',
+        command: { type: 'setRepeat', value: 'one' },
+        ifPlayback: { activeDeviceId: phone.deviceId, entryId, revision: 'nonexistent' },
+      })).toEqual({ ok: false, error: 'output_changed' })
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'legacy-null-repeat',
+        command: { type: 'setRepeat', value: 'one' },
+        ifPlayback: { activeDeviceId: phone.deviceId, entryId, revision: null },
+      })).toMatchObject({ ok: true })
+      expect((await getSnapshot(user.id)).state.playbackRevision).toBeUndefined()
+
+      // First timed countdown initializes playbackRevision even on legacy state.
+      expect(await phone.send({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: minutes(2) } }, 'legacy-first-timed')).toMatchObject({ ok: true })
+      const armed = (await getSnapshot(user.id)).state
+      expect(armed.sleepTimer).toEqual({ kind: 'time', durationMs: minutes(2), endsAt: clock.now() + minutes(2) })
+      const firstRev = armed.playbackRevision!
+      const sleepRev = armed.sleepTimerRevision!
+      expect(typeof firstRev).toBe('string')
+      expect(typeof sleepRev).toBe('string')
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: 'legacy-null-after-timed',
+        command: { type: 'pause' },
+        ifPlayback: { activeDeviceId: phone.deviceId, entryId, revision: null },
+      })).toEqual({ ok: false, error: 'output_changed' })
+
+      // Survives shutdown, offline expiry and grace release with clear/expired proof intact.
+      phone.socket.disconnect()
+      await sessionsModule.stop!()
+      const reloadedBefore = await getSnapshot(user.id)
+      expect(reloadedBefore.state.playbackRevision).toBe(firstRev)
+
+      await sessionsModule.stop!()
+      clock.advance(minutes(3))
+      await getSnapshot(user.id)
+      timers.fireAll()
+      await eventually(() => getSnapshot(user.id), (snapshot) => {
+        expect(snapshot.state).toMatchObject({
+          activeDeviceId: null,
+          playing: false,
+          playbackRevision: firstRev,
+          sleepTimerClearedBy: { expiredRevision: sleepRev },
+        })
+        expect(snapshot.state.sleepTimer).toBeUndefined()
+      })
+
+      // Explicit Off after expiry keeps playbackRevision while updating sleepTimerClearedBy proof.
+      const remote = await device('play-rev-legacy-remote', { canPlay: false })
+      await remote.send({ type: 'setSleepTimer', timer: null }, 'legacy-explicit-off')
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playbackRevision: firstRev,
+        sleepTimerClearedBy: { commandId: 'legacy-explicit-off' },
+      })
+    })
+
+    it('identifies a reclaimed output only until a later playback change, even when retrying a lost reply', async () => {
+      const clock = stoppedClock()
+      const timers = manualTimers()
+      const phone = await device('reclaim-phone')
+      const web = await device('reclaim-web')
+      await phone.send(playAlbum())
+      clock.advance(1_000)
+      phone.socket.disconnect()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.stalled).toBe(true))
+      clock.advance(30_000)
+      timers.fireAll()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.activeDeviceId).toBeNull())
+
+      const sender = await device(phone.deviceId)
+      const transfer = { type: 'transfer', deviceId: phone.deviceId, play: true } as const
+      await sender.send(transfer, 'reclaim')
+      await web.send({ type: 'setRepeat', value: 'all' })
+      // The first socket is still present. The second has never seen the transfer reply.
+      const second = await open(phone.deviceId)
+      const { snapshot } = await second.hello()
+      expect(snapshot.state).toMatchObject({
+        activeDeviceId: phone.deviceId, playing: true, positionMs: 1_000, lastTransferCommandId: 'reclaim',
+      })
+      await web.send({ type: 'seek', positionMs: snapshot.state.positionMs })
+      const changed = await getSnapshot(user.id)
+      expect(changed.state.playbackRevision).not.toBe(snapshot.state.playbackRevision)
+      expect(changed.state.lastTransferCommandId).toBeUndefined()
+      expect(await second.send(transfer, 'reclaim')).toEqual({ ok: true, version: changed.version })
+      expect(await getSnapshot(user.id)).toEqual(changed)
+    })
+
+    it('preserves playbackRevision and lastTransferCommandId on automatic jam presence return after grace, and rejects stale replays after an intervening seek', async () => {
+      const clock = stoppedClock()
+      const timers = manualTimers()
+      const phone = await device('jam-return-phone')
+      const web = await device('jam-return-web')
+      await phone.send(playAlbum())
+      expect(await phone.socket.emitWithAck('session:jam', { action: 'start' })).toMatchObject({ ok: true })
+      const joined = await remotes.join({ token: remotes.tokenForHost(user.id) })
+      const guest = remotes.guestFor(joined.guestToken)
+
+      // First grace release so the host establishes a self-transfer proof inside the jam.
+      clock.advance(1_000)
+      phone.socket.disconnect()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.stalled).toBe(true))
+      clock.advance(30_000)
+      timers.fireAll()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.activeDeviceId).toBeNull())
+
+      const sender = await device(phone.deviceId)
+      const transfer = { type: 'transfer', deviceId: phone.deviceId, play: true } as const
+      await sender.send(transfer, 'reclaim-1')
+      const afterReclaim = (await getSnapshot(user.id)).state
+      const rev1 = afterReclaim.playbackRevision!
+      expect(afterReclaim).toMatchObject({
+        activeDeviceId: phone.deviceId,
+        playing: true,
+        lastTransferCommandId: 'reclaim-1',
+      })
+
+      // Host drops before seeing the reply; non-playback edits and grace expiry preserve proof.
+      clock.advance(1_500)
+      sender.socket.disconnect()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.stalled).toBe(true))
+      await web.send({ type: 'setRepeat', value: 'all' })
+      await remotes.join({ token: remotes.tokenForHost(user.id) })
+      clock.advance(30_000)
+      timers.fireAll()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.activeDeviceId).toBeNull())
+      const lost1 = await getSnapshot(user.id)
+      expect(lost1.state).toMatchObject({
+        activeDeviceId: null,
+        playing: false,
+        positionMs: 2_500,
+        playbackRevision: rev1,
+        lastTransferCommandId: 'reclaim-1',
+      })
+
+      // Real socket hello after grace automatically reattaches the same paused host output
+      // without rotating playbackRevision or clearing lastTransferCommandId.
+      const returned = await open(phone.deviceId)
+      const hello1 = await returned.hello()
+      expect(hello1.snapshot.state).toMatchObject({
+        activeDeviceId: phone.deviceId,
+        playing: false,
+        positionMs: 2_500,
+        anchorAt: lost1.state.anchorAt,
+        playbackRevision: rev1,
+        lastTransferCommandId: 'reclaim-1',
+      })
+      // Retrying the lost self-transfer stays deduplicated and does not restart playback.
+      expect(await returned.send(transfer, 'reclaim-1')).toEqual({ ok: true, version: hello1.snapshot.version })
+      expect((await getSnapshot(user.id)).state).toEqual(hello1.snapshot.state)
+
+      // A guarded follow-up against rev1 succeeds on the reattached paused output.
+      expect(await returned.socket.emitWithAck('session:command', {
+        commandId: 'guarded-after-jam-return',
+        command: { type: 'seek', positionMs: 4_000 },
+        ifPlayback: {
+          activeDeviceId: phone.deviceId,
+          entryId: hello1.snapshot.state.current!.id,
+          trackId: hello1.snapshot.state.current!.trackId,
+          playing: false,
+          anchorAt: hello1.snapshot.state.anchorAt,
+          positionMs: hello1.snapshot.state.positionMs,
+          revision: rev1,
+        },
+      })).toMatchObject({ ok: true })
+      const afterGuarded = (await getSnapshot(user.id)).state
+      expect(afterGuarded.positionMs).toBe(4_000)
+      expect(afterGuarded.playbackRevision).not.toBe(rev1)
+      expect(afterGuarded.lastTransferCommandId).toBeUndefined()
+
+      // Intervening remote same-position seek after grace invalidates revision and transfer proof.
+      await returned.send(transfer, 'reclaim-2')
+      const rev2 = (await getSnapshot(user.id)).state.playbackRevision!
+      expect((await getSnapshot(user.id)).state.lastTransferCommandId).toBe('reclaim-2')
+      clock.advance(1_000)
+      returned.socket.disconnect()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.stalled).toBe(true))
+      clock.advance(30_000)
+      timers.fireAll()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.activeDeviceId).toBeNull())
+      const lost2 = (await getSnapshot(user.id)).state
+      expect(lost2).toMatchObject({
+        activeDeviceId: null,
+        playing: false,
+        playbackRevision: rev2,
+        lastTransferCommandId: 'reclaim-2',
+      })
+
+      await web.send({ type: 'seek', positionMs: lost2.positionMs })
+      const afterWebSeek = (await getSnapshot(user.id)).state
+      expect(afterWebSeek.playbackRevision).not.toBe(rev2)
+      expect(afterWebSeek.lastTransferCommandId).toBeUndefined()
+
+      const returned2 = await open(phone.deviceId)
+      const hello2 = await returned2.hello()
+      expect(hello2.snapshot.state).toMatchObject({
+        activeDeviceId: phone.deviceId,
+        playing: false,
+        positionMs: lost2.positionMs,
+      })
+      expect(hello2.snapshot.state.playbackRevision).not.toBe(rev2)
+      expect(hello2.snapshot.state.playbackRevision).not.toBe(afterWebSeek.playbackRevision)
+      expect(hello2.snapshot.state.lastTransferCommandId).toBeUndefined()
+
+      // Stale replays guarded by the pre-seek revision (or intermediate seek revision) are rejected.
+      const staleGuards = [
+        { activeDeviceId: phone.deviceId, revision: rev2 },
+        { activeDeviceId: null, revision: rev2 },
+        { activeDeviceId: phone.deviceId, revision: afterWebSeek.playbackRevision! },
+      ]
+      for (const [index, guard] of staleGuards.entries()) {
+        expect(await returned2.socket.emitWithAck('session:command', {
+          commandId: `stale-after-seek-${index}`,
+          command: { type: 'seek', positionMs: 9_000 },
+          ifPlayback: {
+            ...guard,
+            entryId: lost2.current!.id,
+            trackId: lost2.current!.trackId,
+            playing: false,
+            anchorAt: lost2.anchorAt,
+            positionMs: lost2.positionMs,
+          },
+        })).toEqual({ ok: false, error: 'output_changed' })
+      }
+      expect(await returned2.send(transfer, 'reclaim-2')).toEqual({ ok: true, version: hello2.snapshot.version })
+      expect((await getSnapshot(user.id)).state.lastTransferCommandId).toBeUndefined()
+
+      // Intervening guest seek after grace also rotates revision and rejects stale replays.
+      await returned2.send(transfer, 'reclaim-3')
+      const rev3 = (await getSnapshot(user.id)).state.playbackRevision!
+      clock.advance(1_000)
+      returned2.socket.disconnect()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.stalled).toBe(true))
+      clock.advance(30_000)
+      timers.fireAll()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.activeDeviceId).toBeNull())
+      const lost3 = (await getSnapshot(user.id)).state
+      expect(await guestCommand(guest, { commandId: 'guest-seek-after-grace', command: { type: 'seek', positionMs: 12_000 } })).toMatchObject({ ok: true })
+      const afterGuestSeek = (await getSnapshot(user.id)).state
+      expect(afterGuestSeek.playbackRevision).not.toBe(rev3)
+      expect(afterGuestSeek.lastTransferCommandId).toBeUndefined()
+
+      const returned3 = await open(phone.deviceId)
+      const hello3 = await returned3.hello()
+      expect(hello3.snapshot.state).toMatchObject({
+        activeDeviceId: phone.deviceId,
+        playing: false,
+        positionMs: 12_000,
+      })
+      expect(hello3.snapshot.state.playbackRevision).not.toBe(rev3)
+      expect(hello3.snapshot.state.playbackRevision).not.toBe(afterGuestSeek.playbackRevision)
+      expect(hello3.snapshot.state.lastTransferCommandId).toBeUndefined()
+      expect(await returned3.socket.emitWithAck('session:command', {
+        commandId: 'stale-after-guest-seek',
+        command: { type: 'seek', positionMs: 7_000 },
+        ifPlayback: {
+          activeDeviceId: phone.deviceId,
+          entryId: lost3.current!.id,
+          trackId: lost3.current!.trackId,
+          playing: false,
+          revision: rev3,
+        },
+      })).toEqual({ ok: false, error: 'output_changed' })
+      expect((await getSnapshot(user.id)).state.positionMs).toBe(12_000)
+    })
+
+    it('rotates playbackRevision and clears transfer proof on deliberate jam start and detach/attach moves', async () => {
+      const clock = stoppedClock()
+      const timers = manualTimers()
+      const phone = await device('jam-guard-phone')
+      const web = await device('jam-guard-web')
+      await phone.send(playAlbum())
+
+      // Establish a self-transfer proof, then release via grace with NO jam active.
+      clock.advance(1_000)
+      phone.socket.disconnect()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.stalled).toBe(true))
+      clock.advance(30_000)
+      timers.fireAll()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.activeDeviceId).toBeNull())
+
+      const sender = await device(phone.deviceId)
+      await sender.send({ type: 'transfer', deviceId: phone.deviceId, play: true }, 'reclaim-before-start')
+      const rev1 = (await getSnapshot(user.id)).state.playbackRevision!
+      clock.advance(1_000)
+      sender.socket.disconnect()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.stalled).toBe(true))
+      clock.advance(30_000)
+      timers.fireAll()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.activeDeviceId).toBeNull())
+
+      // Same device reconnects without a jam, then deliberately starts a jam: must rotate and clear proof.
+      const phoneBack = await device(phone.deviceId)
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        activeDeviceId: null,
+        playing: false,
+        playbackRevision: rev1,
+        lastTransferCommandId: 'reclaim-before-start',
+      })
+      expect(await phoneBack.socket.emitWithAck('session:jam', { action: 'start' })).toMatchObject({ ok: true })
+      const afterStart = (await getSnapshot(user.id)).state
+      expect(afterStart).toMatchObject({ activeDeviceId: phone.deviceId, playing: false })
+      expect(afterStart.playbackRevision).not.toBe(rev1)
+      expect(afterStart.lastTransferCommandId).toBeUndefined()
+      expect(await phoneBack.socket.emitWithAck('session:command', {
+        commandId: 'stale-after-jam-start',
+        command: { type: 'seek', positionMs: 5_000 },
+        ifPlayback: {
+          activeDeviceId: phone.deviceId,
+          entryId: afterStart.current!.id,
+          revision: rev1,
+        },
+      })).toEqual({ ok: false, error: 'output_changed' })
+
+      // Deliberate jam start taking over an away device during grace also rotates and clears proof.
+      expect(await phoneBack.socket.emitWithAck('session:jam', { action: 'end' })).toMatchObject({ ok: true })
+      await phoneBack.send({ type: 'transfer', deviceId: phone.deviceId, play: true }, 'reclaim-before-takeover')
+      const rev2 = (await getSnapshot(user.id)).state.playbackRevision!
+      expect((await getSnapshot(user.id)).state.lastTransferCommandId).toBe('reclaim-before-takeover')
+      phoneBack.socket.disconnect()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.stalled).toBe(true))
+      expect(await web.socket.emitWithAck('session:jam', { action: 'start' })).toMatchObject({ ok: true })
+      const afterTakeover = (await getSnapshot(user.id)).state
+      expect(afterTakeover).toMatchObject({ activeDeviceId: web.deviceId, playing: false })
+      expect(afterTakeover.playbackRevision).not.toBe(rev2)
+      expect(afterTakeover.lastTransferCommandId).toBeUndefined()
+
+      // Detach -> attach (without bringQueue) is a session move, not automatic grace presence.
+      const detached = await web.socket.emitWithAck('session:detach', {})
+      expect(detached).toMatchObject({ ok: true })
+      const afterDetach = (await getSnapshot(user.id)).state
+      expect(afterDetach).toMatchObject({ activeDeviceId: null, playing: false })
+      expect(afterDetach.playbackRevision).not.toBe(afterTakeover.playbackRevision)
+      expect(afterDetach.lastTransferCommandId).toBeUndefined()
+
+      const attached = await web.socket.emitWithAck('session:attach', {})
+      expect(attached).toMatchObject({ ok: true })
+      const afterAttach = (await getSnapshot(user.id)).state
+      expect(afterAttach).toMatchObject({ activeDeviceId: web.deviceId, playing: false })
+      expect(afterAttach.playbackRevision).not.toBe(afterDetach.playbackRevision)
+      expect(afterAttach.lastTransferCommandId).toBeUndefined()
+      expect(await web.socket.emitWithAck('session:command', {
+        commandId: 'stale-after-jam-attach',
+        command: { type: 'seek', positionMs: 6_000 },
+        ifPlayback: {
+          activeDeviceId: web.deviceId,
+          entryId: afterAttach.current!.id,
+          revision: afterDetach.playbackRevision!,
+        },
+      })).toEqual({ ok: false, error: 'output_changed' })
+
+      // Detach -> evicted detached session -> hello returning to shared jam also rotates.
+      expect(await web.socket.emitWithAck('session:detach', {})).toMatchObject({ ok: true })
+      const afterDetach2 = (await getSnapshot(user.id)).state
+      expect(afterDetach2).toMatchObject({ activeDeviceId: null, playing: false })
+      web.socket.disconnect()
+      await eventually(() => getDevices(user.id), (list) => expect(list.map((d) => d.id)).not.toContain(web.deviceId))
+      // Evict web's stored detached session by detaching MAX_DETACHED (8) other devices.
+      for (let i = 0; i < 8; i++) {
+        const filler = await device(`jam-evict-filler-${i}`)
+        expect(await filler.socket.emitWithAck('session:detach', {})).toMatchObject({ ok: true })
+      }
+      const webBack = await open(web.deviceId)
+      const evictedHello: SessionHelloAck = await webBack.socket.emitWithAck('session:hello', {
+        device: { id: web.deviceId, name: `Device ${web.deviceId}`, kind: 'web' },
+        canPlay: true,
+        detached: true,
+        prepareHandoff: true,
+      })
+      expect(evictedHello.detachedEnded).toBe('missing')
+      expect(evictedHello.snapshot.state).toMatchObject({ activeDeviceId: web.deviceId, playing: false })
+      expect(evictedHello.snapshot.state.playbackRevision).not.toBe(afterDetach2.playbackRevision)
+      expect(evictedHello.snapshot.state.lastTransferCommandId).toBeUndefined()
+    })
+
+    it('serializes racing remote intents against guarded playbackRevision commands', async () => {
+      stoppedClock()
+      const phone = await device('play-rev-race-phone')
+      const web = await device('play-rev-race-web')
+      await phone.send(playAlbum())
+      await phone.send({ type: 'pause' })
+      const paused = (await getSnapshot(user.id)).state
+      const rev = paused.playbackRevision!
+      const entryId = paused.current!.id
+
+      // Enqueue both before either runs. Two independent sockets cannot guarantee arrival order.
+      const replies: CommandAck[] = []
+      const ack = (reply: CommandAck) => { replies.push(reply) }
+      await Promise.all([
+        runCommand(user.id, web.deviceId, {
+          commandId: 'race-remote-seek',
+          command: { type: 'seek', positionMs: paused.positionMs },
+        }, ack),
+        runCommand(user.id, phone.deviceId, {
+          commandId: 'race-guarded-seek',
+          command: { type: 'seek', positionMs: 12_000 },
+          ifPlayback: {
+            activeDeviceId: phone.deviceId,
+            entryId,
+            playing: false,
+            anchorAt: paused.anchorAt,
+            positionMs: paused.positionMs,
+            revision: rev,
+          },
+        }, ack),
+      ])
+      expect(replies).toEqual([expect.objectContaining({ ok: true }), { ok: false, error: 'output_changed' }])
+      const after = (await getSnapshot(user.id)).state
+      expect(after.positionMs).toBe(paused.positionMs)
+      expect(after.playbackRevision).not.toBe(rev)
     })
   })
 

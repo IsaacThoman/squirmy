@@ -27,7 +27,7 @@ import { blockedQueueRecordings, entriesNeedingFormat, entryUpdates, isRequester
 import { countUntil, followPlay, insertPlay, isCompleted, isSkipped, notifyPlayStart, type OpenPlay, savePlay } from './plays.js'
 import { refreshVisualizer, visualizerMembership } from './visualizer.js'
 import { guestOutputId, jams, type Guest } from './jams.js'
-import { applyUndo, fresh, pushUndo, undoStepFor } from './undo.js'
+import { applyUndo, fresh, updateUndoStack } from './undo.js'
 import { connectedDevice, connectedDeviceIds, deviceSockets, joinDevice, leaveDevice, listDevices, seeDevice, socketDevices } from './presence.js'
 import {
   createOwn, deleteStoredOwn, discardOwn, type FormatHint, loadedOwn, loadedRecord, loadedRecords, loadRecord, persist, readOwn, rebuildSessionIndex,
@@ -86,6 +86,12 @@ const graceTimers = new Map<string, unknown>()
  * the music was then. The session's clock stops meanwhile (see `startGrace`).
  */
 const awayClocks = new Map<string, { at: number; positionMs: number; entryId: string; anchorAt: number }>()
+/**
+ * Shared sessions whose active output was released by automatic disconnect grace (`deviceLost`)
+ * with no subsequent playback change, keyed by live session record. Lets automatic jam presence
+ * return of that same paused host output preserve `playbackRevision` and `lastTransferCommandId`.
+ */
+const graceLostOutputs = new WeakMap<SessionRecord, string>()
 /** The scheduled end of each session's `time` sleep timer, by session key (see `armSleepTimer`). */
 const sleepTimers = new Map<string, { endsAt: number; handle: unknown }>()
 type Handoff = {
@@ -110,7 +116,7 @@ let stopping = false
 // Guests never load another account's session. Their only target is a live shared record.
 export const remotes = jams({
   clock: settings,
-  update(record, jam, output) {
+  update(record, jam, output, options) {
     // Starting during another player's disconnect grace period should select the
     // starter, paused at the old position. Never take over a live output.
     const active = record.session.activeDeviceId
@@ -118,7 +124,13 @@ export const remotes = jams({
       ? reduceParsedSession(record.session, { command: { type: 'deviceLost', deviceId: active }, now: settings.now(), commandId: newId() })
       : record.session
     const session = jam ? { ...held, jam, activeDeviceId: held.activeDeviceId ?? output ?? null } : withoutJam(held)
-    const change = commit(record, session)
+    const preservePlayback = options?.preservePlayback === true
+      && active === null
+      && !record.session.playing
+      && output !== undefined
+      && session.activeDeviceId === output
+      && graceLostOutputs.get(record) === output
+    const change = commit(record, session, settings.now(), preservePlayback ? { playback: 'preserve' } : undefined)
     if (change) broadcast(record, change)
   },
 })
@@ -281,7 +293,10 @@ function helloAck(record: SessionRecord, deviceId: string): SessionHelloAck {
   return {
     serverTime: settings.now(), snapshot: snapshotOf(record), devices: deviceList(record.userId, deviceId),
     supportsGuestRemotes: true,
+    supportsSleepTimerDeadline: true,
     supportsIfPlayback: true,
+    supportsPlaybackRevision: true,
+    supportsSleepTimerRevision: true,
     ...(signal ? { signal } : {}),
   }
 }
@@ -327,15 +342,95 @@ type Change = {
   retargeted?: Handoff
 }
 
+/** Attaches server-owned revisions to `session` in a single copy when any of them differs. */
+function withRevisions(
+  session: Session,
+  sleepTimerRevision: string | undefined,
+  sleepTimerClearedBy: Session['sleepTimerClearedBy'],
+  playbackRevision: string | undefined,
+  lastTransferCommandId?: string,
+  sleepTimerCommandId?: string,
+): Session {
+  if (
+    session.sleepTimerRevision === sleepTimerRevision
+    && session.sleepTimerClearedBy === sleepTimerClearedBy
+    && session.sleepTimerCommandId === sleepTimerCommandId
+    && session.playbackRevision === playbackRevision
+    && session.lastTransferCommandId === lastTransferCommandId
+  ) return session
+  const rest = { ...session }
+  if (sleepTimerRevision === undefined) delete rest.sleepTimerRevision
+  else rest.sleepTimerRevision = sleepTimerRevision
+  if (sleepTimerClearedBy === undefined) delete rest.sleepTimerClearedBy
+  else rest.sleepTimerClearedBy = sleepTimerClearedBy
+  if (sleepTimerCommandId === undefined) delete rest.sleepTimerCommandId
+  else rest.sleepTimerCommandId = sleepTimerCommandId
+  if (playbackRevision === undefined) delete rest.playbackRevision
+  else rest.playbackRevision = playbackRevision
+  if (lastTransferCommandId === undefined) delete rest.lastTransferCommandId
+  else rest.lastTransferCommandId = lastTransferCommandId
+  return rest
+}
+
+function playbackChanged(previous: Session, next: Session): boolean {
+  return previous.activeDeviceId !== next.activeDeviceId
+    || previous.playing !== next.playing
+    || previous.rate !== next.rate
+    || previous.current?.id !== next.current?.id
+}
+
+function rotatesPlayback(command: AnySessionCommand): boolean {
+  switch (command.type) {
+    case 'play':
+    case 'pause':
+    case 'next':
+    case 'previous':
+    case 'seek':
+    case 'setRate':
+    case 'playTracks':
+    case 'playQueueEntry':
+    case 'transfer':
+    case 'trackEnded':
+      return true
+    default:
+      return false
+  }
+}
+
 /**
  * Makes `next` the session: bumps versions, follows the open play up to `now` (when the
  * change took effect) and schedules a write. Null when nothing changed. `devices`: the
  * change shows in the device list (the shared session's active device, or what a
  * detached device plays).
  */
-function commit(record: SessionRecord, next: Session, now = settings.now()): Change | null {
+function commit(
+  record: SessionRecord,
+  next: Session,
+  now = settings.now(),
+  options?: {
+    rotateSleepTimer?: boolean
+    sleepTimerCommandId?: string
+    clearedBy?: Session['sleepTimerClearedBy']
+    playback?: 'rotate' | 'preserve'
+    transferCommandId?: string
+  },
+): Change | null {
   const previous = record.session
-  if (next === previous) return null
+  if (next === previous && !options?.rotateSleepTimer) return null
+  // The reducer preserves the timer object across unrelated edits and clock restarts.
+  const timerChanged = options?.rotateSleepTimer || previous.sleepTimer !== next.sleepTimer
+  const sleepTimerRevision = timerChanged ? newId() : previous.sleepTimerRevision
+  const sleepTimerClearedBy = timerChanged ? options?.clearedBy : previous.sleepTimerClearedBy
+  const sleepTimerCommandId = timerChanged ? options?.sleepTimerCommandId : previous.sleepTimerCommandId
+  const rotatePlayback = options?.playback === 'rotate'
+    || (options?.playback !== 'preserve' && playbackChanged(previous, next))
+  const playbackRevision = rotatePlayback
+    ? newId()
+    : previous.playbackRevision ?? (previous.sleepTimer !== next.sleepTimer && next.sleepTimer?.kind === 'time' ? newId() : undefined)
+  // A retry can be acknowledged long after a different controller moved the playhead.
+  // Keep proof of a successful reclaim only for the revision that it established.
+  const lastTransferCommandId = rotatePlayback ? options?.transferCommandId : previous.lastTransferCommandId
+  next = withRevisions(next, sleepTimerRevision, sleepTimerClearedBy, playbackRevision, lastTransferCommandId, sleepTimerCommandId)
   // Sleep, catalog changes and remote controls can change what the receiver was asked to play.
   const moving = handoffs.get(record.key)
   let interrupted: Change['interrupted']
@@ -354,11 +449,15 @@ function commit(record: SessionRecord, next: Session, now = settings.now()): Cha
   if (queue) record.queueVersion += 1
   record.session = next
   updateSessionIndex(record, previous, next)
+  if (rotatePlayback || next.activeDeviceId !== null) graceLostOutputs.delete(record)
   if (previous.activeDeviceId && previous.activeDeviceId !== next.activeDeviceId) {
     const key = `${record.key}#${previous.activeDeviceId}`
     if (graceTimers.has(key)) settings.timers.clear(graceTimers.get(key))
     graceTimers.delete(key)
     awayClocks.delete(key)
+  } else if (rotatePlayback && next.activeDeviceId) {
+    // A controller can seek in the same millisecond as the disconnect, leaving anchorAt unchanged.
+    awayClocks.delete(`${record.key}#${next.activeDeviceId}`)
   }
   emitPlaybackWebhook(record.userId, previous, next, now)
   if (next.current?.state === 'ready') {
@@ -516,8 +615,21 @@ function broadcastState(record: SessionRecord, change: Change): void {
 
 /** Applies a server-issued command under a fresh command id and broadcasts the result. */
 function applyServer(record: SessionRecord, command: AnySessionCommand, now = settings.now()): void {
-  const change = commit(record, reduceParsedSession(record.session, { command, now, commandId: newId() }), now)
+  const expiredRevision = command.type === 'endSleepTimer' && record.session.sleepTimerRevision
+  const playback: 'rotate' | 'preserve' | undefined = command.type === 'endSleepTimer' || command.type === 'deviceLost'
+    ? 'preserve'
+    : rotatesPlayback(command) ? 'rotate' : undefined
+  const options = expiredRevision || playback
+    ? {
+        ...(expiredRevision ? { clearedBy: { expiredRevision } } : {}),
+        ...(playback ? { playback } : {}),
+      }
+    : undefined
+  const change = commit(record, reduceParsedSession(record.session, { command, now, commandId: newId() }), now, options)
   if (!change) return
+  if (record.deviceId === null && command.type === 'deviceLost' && record.session.activeDeviceId === null && !record.session.playing) {
+    graceLostOutputs.set(record, command.deviceId)
+  }
   broadcast(record, change)
   afterChange(record)
 }
@@ -981,7 +1093,8 @@ function restartClock(record: SessionRecord, deviceId: string, heard: SessionHel
   awayClocks.delete(key)
   const { session } = record
   const unchanged = session.activeDeviceId === deviceId && session.playing && session.stalled
-    && session.current?.id === away.entryId && session.anchorAt === away.at
+    && session.current?.id === away.entryId && session.current.state === 'ready'
+    && session.anchorAt === away.at
   if (!unchanged) return
   const now = settings.now()
   const positionMs = heard?.entryId === away.entryId ? heard.positionMs + Math.max(0, now - Math.min(heard.at, now)) * session.rate : away.positionMs
@@ -1070,7 +1183,7 @@ export function greet(userId: string, socketId: string, hello: SessionHello, rep
     const record = own ?? shared
     if (own) restartClock(shared, device.id, hello.playing)
     const restartedFromAnchorAt = restartClock(record, device.id, hello.playing)
-    if (!own && shared.session.jam) remotes.presence(shared, device.id)
+    if (!own && shared.session.jam) remotes.presence(shared, device.id, { preservePlayback: !ended })
     const moving = handoffs.get(record.key)
     if (moving?.receiverSocket === socketId && (!canPlay || !hello.prepareHandoff)) failHandoff(record, moving, 'receiver_failed')
     if (own) {
@@ -1151,10 +1264,17 @@ export function detach(userId: string, deviceId: string | null, socketId: string
     const shared = await load(userId)
     const now = settings.now()
     const wasActive = shared.session.activeDeviceId === device.id
+    const forked = withoutJam(forkSession(shared.session, device.id, now))
+    // Give the detached scope fresh revisions so neither a parked copy nor an active copy
+    // carries a stale shared revision or a missing revision from a pre-upgrade session.
+    const ownSleepRev = shared.session.sleepTimer !== undefined || shared.session.sleepTimerRevision !== undefined
+      ? newId()
+      : undefined
+    const ownSession = withRevisions(forked, ownSleepRev, undefined, newId())
     // Written before anything changes: if the write fails, the device stays where it was.
     const own = await createOwn(userId, device.id, {
       // A device's own session is its alone: a jam stays with the shared one.
-      session: withoutJam(forkSession(shared.session, device.id, now)),
+      session: ownSession,
       version: shared.version,
       queueVersion: shared.queueVersion,
       // A command applied before the copy is in it; one re-sent after must not apply twice.
@@ -1270,7 +1390,10 @@ export function attach(userId: string, deviceId: string | null, socketId: string
       const brought = bringSession(shared.session, own.session, { now, commandId: newId(), deviceId: device.canPlay ? device.id : undefined })
       if (shared.session.jam) await remotes.prepareContext(shared, brought.context)
       // Bringing a device’s queue back keeps the shared session open to its guests.
-      change = commit(shared, shared.session.jam ? { ...brought, jam: shared.session.jam } : brought)
+      change = commit(shared, shared.session.jam ? { ...brought, jam: shared.session.jam } : brought, settings.now(), {
+        rotateSleepTimer: shared.session.sleepTimer !== undefined || own.session.sleepTimer !== undefined,
+        playback: 'rotate',
+      })
       if (change) void persist(shared).catch(report)
     } else {
       closePlay(own)
@@ -1312,6 +1435,18 @@ export function sync(userId: string, deviceId: string | null, ack: (reply: Sessi
 }
 
 /**
+ * The current timer or clear still identifies its command after history eviction.
+ * Applying a retried duration again would move the deadline forward.
+ */
+function isActiveSleepTimerReceipt(session: Session, commandId: string, command: SessionCommand): boolean {
+  if (command.type !== 'setSleepTimer') return false
+  if (session.sleepTimer) return !!command.timer && session.sleepTimerCommandId === commandId
+  const clearedBy = session.sleepTimerClearedBy
+  if (!clearedBy || !('commandId' in clearedBy) || clearedBy.commandId !== commandId) return false
+  return command.timer === null || (command.timer.kind === 'time' && command.timer.endsAt !== undefined)
+}
+
+/**
  * `session:command` from `deviceId` (null before its hello). Acks first, then broadcasts
  * the change to every socket of the user. A duplicate command id is acked with the
  * current version and not applied again; a command that changes nothing is acked the
@@ -1323,13 +1458,16 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     ack({ ok: false, error: 'invalid_command' })
     return Promise.resolve()
   }
-  const { commandId, ifActiveEntryId, ifPlayback } = envelope.data
+  const { commandId, ifActiveEntryId, ifPlayback, ifSleepTimerRevision } = envelope.data
   return serial(userId, async () => {
     const device = deviceId ? connectedDevice(userId, deviceId) : undefined
     if (!device) return ack({ ok: false, error: 'hello_required' })
     const record = await sessionOf(userId, device.id)
-    if (record.commandIds.has(commandId)) return ack({ ok: true, version: record.version })
     const { session } = record
+    const requested = envelope.data.command
+    if (record.commandIds.has(commandId) || isActiveSleepTimerReceipt(session, commandId, requested)) {
+      return ack({ ok: true, version: record.version })
+    }
     if (ifActiveEntryId !== undefined && (session.activeDeviceId !== device.id || session.current?.id !== ifActiveEntryId)) {
       return ack({ ok: false, error: 'output_changed' })
     }
@@ -1340,10 +1478,15 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
       || (ifPlayback.trackId !== undefined && ifPlayback.trackId !== session.current?.trackId)
       || (ifPlayback.playing !== undefined && ifPlayback.playing !== session.playing)
       || (ifPlayback.anchorAt !== undefined && ifPlayback.anchorAt !== session.anchorAt)
-      || (ifPlayback.positionMs !== undefined && ifPlayback.positionMs !== session.positionMs))) {
+      || (ifPlayback.positionMs !== undefined && ifPlayback.positionMs !== session.positionMs)
+      || (ifPlayback.revision !== undefined && (session.playbackRevision ?? null) !== ifPlayback.revision))) {
       return ack({ ok: false, error: 'output_changed' })
     }
-    const requested = envelope.data.command
+    // Another device or automatic expiry can replace or clear the sleep timer after
+    // hello. Check inside the same serialized turn, after deduplication and ifPlayback.
+    if (ifSleepTimerRevision !== undefined && (session.sleepTimerRevision ?? null) !== ifSleepTimerRevision) {
+      return ack({ ok: false, error: 'sleep_timer_changed' })
+    }
     if ('playHere' in requested && requested.playHere && !device.canPlay) return ack({ ok: false, error: 'cannot_play' })
     await applyCommand(record, device.id, device.canPlay, commandId, requested, userId, ack)
   }).catch(error => {
@@ -1415,8 +1558,7 @@ async function applyCommand(
   if (command.type === 'play' && command.playHere && next === record.session && record.session.activeDeviceId !== deviceId) {
     return ack({ ok: true, version: record.version })
   }
-  const step = next === record.session ? null : undoStepFor(command, commandId, record.session, next, now)
-  if (step) record.undo = pushUndo(record.undo, step)
+  record.undo = updateUndoStack(record.undo, command, commandId, record.session, next, now)
   if (command.type === 'seek') record.unconfirmedReadyEntryId = null
   // Something new to play starts a new count of failures, and nothing before it is undone.
   if (command.type === 'playTracks') {
@@ -1426,7 +1568,6 @@ async function applyCommand(
   }
   // The queue the edits kept for undo were made to is gone.
   if (command.type === 'playTracks' || (command.type === 'continueFrom' && next !== record.session)) {
-    record.undo = []
     resetAutoplay(record)
   }
   if (command.type === 'removeFromQueue' && next !== record.session) {
@@ -1462,7 +1603,34 @@ async function applyCommand(
   if (record.session.jam && next.context !== record.session.context) {
     await remotes.prepareContext(record, next.context)
   }
-  const change = commit(record, next)
+  // A timer that expired in transit is set and consumed in the same turn.
+  // Even if we were already paused with no timer, its old revision is spent.
+  const consumed = command.type === 'setSleepTimer' && command.timer?.kind === 'time'
+    && command.timer.endsAt !== undefined && command.timer.endsAt <= now
+    && ((canPlay && active === deviceId) || (active === null && !record.session.playing))
+  const clear = command.type === 'setSleepTimer' && command.timer === null
+  // Retries were deduplicated above. Any new explicit Off must supersede older sleep edits
+  // even when no timer and no prior marker are present (pristine, guest cleared last, after detach).
+  const rotateSleepTimer = consumed || clear
+  const expiredRevision = command.type === 'trackEnded' && record.session.sleepTimer && !next.sleepTimer
+    && record.session.sleepTimerRevision
+  const clearedBy = expiredRevision ? { expiredRevision } : (clear || consumed) && deviceId ? { commandId } : undefined
+  const armed = deviceId && command.type === 'setSleepTimer' && next.sleepTimer && next.sleepTimer !== record.session.sleepTimer
+  const playback: 'rotate' | 'preserve' | undefined = consumed ? 'preserve' : rotatesPlayback(command) ? 'rotate' : undefined
+  const change = commit(
+    record,
+    next,
+    consumed ? now : settings.now(),
+    rotateSleepTimer || clearedBy || playback || armed
+      ? {
+          ...(rotateSleepTimer ? { rotateSleepTimer } : {}),
+          ...(armed ? { sleepTimerCommandId: commandId } : {}),
+          ...(clearedBy ? { clearedBy } : {}),
+          ...(playback ? { playback } : {}),
+          ...(command.type === 'transfer' && command.deviceId === deviceId ? { transferCommandId: commandId } : {}),
+        }
+      : undefined,
+  )
   // The issuing client holds its optimistic order until a fresh read can see this play.
   const tellPlayed = change && deviceId && (command.type === 'playTracks' || command.type === 'continueFrom')
     ? await recordCollectionPlay(userId, command.context, now).catch(report)
@@ -1810,7 +1978,7 @@ export function replaceQueue(userId: string, request: { trackIds: readonly strin
     record.skippedTracks.clear()
     record.undo = []
     resetAutoplay(record)
-    const change = commit(record, next)
+    const change = commit(record, next, now, { playback: 'rotate' })
     if (change) {
       broadcast(record, change)
       afterChange(record)

@@ -74,6 +74,20 @@ describe('usePairing', () => {
     expect(mocks.pollTvPairing).toHaveBeenCalledTimes(1);
   });
 
+  it('cancels opening the approved account when the pairing screen closes', async () => {
+    const opening = Promise.withResolvers<void>();
+    mocks.startTvPairing.mockResolvedValue(sampleCode);
+    mocks.pollTvPairing.mockResolvedValue({ status: 'approved', session: { token: 'tok' } });
+    mocks.acceptTvSession.mockReturnValue(opening.promise);
+    const view = renderHook(() => usePairing(0));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(view.result.current.finishing).toBe(true);
+    const signal = mocks.acceptTvSession.mock.calls[0]?.[1];
+    view.unmount();
+    opening.resolve();
+    expect(signal?.aborted).toBe(true);
+  });
+
   it('clamps non-positive polling intervals instead of tight-looping', async () => {
     mocks.startTvPairing.mockResolvedValue({ ...sampleCode, intervalSeconds: 0, expiresInSeconds: 20 });
     mocks.pollTvPairing.mockResolvedValue({ status: 'pending', intervalSeconds: -2 });

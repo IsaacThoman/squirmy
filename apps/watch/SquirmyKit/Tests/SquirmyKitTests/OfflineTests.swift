@@ -46,6 +46,21 @@ struct OfflineIndexTests {
     #expect(index.estimatedBytesToFetch(playlist, durationsMs: durations, quality: .high, inFlight: []) == 3 * oneSong)
   }
 
+  @Test func reservesSpaceForTheAlbumVersionTheDownloaderWillFetch() {
+    var index = OfflineIndex()
+    index.put(album("a", [1]))
+    index.finished(file(1))
+    let other = ref(1, album: "other")
+    let playlist = DownloadCollection(kind: .playlist, entityId: "p", title: "P", tracks: [ref(1), other, other])
+    let durations = ["t1": 60_000]
+    let needed = index.estimatedBytesToFetch(playlist, durationsMs: durations, quality: .high, inFlight: [])
+    #expect(needed == 1_920_000)
+    #expect(!downloadFits(bytes: needed, free: 17_000_000, incoming: []))
+    #expect(index.estimatedBytesToFetch(playlist, durationsMs: durations, quality: .high, inFlight: [other.key]) == 0)
+    index.put(playlist)
+    #expect(index.nextToDownload(limit: 5) == [other])
+  }
+
   @Test func countsProgressAndBytes() {
     var index = OfflineIndex()
     index.put(album("a", [1, 2]))
@@ -79,6 +94,20 @@ struct OfflineIndexTests {
     #expect(removedPlaylist == ["t2.flac", "t3.flac"])
     #expect(index.files.isEmpty)
     #expect(index.orderedCollections.isEmpty)
+  }
+
+  @Test func restoresLikedSongsInLikeOrderBeyondThePinnedPage() throws {
+    var index = OfflineIndex()
+    index.put(album("other", [1, 999]), summaries: [summary(1), summary(999)])
+    index.finished(file(999))
+    index.finished(file(1))
+    #expect(index.downloadedLikedSongs == nil)
+    let ids = (1...250).reversed()
+    let liked = DownloadCollection(kind: .liked, entityId: likedSongsId, title: "Liked Songs", tracks: ids.map { ref($0) })
+    index.put(liked, summaries: ids.map(summary))
+    index.finished(file(250))
+    let restored = try JSONDecoder().decode(OfflineIndex.self, from: JSONEncoder().encode(index))
+    #expect(restored.downloadedLikedSongs?.map(\.id) == ["t250", "t1"])
   }
 
   @Test func syncDropsSongsLeftOutAndQueuesNewOnes() {
@@ -282,6 +311,33 @@ struct ResponseStoreTests {
     #expect(await again.get("/albums/a")?.savedAt == .distantPast)
     let home = await again.get("/home?tz=UTC")
     #expect(home.map { Date().timeIntervalSince($0.savedAt) < 60 } == true)
+  }
+
+  @Test(arguments: [false, true])
+  func clearingCachedPagesKeepsDownloadedDetails(cold: Bool) async {
+    let dir = directory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let writer = ResponseStore(directory: dir)
+    let album = Endpoint<AlbumDetail>.album("a").cacheKey
+    let data = Data("saved album".utf8)
+    await writer.put(album, data, pin: true)
+    let keptBytes = await writer.size()
+    await writer.put("/home", Data("browsing".utf8))
+
+    let store = cold ? ResponseStore(directory: dir) : writer
+    await store.clearUnpinned()
+    #expect(await store.size() == keptBytes)
+    for checked in [store, ResponseStore(directory: dir)] {
+      #expect(await checked.isPinned(album))
+      #expect(await checked.get(album)?.data == data)
+      #expect(await checked.get("/home") == nil)
+    }
+
+    // Forgetting the entire account still removes its downloads' details.
+    await store.clear()
+    let cleared = ResponseStore(directory: dir)
+    #expect(await cleared.get(album) == nil)
+    #expect(await !cleared.isPinned(album))
   }
 
   @Test func prunesTheOldestUnpinnedAnswers() async {

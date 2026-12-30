@@ -28,8 +28,10 @@ public struct QueueEntry: Codable, Sendable, Hashable, Identifiable {
   public var blocked: Bool?
   /// One of the server's suggestions (`setAutoplayQueue` or `appendAutoplayQueue`): it keeps the mark as it plays, so a player says it plays from Autoplay.
   public var autoplay: Bool?
+  /// A context entry placed in `playedInCycle` without being heard (before `startIndex` or `continueFrom`, jumped past in `queue`, or moved behind by `shuffleOff`).
+  public var skipped: Bool?
 
-  public init(id: String, trackId: String, albumId: String? = nil, durationMs: Int, state: QueueEntryState = .ready, addedBy: String? = nil, blocked: Bool? = nil, autoplay: Bool? = nil) {
+  public init(id: String, trackId: String, albumId: String? = nil, durationMs: Int, state: QueueEntryState = .ready, addedBy: String? = nil, blocked: Bool? = nil, autoplay: Bool? = nil, skipped: Bool? = nil) {
     self.id = id
     self.trackId = trackId
     self.albumId = albumId
@@ -38,6 +40,7 @@ public struct QueueEntry: Codable, Sendable, Hashable, Identifiable {
     self.addedBy = addedBy
     self.blocked = blocked
     self.autoplay = autoplay
+    self.skipped = skipped
   }
 
   // `albumId` is sent as null rather than left out, as the server sends it.
@@ -51,6 +54,7 @@ public struct QueueEntry: Codable, Sendable, Hashable, Identifiable {
     try c.encodeIfPresent(addedBy, forKey: .addedBy)
     try c.encodeIfPresent(blocked, forKey: .blocked)
     if autoplay == true { try c.encode(true, forKey: .autoplay) }
+    if skipped == true { try c.encode(true, forKey: .skipped) }
   }
 
   /// Neither failed nor blocked: playback may start it.
@@ -413,10 +417,10 @@ public enum QueueListName: String, Codable, Sendable, CaseIterable {
 /// An item a queue operation inserts: an entry, a ref to one the client holds, or an id for `playOrder`.
 public enum QueueOpItem: Codable, Sendable, Hashable {
   case entry(QueueEntry)
-  case ref(String)
+  case ref(String, skipped: Bool? = nil)
   case id(String)
 
-  enum RefKeys: String, CodingKey { case ref }
+  enum RefKeys: String, CodingKey { case ref, skipped }
 
   public init(from decoder: Decoder) throws {
     if let single = try? decoder.singleValueContainer(), let id = try? single.decode(String.self) {
@@ -425,7 +429,7 @@ public enum QueueOpItem: Codable, Sendable, Hashable {
     }
     let c = try decoder.container(keyedBy: RefKeys.self)
     if let ref = try c.decodeIfPresent(String.self, forKey: .ref) {
-      self = .ref(ref)
+      self = .ref(ref, skipped: try c.decodeIfPresent(Bool.self, forKey: .skipped))
     } else {
       self = .entry(try QueueEntry(from: decoder))
     }
@@ -434,9 +438,10 @@ public enum QueueOpItem: Codable, Sendable, Hashable {
   public func encode(to encoder: Encoder) throws {
     switch self {
     case .entry(let entry): try entry.encode(to: encoder)
-    case .ref(let ref):
+    case .ref(let ref, let skipped):
       var c = encoder.container(keyedBy: RefKeys.self)
       try c.encode(ref, forKey: .ref)
+      try c.encodeIfPresent(skipped, forKey: .skipped)
     case .id(let id):
       var c = encoder.singleValueContainer()
       try c.encode(id)

@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { ApiError, type Viewer } from '@squirmy/client-core';
 import type { AlbumDetail, AlbumSummary, ArtistDetail, HomeResponse, LibraryItem, MixDetail, PlaylistDetail, TrackSummary } from '@squirmy/contracts';
-import { queryKeys } from '@squirmy/contracts/runtime';
+import { queryKeys, syncTrackKey } from '@squirmy/contracts/runtime';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { canPlay, type CollectionRow } from '../downloads/model';
+import { LibraryIndex } from '../library-store/model';
 import { useCarPlayBrowse, useCarPlayQueue } from './browse';
 import type { BrowsePage, BrowseRoute, CarPlayLimits } from './templates';
 
@@ -44,6 +45,7 @@ const liked350 = Array.from({ length: 350 }, (_, index) => makeTrack(index + 1))
 const fake = vi.hoisted(() => ({
   offline: false,
   storeLoaded: true,
+  index: undefined as LibraryIndex | undefined,
   external: false,
   viewer: null as Viewer | null,
   api: { userdata: { likes: vi.fn() } },
@@ -63,6 +65,7 @@ const fake = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
   saved: new Map<string, TrackSummary>(),
   downloaded: [] as TrackSummary[],
+  queued: [] as TrackSummary[],
   streamed: [] as TrackSummary[],
   collections: [] as CollectionRow[],
   art: null as string | null,
@@ -86,6 +89,7 @@ const fakeStore = {
     currentTrack: (track: TrackSummary) => fake.saved.get(track.id) ?? track,
     recording: (id: string) => fake.saved.get(id),
     tracks: new Map(),
+    albums: new Map<string, AlbumSummary>(),
     get loaded() { return fake.storeLoaded; },
     album: (id: string) => (id === 'a1' ? fake.album ?? storedAlbum : undefined),
     playlist: (id: string) => (id === 'p1' ? storedPlaylist : undefined),
@@ -104,10 +108,10 @@ const fakeManager = {
   artworkUri: () => fake.art,
   subscribeState: () => () => undefined,
   summary: () => ({ count: fake.downloaded.length, collections: fake.collections }),
-  tracks: () => fake.downloaded,
-  savedTrack: (id: string) => fake.downloaded.find(song => song.id === id),
+  tracks: () => [...fake.downloaded, ...fake.queued],
+  savedTrack: (id: string) => fakeManager.tracks().find(song => song.id === id),
   collectionRow: (id: string) => fake.collections.find(row => row.id === id),
-  collectionTracks: (id: string) => fake.downloaded.filter(track => fakeManager.collectionRow(id)?.trackIds.includes(track.id)),
+  collectionTracks: (id: string) => fakeManager.collectionRow(id)?.trackIds.flatMap(key => fakeManager.savedTrack(key) ?? []) ?? [],
 };
 const fakeCache = {
   subscribe: subscribeArt,
@@ -117,7 +121,7 @@ const fakeCache = {
   has: (id: string) => fake.streamed.some(song => song.id === id),
   savedTrack: (id: string) => fake.streamed.find(song => song.id === id),
 };
-const downloaded = (id: string) => !!fakeManager.savedTrack(id);
+const downloaded = (id: string) => fake.downloaded.some(song => song.id === id);
 const fileAllowed = (id: string) => !fake.saved.get(id)?.blocked;
 const playable = (track: TrackSummary) => canPlay(track, {
   offline: fake.offline, viewer: fake.viewer, onDevice: id => fileAllowed(id) && (downloaded(id) || fakeCache.has(id)),
@@ -131,7 +135,7 @@ vi.mock('../account/AccountProvider', () => ({
   useWantlistEnabled: () => false,
 }));
 vi.mock('../library-store/hooks', () => ({
-  useLibraryStore: () => fake.external ? null : fakeStore,
+  useLibraryStore: () => fake.external ? null : fake.index ? { ...fakeStore, index: fake.index } : fakeStore,
 }));
 vi.mock('../library/capabilities', () => ({
   useCapabilities: () => ({ customMixes: !fake.external, external: fake.external }),
@@ -205,6 +209,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   fake.offline = false;
   fake.storeLoaded = true;
+  fake.index = undefined;
   fake.external = false;
   fake.viewer = null;
   fake.home = { sections: [] };
@@ -218,6 +223,7 @@ beforeEach(() => {
   fake.next = null;
   fake.saved.clear();
   fake.downloaded = [];
+  fake.queued = [];
   fake.streamed = [];
   fake.collections = [];
   fake.art = null;
@@ -337,8 +343,8 @@ describe('useCarPlayBrowse', () => {
 const albumRoute = { type: 'album', id: 'a1', title: 'Album One' } as const;
 const likedRoute = { type: 'liked', title: 'Liked Songs' } as const;
 const rows = (page: BrowsePage) => page.list.sections.flatMap(section => section.items);
-const collection = (kind: 'album' | 'playlist', songs: TrackSummary[]): CollectionRow => ({
-  id: kind === 'album' ? 'album:a1' : 'playlist:p1', kind, title: 'Kept', subtitle: '', artworks: [],
+const collection = (kind: 'album' | 'playlist' | 'liked', songs: TrackSummary[]): CollectionRow => ({
+  id: kind === 'album' ? 'album:a1' : kind === 'liked' ? 'liked' : 'playlist:p1', kind, title: 'Kept', subtitle: '', artworks: [],
   album: kind === 'album' ? storedAlbum : null, playlist: kind === 'playlist' ? storedPlaylist : null,
   trackIds: songs.map(song => song.id), art: [], gone: false, addedAt: 0, syncedAt: null,
 });
@@ -424,6 +430,158 @@ describe('CarPlay cached and live pages', () => {
     const view = browse();
     view.show(null);
     expect(fake.prefetch).toHaveBeenCalledExactlyOnceWith('mix', 'preset:evening', { later: true });
+  });
+
+  it('opens a downloaded album in collection order even when its recordings were last seen on other albums', () => {
+    fake.offline = true;
+    fake.downloaded = [{ ...makeTrack(1, 'other'), position: 8 }, makeTrack(2, 'single')];
+    fake.collections = [collection('album', fake.downloaded)];
+    const view = browse();
+    view.show(null);
+    const open = view.tabs[2]!.actions['downloaded:album:a1'];
+    expect(open).toMatchObject({ type: 'open', route: { id: 'a1', downloaded: true } });
+    if (open?.type !== 'open') throw new Error('Missing album');
+    view.show(open.route);
+    expect(view.page.actions.play).toMatchObject({ tracks: [{ id: 't-1' }, { id: 't-2' }] });
+  });
+
+  it('recognizes an offline library album by its tracks even if the cache names another release', () => {
+    fake.offline = true;
+    fake.streamed = [makeTrack(1, 'other')];
+    const view = browse();
+    view.show(null);
+    expect(view.tabs[1]!.actions['album:a1']).toMatchObject({ type: 'open' });
+    expect(view.initial(albumRoute).actions['song:t-1:0']).toMatchObject({ type: 'play' });
+  });
+
+  it('keeps Library and Downloads availability separate when their playlist contents differ', () => {
+    fake.offline = true;
+    fake.downloaded = [makeTrack(2)];
+    fake.collections = [collection('playlist', fake.downloaded)];
+    fake.library.push({ kind: 'playlist', playlist: storedPlaylist, playedAt: null, pinned: false });
+    const view = browse();
+    view.show(null);
+    expect(view.tabs[1]!.actions['playlist:p1']).toBeUndefined();
+    const open = view.tabs[2]!.actions['downloaded:playlist:p1'];
+    if (open?.type !== 'open') throw new Error('Missing playlist');
+    expect(view.initial(open.route).actions.play).toMatchObject({ tracks: [{ id: 't-2' }] });
+  });
+
+  it('keeps a cache-only song in Library likes without enabling a blocked Downloads list', () => {
+    fake.offline = true;
+    fake.library = [{ kind: 'liked', pinned: false, playedAt: null }];
+    fake.downloaded = [{ ...makeTrack(1), blocked: true }];
+    fake.queued = [makeTrack(2)];
+    fake.streamed = fake.queued;
+    fake.liked = [...fake.downloaded, ...fake.queued];
+    fake.collections = [collection('liked', fake.liked)];
+    const view = browse();
+    view.show(likedRoute);
+    expect(view.tabs[1]!.actions.liked?.type).toBe('open');
+    expect(view.page.actions['song:t-2:0']?.type).toBe('play');
+    expect(view.initial({ ...likedRoute, downloaded: true }).actions).toEqual({});
+    expect(view.tabs[2]!.actions['downloaded:liked']).toBeUndefined();
+    fake.downloaded = fake.liked;
+    fake.queued = [];
+    view.show(null);
+    expect(view.tabs[2]!.actions['downloaded:liked']?.type).toBe('open');
+  });
+
+  it.each(['album', 'playlist'] as const)('opens the %s with no saved page when a queued recording is cached on another release', kind => {
+    fake.offline = true;
+    fake.storeLoaded = false;
+    fake.library.push({ kind: 'playlist', playlist: storedPlaylist, playedAt: null, pinned: false });
+    fake.queued = [makeTrack(1, 'other')];
+    fake.streamed = fake.queued;
+    fake.collections = [collection(kind, fake.queued)];
+    const view = browse();
+    const route = kind === 'album' ? albumRoute : { type: 'playlist', id: 'p1', title: 'Road Trip' } as const;
+    view.show(route);
+    expect(view.tabs).toHaveLength(2);
+    expect(view.page.actions.play).toMatchObject({ tracks: [{ id: 't-1' }] });
+    expect(view.tabs[1]!.actions[`${kind}:${route.id}`]?.type).toBe('open');
+  });
+
+  it('keeps other cached album songs available when a shared recording is queued', () => {
+    fake.offline = true;
+    fake.storeLoaded = false;
+    fake.queued = [makeTrack(1, 'other')];
+    fake.streamed = [makeTrack(2)];
+    fake.collections = [collection('album', fake.queued)];
+    const view = browse();
+    view.show(albumRoute);
+    expect(view.tabs[1]!.actions['album:a1']?.type).toBe('open');
+    expect(view.initial(albumRoute).actions['song:t-2:1']?.type).toBe('play');
+    expect(view.page.actions['song:t-1:0']).toBeUndefined();
+    fake.streamed.push(makeTrack(1));
+    view.show(albumRoute);
+    expect(view.page.actions.play).toMatchObject({ tracks: [{ id: 't-1' }, { id: 't-2' }] });
+  });
+
+  it('keeps repeated entries in a local album and appends each extra cached song once', () => {
+    fake.offline = true;
+    fake.storeLoaded = false;
+    const shared = makeTrack(3, 'other');
+    const local = makeTrack(2);
+    fake.downloaded = [shared, local];
+    fake.collections = [collection('album', [shared, local, shared])];
+    fake.streamed = [local, makeTrack(1)];
+    const view = browse();
+    view.show(albumRoute);
+    expect(view.page.actions.play).toMatchObject({ tracks: [{ id: 't-3' }, { id: 't-2' }, { id: 't-3' }, { id: 't-1' }] });
+    expect(view.initial({ ...albumRoute, downloaded: true }).actions.play).toMatchObject({
+      tracks: [{ id: 't-3' }, { id: 't-2' }, { id: 't-3' }],
+    });
+  });
+
+  it.each([true, false])('applies album artist blocks in Downloads while keeping a guest song playable (offline %s)', offline => {
+    fake.offline = offline;
+    fake.viewer = { role: 'member', canAcquire: false, blockedArtistIds: ['ar1'] };
+    fake.downloaded = [{ ...makeTrack(1), artists: [{ id: 'guest', name: 'Guest' }] }];
+    fake.collections = [collection('album', fake.downloaded)];
+    const view = browse();
+    view.show({ type: 'downloaded-songs', title: 'Songs' });
+    expect(view.page.actions['song:t-1:0']?.type).toBe('play');
+    expect(view.tabs[1]!.actions['album:a1']).toBeUndefined();
+    expect(view.tabs[2]!.actions['downloaded:album:a1']).toBeUndefined();
+    expect(rows(view.tabs[2]!).find(row => row.id === 'downloaded:album:a1')?.detail).toBe('Artist blocked');
+  });
+
+  it('applies saved album credits to a release found through a cached guest song', () => {
+    fake.offline = true;
+    fake.storeLoaded = false;
+    fake.viewer = { role: 'member', canAcquire: false, blockedArtistIds: ['ar1'] };
+    fake.streamed = [{ ...makeTrack(1), artists: [{ id: 'guest', name: 'Guest' }] }];
+    const view = browse();
+    view.client.setQueryData(queryKeys.album('a1'), storedAlbum);
+    view.show({ type: 'artist', id: 'guest', title: 'Guest' });
+    expect(rows(view.page).find(row => row.id === 'album:a1')?.detail).toBe('Artist blocked');
+    expect(view.page.actions['album:a1']).toBeUndefined();
+  });
+
+  it.each(['streamed', 'downloaded'] as const)('uses indexed album credits before all tracks sync for a %s guest song', source => {
+    fake.offline = true;
+    fake.viewer = { role: 'member', canAcquire: false, blockedArtistIds: ['ar1'] };
+    const guest = { ...makeTrack(1), artists: [{ id: 'guest', name: 'Guest' }] };
+    fake[source] = [guest];
+    const index = new LibraryIndex();
+    index.loaded = true;
+    index.snapshotCursor = 'next-page';
+    index.tracks.set(syncTrackKey(guest), guest);
+    index.albums.set('a1', {
+      ...storedAlbum,
+      discs: [{ disc: 1, title: null, tracks: [guest, makeTrack(2)].map(track => ({ key: syncTrackKey(track), position: track.position })) }],
+    });
+    expect(index.album('a1')).toBeUndefined();
+    fake.index = index;
+    if (source === 'downloaded') {
+      fake.collections = [{ ...collection('album', [guest]), album: { ...storedAlbum, artists: guest.artists } }];
+    }
+    const view = browse();
+    view.show({ type: 'artist', id: 'guest', title: 'Guest' });
+    expect(rows(view.page).find(row => row.id === 'album:a1')?.detail).toBe('Artist blocked');
+    expect(view.page.actions['album:a1']).toBeUndefined();
+    if (source === 'downloaded') expect(view.tabs[2]!.actions['downloaded:album:a1']).toBeUndefined();
   });
 
   it('reconciles downloaded metadata before checking blocks, explicit restrictions and collection playability', () => {

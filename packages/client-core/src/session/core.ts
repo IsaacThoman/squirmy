@@ -141,7 +141,7 @@ export function peekNextEntry(session: Session, endCommandId: string): PeekedNex
   if (session.repeat === 'one' && isPlayable(current)) {
     if (sleepKind === 'queue' && !firstPlayable(session.manual) && !firstPlayable(session.queue)) return null
     return {
-      entry: { ...current, id: `${endCommandId}.0` },
+      entry: { ...clearSkipped(current), id: `${endCommandId}.0` },
       fromManual: session.fromManual,
       playing: session.playing,
     }
@@ -159,7 +159,7 @@ export function peekNextEntry(session: Session, endCommandId: string): PeekedNex
     const firstCycle = firstPlayable(session.playedInCycle) ?? (isPlayable(current) && !session.fromManual ? current : null)
     if (firstCycle) {
       return {
-        entry: { ...firstCycle, id: `${endCommandId}.0` },
+        entry: { ...clearSkipped(firstCycle), id: `${endCommandId}.0` },
         fromManual: false,
         playing: true,
       }
@@ -256,7 +256,7 @@ function apply(s: Session, command: AnySessionCommand, context: Context): Sessio
         playOrder: shuffle ? entries.map(entry => entry.id) : [],
         // Started from the middle of a collection, the tracks before the start lie behind
         // it as if skipped: previous steps back to them and repeat all comes round to them.
-        playedInCycle: shuffle ? [] : order.slice(0, at),
+        playedInCycle: shuffle ? [] : order.slice(0, at).map(markSkipped),
         // Suggestions follow what plays: those made for the old queue would come back
         // after the new one, often repeating its tracks. The server suggests afresh.
         autoplayQueue: s.autoplayQueue.length ? [] : s.autoplayQueue,
@@ -303,13 +303,24 @@ function apply(s: Session, command: AnySessionCommand, context: Context): Sessio
     case 'setSleepTimer': {
       const { timer } = command
       if (!timer) return withoutSleepTimer(s)
-      if (timer.kind === 'time') return { ...s, sleepTimer: { kind: 'time', endsAt: now + timer.durationMs, durationMs: timer.durationMs } }
+      if (timer.kind === 'time') {
+        const latest = now + timer.durationMs
+        const endsAt = timer.endsAt === undefined ? latest : Math.min(timer.endsAt, latest)
+        // If the deadline passed in transit, stop once without arming another timer.
+        // A disconnected controller's expired request cannot stop another output.
+        if (endsAt <= now) {
+          if (s.activeDeviceId === null && !s.playing) return withoutSleepTimer(s)
+          return context.deviceId === s.activeDeviceId ? finishSleepTimer(s, now) : s
+        }
+        if (s.sleepTimer?.kind === 'time' && s.sleepTimer.endsAt === endsAt && s.sleepTimer.durationMs === timer.durationMs) return s
+        return { ...s, sleepTimer: { kind: 'time', endsAt, durationMs: timer.durationMs } }
+      }
       return s.sleepTimer?.kind === timer.kind ? s : { ...s, sleepTimer: { kind: timer.kind } }
     }
     case 'endSleepTimer': {
       const timer = s.sleepTimer
       if (timer?.kind !== 'time' || now < timer.endsAt) return s
-      return withoutSleepTimer(s.playing ? { ...reanchor(s, now), playing: false } : s)
+      return finishSleepTimer(s, now)
     }
     case 'trackEnded': {
       if (!s.current || command.entryId !== s.current.id) return s
@@ -342,6 +353,10 @@ function apply(s: Session, command: AnySessionCommand, context: Context): Sessio
       if (!s.current || s.current.id !== command.entryId || s.current.state === 'preparing') return s
       return { ...s, positionMs: capPosition(s.current, command.positionMs), anchorAt: now, stalled: command.stalled }
   }
+}
+
+function finishSleepTimer(s: Session, now: number): Session {
+  return withoutSleepTimer(s.playing ? { ...reanchor(s, now), playing: false } : s)
 }
 
 /** The session without its sleep timer; the same object when it has none. */
@@ -413,7 +428,7 @@ function continueFrom(s: Session, command: Extract<SessionCommand, { type: 'cont
       playOrder: entries.map(entry => entry.id),
     }
   }
-  return { ...base, queue: after, playedInCycle: before.slice(-CYCLE_LIMIT), playOrder: [] }
+  return { ...base, queue: after, playedInCycle: before.slice(-CYCLE_LIMIT).map(markSkipped), playOrder: [] }
 }
 
 /**
@@ -429,14 +444,19 @@ function advance(s: Session, context: Context, reason: AdvanceReason): Session {
 
   if (reason === 'ended' && s.repeat === 'one' && s.current && isPlayable(s.current)) {
     // Under a fresh id, from the same list as before.
-    const again = { ...s.current, id: nextId() }
+    const clean = clearSkipped(s.current)
+    const again = { ...clean, id: nextId() }
+    const rank = s.playOrder.indexOf(s.current.id)
+    const playOrder = rank < 0 ? s.playOrder : s.playOrder.slice()
+    if (rank >= 0) playOrder[rank] = again.id
     return {
       ...s,
       current: again,
+      playOrder,
       positionMs: 0,
       anchorAt: now,
       stalled: isPreparing(again),
-      history: [...s.history, s.current].slice(-HISTORY_LIMIT),
+      history: [...s.history, clean].slice(-HISTORY_LIMIT),
     }
   }
 
@@ -451,13 +471,12 @@ function advance(s: Session, context: Context, reason: AdvanceReason): Session {
   const queued = s.queue.findIndex(isPlayable)
   if (queued >= 0) return { ...startEntry(s, s.queue[queued]!, now, playing, false), manual, queue: s.queue.slice(queued + 1) }
   const queue = s.queue.length ? [] : s.queue
-  const playOrder = s.playOrder.length ? [] : s.playOrder
 
   if (s.repeat === 'all') {
     // The context comes round again; what was queued by hand is not part of it.
     const played = s.current && isPlayable(s.current) && !s.fromManual ? [...s.playedInCycle, s.current] : s.playedInCycle
     const again = played.filter(isPlayable)
-    const cycle = again.map(entry => ({ ...entry, id: nextId() }))
+    const cycle = again.map(entry => ({ ...clearSkipped(entry), id: nextId() }))
     const [first, ...rest] = cycle
     if (first) {
       const rank = ranks(s.playOrder)
@@ -479,16 +498,17 @@ function advance(s: Session, context: Context, reason: AdvanceReason): Session {
         ...startEntry(s, s.autoplayQueue[suggested]!, now, playing, false),
         manual,
         queue,
-        playOrder,
+        playOrder: s.playOrder.length ? [] : s.playOrder,
         autoplayQueue: s.autoplayQueue.slice(suggested + 1),
       }
     }
   }
 
   if (!s.current) return s
-  if (isPreparing(s.current)) return { ...s, manual, queue, playOrder, playing: false }
+  // Stopping in place keeps the context. Shuffle off still needs the last song's rank.
+  if (isPreparing(s.current)) return { ...s, manual, queue, playing: false }
   const positionMs = reason === 'failed' ? 0 : s.current.durationMs || positionAt(s, now)
-  return { ...s, manual, queue, playOrder, playing: false, positionMs, anchorAt: now, stalled: false }
+  return { ...s, manual, queue, playing: false, positionMs, anchorAt: now, stalled: false }
 }
 
 /**
@@ -502,8 +522,8 @@ function previous(s: Session, now: number, restart: boolean): Session {
   if (s.current && restart && (index < 0 || positionAt(s, now) >= PREVIOUS_RESTART_MS)) {
     return s.current.state === 'preparing' ? s : { ...s, positionMs: 0, anchorAt: now }
   }
-  const entry = s.playedInCycle[index]!
-  const back = s.current && isPlayable(s.current) ? s.current : null
+  const entry = clearSkipped(s.playedInCycle[index]!)
+  const back = s.current && isPlayable(s.current) ? clearSkipped(s.current) : null
   // The current entry goes back to the list it came from.
   const toManual = s.fromManual ? back : null
   const toQueue = s.fromManual ? null : back
@@ -541,12 +561,13 @@ function jump(s: Session, entryId: string, now: number): Session {
   }
   const inPrevious = s.playedInCycle.findIndex(item => item.id === entryId)
   if (inPrevious >= 0) {
-    const entry = s.playedInCycle[inPrevious]!
-    if (!isPlayable(entry)) return s
-    const back = s.current && isPlayable(s.current) ? s.current : null
+    const raw = s.playedInCycle[inPrevious]!
+    if (!isPlayable(raw)) return s
+    const entry = clearSkipped(raw)
+    const back = s.current && isPlayable(s.current) ? clearSkipped(s.current) : null
     const toManual = s.fromManual ? back : null
     const toQueue = [
-      ...s.playedInCycle.slice(inPrevious + 1).filter(isPlayable),
+      ...s.playedInCycle.slice(inPrevious + 1).filter(isPlayable).map(clearSkipped),
       ...(s.fromManual || !back ? [] : [back]),
     ]
     const returned = new Set([entry.id, ...toQueue.map(item => item.id)])
@@ -574,7 +595,7 @@ function jump(s: Session, entryId: string, now: number): Session {
   const entry = inQueue >= 0 ? s.queue[inQueue] : s.autoplayQueue[inAutoplay]
   if (!entry || !isPlayable(entry)) return s
   const skipped = inQueue >= 0 ? s.queue.slice(0, inQueue) : s.queue
-  const passed = skipped.filter(isPlayable)
+  const passed = skipped.filter(isPlayable).map(markSkipped)
   const started = startEntry(s, entry, now, true, false)
   return {
     ...started,
@@ -591,15 +612,14 @@ function jump(s: Session, entryId: string, now: number): Session {
  * entry, then the queue.
  */
 function shuffleOn(s: Session, seed: number): Session {
-  const heard = new Set(s.history.map(entry => entry.id))
-  const unheard = s.playedInCycle.filter(entry => isPlayable(entry) && !heard.has(entry.id))
+  const unheard = s.playedInCycle.filter(entry => isPlayable(entry) && entry.skipped === true)
   const pulled = new Set(unheard.map(entry => entry.id))
   const order = [...s.playedInCycle, ...(s.current && !s.fromManual ? [s.current] : []), ...s.queue].map(entry => entry.id)
   return {
     ...s,
     shuffle: true,
     playOrder: [...new Set(order)],
-    queue: shuffleEntries([...unheard, ...s.queue], seed),
+    queue: shuffleEntries([...unheard.map(clearSkipped), ...s.queue], seed),
     playedInCycle: pulled.size ? remove(s.playedInCycle, entry => pulled.has(entry.id)) : s.playedInCycle,
   }
 }
@@ -661,16 +681,22 @@ function shuffleOff(s: Session, context: Context): Session {
   }
 
   const after: QueueEntry[] = []
+  // Entries moving behind from `queue` were never heard; entries already in `playedInCycle`
+  // keep their own heard/skipped distinction.
+  const pushBefore = (entry: QueueEntry) => {
+    before.push(fromBehind?.has(entry.id) ? entry : markSkipped(entry))
+  }
   // An entry coming back from behind may be in history, so it is queued under a fresh id.
   const pushAfter = (entry: QueueEntry) => {
-    after.push(fromBehind?.has(entry.id) ? { ...entry, id: context.nextId() } : entry)
+    const clean = clearSkipped(entry)
+    after.push(fromBehind?.has(entry.id) ? { ...clean, id: context.nextId() } : clean)
   }
   for (let i = 0; i < slots.length; i += 1) {
     const slot = slots[i]
     if (slot === undefined) continue
     if (i < at) {
-      if (Array.isArray(slot)) for (let j = 0; j < slot.length; j += 1) before.push(slot[j]!)
-      else before.push(slot)
+      if (Array.isArray(slot)) for (let j = 0; j < slot.length; j += 1) pushBefore(slot[j]!)
+      else pushBefore(slot)
     } else if (Array.isArray(slot)) {
       for (let j = 0; j < slot.length; j += 1) pushAfter(slot[j]!)
     } else {
@@ -678,7 +704,7 @@ function shuffleOff(s: Session, context: Context): Session {
     }
   }
   if (rank.size < at) {
-    for (let i = 0; i < unrankedQueue.length; i += 1) before.push(unrankedQueue[i]!)
+    for (let i = 0; i < unrankedQueue.length; i += 1) pushBefore(unrankedQueue[i]!)
   } else {
     for (let i = 0; i < unrankedQueue.length; i += 1) pushAfter(unrankedQueue[i]!)
   }
@@ -782,18 +808,29 @@ function setBlockedTracks(s: Session, trackIds: readonly string[], blocked: bool
  * behind it in `playedInCycle` unless it was queued by hand.
  */
 function startEntry(s: Session, entry: QueueEntry, now: number, playing: boolean, fromManual: boolean): Session {
-  const finished = s.current && isPlayable(s.current) ? s.current : null
+  const cleanEntry = clearSkipped(entry)
+  const finished = s.current && isPlayable(s.current) ? clearSkipped(s.current) : null
   return {
     ...s,
-    current: entry,
+    current: cleanEntry,
     fromManual,
     playing,
     positionMs: 0,
     anchorAt: now,
-    stalled: isPreparing(entry),
+    stalled: isPreparing(cleanEntry),
     history: finished ? [...s.history, finished].slice(-HISTORY_LIMIT) : s.history,
     playedInCycle: finished && !s.fromManual ? [...s.playedInCycle, finished].slice(-CYCLE_LIMIT) : s.playedInCycle,
   }
+}
+
+function markSkipped(entry: QueueEntry): QueueEntry {
+  return entry.skipped ? entry : { ...entry, skipped: true }
+}
+
+function clearSkipped(entry: QueueEntry): QueueEntry {
+  if (!entry.skipped) return entry
+  const { skipped: _skipped, ...rest } = entry
+  return rest
 }
 
 function reanchor(s: Session, now: number): Session {

@@ -72,16 +72,45 @@ struct QueueOpsTests {
     let session = run(.initial, .playTracks(tracks: seeds(10), seed: 1), 0)
     let id = session.upcoming[4].id
     let next = run(session, .playQueueEntry(entryId: session.upcoming[5].id))
-    // The skipped entries move behind the current one by id; only the entry that was playing is written out.
+    // The skipped entries move behind the current one by ref with a skipped delta; only the entry that was playing is written out.
     let ops: [QueueOp] = [
       .splice(list: .queue, at: 0, remove: 6, insert: []),
       .splice(list: .history, at: 0, remove: 0, insert: [.entry(session.current!)]),
-      .splice(list: .playedInCycle, at: 0, remove: 0, insert: ([session.current!] + session.upcoming[..<5]).map { .ref($0.id) }),
+      .splice(list: .playedInCycle, at: 0, remove: 0, insert: [.ref(session.current!.id)] + session.upcoming[..<5].map { .ref($0.id, skipped: true) }),
     ]
     let (applied, _, after) = try roundTrip(session, next, ops)
     #expect(applied == after)
-    #expect(try String(decoding: JSONEncoder().encode(ops), as: UTF8.self).contains("{\"ref\":\"\(id)\"}"))
+    let json = try String(decoding: JSONEncoder().encode(ops), as: UTF8.self)
+    #expect(json.contains("\"ref\":\"\(id)\"") && json.contains("\"skipped\":true"))
     #expect(inserted(ops).filter { if case .entry = $0 { true } else { false } }.count == 1)
+
+    // Rewinding back across skipped entries clears `skipped` via `.ref(id, skipped: false)`.
+    let rewound = run(next, .playQueueEntry(entryId: next.playedInCycle[1].id))
+    let backOps: [QueueOp] = [
+      .splice(list: .queue, at: 0, remove: 0, insert: next.playedInCycle[2...].map { .ref($0.id, skipped: false) } + [.entry(next.current!)]),
+      .splice(list: .playedInCycle, at: 1, remove: 5, insert: []),
+    ]
+    let back = try roundTrip(next, rewound, backOps)
+    #expect(back.applied == back.after)
+    #expect(back.applied?.queue.allSatisfy { $0.skipped == nil } == true)
+
+    // In-place patch with a skipped ref delta and decoding plain refs without skipped (old server -> new Swift client).
+    let patchOps: [QueueOp] = [.patch(list: .playedInCycle, at: 1, entry: .ref(next.playedInCycle[1].id, skipped: false))]
+    let patched = try roundTrip(next, {
+      var modified = next
+      modified.playedInCycle[1].skipped = nil
+      return modified
+    }(), patchOps)
+    #expect(patched.applied == patched.after)
+    #expect(patched.applied?.playedInCycle[1].skipped == nil)
+
+    let plainRefJSON = Data("""
+      {"version":2,"queueVersion":2,"baseQueueVersion":1,"scope":{"type":"shared"},"lengths":{"manual":0,"queue":1,"history":0,"autoplayQueue":0,"playOrder":0,"playedInCycle":0},"ops":[{"op":"splice","list":"queue","at":0,"remove":0,"insert":[{"ref":"\(session.current!.id)"}]}]}
+      """.utf8)
+    let decodedPlain = try JSONDecoder().decode(SessionQueueOps.self, from: plainRefJSON)
+    let plainApplied = applyQueueOps(SessionQueue(playedInCycle: [session.current!]), decodedPlain.ops, lengths: nil)
+    #expect(plainApplied?.queue.first?.id == session.current!.id)
+    #expect(plainApplied?.queue.first?.skipped == nil)
   }
 
   @Test("carries the songs queued by hand as their own list")
