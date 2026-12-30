@@ -162,7 +162,7 @@ type AccountContextValue = {
    * Resolves with `twoFactor` (the challenge) when the password was right but the account also
    * wants a code from an authenticator app: `signInWithCode` finishes then.
    */
-  acceptTvSession: (response: import('@squirmy/contracts').AuthResponse) => Promise<void>;
+  acceptTvSession: (response: import('@squirmy/contracts').AuthResponse, pairing?: AbortSignal) => Promise<void>;
   signIn: (username: string, password: string, apiKey?: boolean) => Promise<{ twoFactor?: string; choose?: LibraryChoice } | void>;
   linkPlex: (choice: PlexServerChoice, signal: AbortSignal) => Promise<{ choose: LibraryChoice } | void>;
   quickConnect: () => Promise<{ code: string; poll: (signal: AbortSignal) => Promise<{ choose?: LibraryChoice } | null> }>;
@@ -388,10 +388,13 @@ export function AccountProvider({ children }: PropsWithChildren) {
       unsaved,
       accounts,
       connect: next => dispatch({ type: 'connected', server: next }),
-      acceptTvSession: async response => {
-        if (!server || state.status !== 'signIn') return;
+      acceptTvSession: async (response, pairing) => {
+        // Menu can change servers while the approved account's saved lists are loading.
+        const abandoned = () => login.signal.aborted || Boolean(pairing?.aborted);
+        if (!server || state.status !== 'signIn' || switching.current || abandoned()) return;
+        await open(response.user, server.url, abandoned);
+        if (abandoned()) return;
         rememberUsername(server.url, response.user.username);
-        await open(response.user);
         dispatch({ type: 'signedIn', token: response.token, user: response.user });
       },
       ...loginActions(server, api, login.signal, async (target, next, user, cancelled) => {

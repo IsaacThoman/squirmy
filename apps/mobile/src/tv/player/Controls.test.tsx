@@ -27,7 +27,10 @@ vi.mock('../../playback', () => ({
   useSleepTimer: () => ({ canSet: false, choices: [] }),
 }));
 vi.mock('../menus', () => ({
-  useTrackMenu: () => ({ actions: [{ id: 'info' }, { id: 'playlist' }], onAction: mocks.menu }),
+  useTrackMenu: () => ({ actions: [
+    { id: 'info', title: 'Info' }, { id: 'blockTrack', title: 'Block song' },
+    { id: 'playlist', title: 'Add to playlist', children: [{ id: 'playlist:p', title: 'Playlist' }] },
+  ], onAction: mocks.menu }),
 }));
 
 function mount(
@@ -39,7 +42,7 @@ function mount(
   const likedPresets = overrides.likedPresets ?? [];
   const likedIds = new Set(likedPresets.map(item => item.id));
   const props = {
-    track: { title: 'Test' }, shuffle: false, repeat: 'one', autoplay: true, heart: { label: 'Save', icon: 'heart' },
+    track: { id: 'a', title: 'Test' }, shuffle: false, repeat: 'one', autoplay: true, heart: { label: 'Save', icon: 'heart' },
     actions, awake: () => awake, artwork: 'compact', lyrics: false, queue: true,
     onArtwork: vi.fn(), onPanel: vi.fn(), hosting: overrides.hosting,
     visualizer: {
@@ -55,8 +58,9 @@ function mount(
       prevPreset: vi.fn(), randomPreset: vi.fn(), cycleNextPreset: vi.fn(), toggleAutoCycle: vi.fn(),
     },
   };
-  render(createElement(Controls, props as unknown as ComponentProps<typeof Controls>));
-  return props;
+  const view = () => createElement(Controls, { ...props, track: { ...props.track }, visualizer: { ...props.visualizer } } as unknown as ComponentProps<typeof Controls>);
+  const screen = render(view());
+  return { ...props, update: () => screen.rerender(view()) };
 }
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
@@ -72,18 +76,46 @@ it('routes the remote transport alternatives through the playback menu', () => {
 
 it('keeps the info button, song menu and layout selections independent', () => {
   const props = mount();
-  expect(mocks.items.find(item => item.id === 'more')!.actions!.map(item => item.id)).not.toContain('info');
+  const more = mocks.items.find(item => item.id === 'more')!.actions!;
+  expect(more.map(item => item.title)).not.toContain('Info');
   mocks.send('info');
   expect(mocks.push).toHaveBeenCalledWith('/track-info');
   mocks.send('more', 'speed:1.5');
   expect(mocks.rate).toHaveBeenCalledWith(1.5);
-  mocks.send('more', 'playlist');
-  expect(mocks.menu).toHaveBeenCalledWith('playlist');
+  mocks.send('more', more.find(item => item.title === 'Add to playlist')!.children![0]!.id);
+  expect(mocks.menu).toHaveBeenCalledWith('playlist:p');
   mocks.send('artwork', 'hidden');
   expect(props.onArtwork).toHaveBeenCalledWith('hidden');
   expect(props.visualizer.toggleLiquid).not.toHaveBeenCalled();
   mocks.send('lyrics');
   expect(props.onPanel).toHaveBeenCalledWith('lyrics');
+});
+
+it('does not apply open menu actions to the next song when playback advances', () => {
+  const { track, update } = mount();
+  const more = () => mocks.items.find(item => item.id === 'more')!.actions!;
+  const original = more();
+  const block = original.find(item => item.title === 'Block song')!;
+  const playlist = original.find(item => item.title === 'Add to playlist')!.children![0]!;
+  track.id = 'b';
+  update();
+  mocks.send('more', block.id);
+  mocks.send('more', playlist.id);
+  expect(mocks.menu).not.toHaveBeenCalled();
+  mocks.send('more', 'speed:1.5');
+  expect(mocks.rate).toHaveBeenCalledWith(1.5);
+  mocks.send('more', more().find(item => item.title === 'Block song')!.id);
+  expect(mocks.menu).toHaveBeenCalledExactlyOnceWith('blockTrack');
+});
+
+it('likes the preset named by the open menu even after auto-cycle', () => {
+  const { visualizer, update } = mount(true, 'milkdrop');
+  const like = mocks.items.find(item => item.id === 'liquid')!.actions!.find(item => item.title === 'Like preset')!;
+  const offered = visualizer.presetId;
+  visualizer.presetId = milkdropPreset(1).id;
+  update();
+  mocks.send('liquid', like.id);
+  expect(visualizer.toggleLiked).toHaveBeenCalledExactlyOnceWith(offered);
 });
 
 it('consumes a wake press before dispatching button actions', () => {
@@ -112,9 +144,9 @@ it('routes MilkDrop like, preset lists, cycle source and randomize menu actions'
   const button = mocks.items.find(item => item.id === 'liquid')!;
   expect(button.label).toContain(milkdropPreset(0).name);
 
-  const likeAction = button.actions!.find(item => item.id === 'like')!;
+  const likeAction = button.actions!.find(item => item.title === 'Unlike preset')!;
   expect(likeAction.title).toBe('Unlike preset');
-  mocks.send('liquid', 'like');
+  mocks.send('liquid', likeAction.id);
   expect(visualizer.toggleLiked).toHaveBeenCalledWith(visualizer.presetId);
 
   const likedMenu = button.actions!.find(item => item.id === 'liked-presets')!.children!;
@@ -150,7 +182,7 @@ it('routes MilkDrop like, preset lists, cycle source and randomize menu actions'
 it('hides the liked submenu and disables liked cycling until a preset is liked', () => {
   mount(true, 'milkdrop');
   const button = mocks.items.find(item => item.id === 'liquid')!;
-  expect(button.actions!.find(item => item.id === 'like')?.title).toBe('Like preset');
+  expect(button.actions!.some(item => item.title === 'Like preset')).toBe(true);
   expect(button.actions!.find(item => item.id === 'liked-presets')).toBeUndefined();
   const cycleActions = button.actions!.find(item => item.id === 'cycle')!.children!;
   const likedOption = cycleActions.find(item => item.id === 'cycle-source')!.children!.find(item => item.id === 'source:liked')!;

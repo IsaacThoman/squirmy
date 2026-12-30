@@ -25,6 +25,23 @@ export function trackMenuEntry(action: TrackAction): MenuAction {
   };
 }
 
+type SongMenu = { actions: MenuAction[]; onAction: (id: string) => void };
+
+/** UIKit keeps the open menu's actions even if Now Playing moves to another song.
+ * Scope each selectable item, including submenu choices, to the song that offered it. */
+export function nowPlayingMenu(trackId: string | undefined, menu: SongMenu): SongMenu {
+  const prefix = `song:${trackId}:`;
+  const scope = (action: MenuAction): MenuAction => action.children
+    ? { ...action, children: action.children.map(scope) }
+    : { ...action, id: prefix + action.id };
+  return {
+    actions: menu.actions.map(scope),
+    onAction: id => {
+      if (trackId && id.startsWith(prefix)) menu.onAction(id.slice(prefix.length));
+    },
+  };
+}
+
 const creditPrefix = 'credit:';
 
 /**

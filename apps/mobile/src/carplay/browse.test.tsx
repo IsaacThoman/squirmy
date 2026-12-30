@@ -426,6 +426,41 @@ describe('CarPlay cached and live pages', () => {
     expect(fake.prefetch).toHaveBeenCalledExactlyOnceWith('mix', 'preset:evening', { later: true });
   });
 
+  it('opens a downloaded album in collection order even when its recordings were last seen on other albums', () => {
+    fake.offline = true;
+    fake.downloaded = [{ ...makeTrack(1, 'other'), position: 8 }, makeTrack(2, 'single')];
+    fake.collections = [collection('album', fake.downloaded)];
+    const view = browse();
+    view.show(null);
+    const open = view.tabs[2]!.actions['downloaded:album:a1'];
+    expect(open).toMatchObject({ type: 'open', route: { id: 'a1', downloaded: true } });
+    if (open?.type !== 'open') throw new Error('Missing album');
+    view.show(open.route);
+    expect(view.page.actions.play).toMatchObject({ tracks: [{ id: 't-1' }, { id: 't-2' }] });
+  });
+
+  it('recognizes an offline library album by its tracks even if the cache names another release', () => {
+    fake.offline = true;
+    fake.streamed = [makeTrack(1, 'other')];
+    const view = browse();
+    view.show(null);
+    expect(view.tabs[1]!.actions['album:a1']).toMatchObject({ type: 'open' });
+    expect(view.initial(albumRoute).actions['song:t-1:0']).toMatchObject({ type: 'play' });
+  });
+
+  it('keeps Library and Downloads availability separate when their playlist contents differ', () => {
+    fake.offline = true;
+    fake.downloaded = [makeTrack(2)];
+    fake.collections = [collection('playlist', fake.downloaded)];
+    fake.library.push({ kind: 'playlist', playlist: storedPlaylist, playedAt: null, pinned: false });
+    const view = browse();
+    view.show(null);
+    expect(view.tabs[1]!.actions['playlist:p1']).toBeUndefined();
+    const open = view.tabs[2]!.actions['downloaded:playlist:p1'];
+    if (open?.type !== 'open') throw new Error('Missing playlist');
+    expect(view.initial(open.route).actions.play).toMatchObject({ tracks: [{ id: 't-2' }] });
+  });
+
   it('reconciles downloaded metadata before checking blocks, explicit restrictions and collection playability', () => {
     fake.downloaded = [makeTrack(1), makeTrack(2)];
     fake.saved.set('t-1', { ...makeTrack(1), blocked: true });
