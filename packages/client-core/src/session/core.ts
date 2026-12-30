@@ -303,13 +303,24 @@ function apply(s: Session, command: AnySessionCommand, context: Context): Sessio
     case 'setSleepTimer': {
       const { timer } = command
       if (!timer) return withoutSleepTimer(s)
-      if (timer.kind === 'time') return { ...s, sleepTimer: { kind: 'time', endsAt: now + timer.durationMs, durationMs: timer.durationMs } }
+      if (timer.kind === 'time') {
+        const latest = now + timer.durationMs
+        const endsAt = timer.endsAt === undefined ? latest : Math.min(timer.endsAt, latest)
+        // If the deadline passed in transit, stop once without arming another timer.
+        // A disconnected controller's expired request cannot stop another output.
+        if (endsAt <= now) {
+          if (s.activeDeviceId === null && !s.playing) return withoutSleepTimer(s)
+          return context.deviceId === s.activeDeviceId ? finishSleepTimer(s, now) : s
+        }
+        if (s.sleepTimer?.kind === 'time' && s.sleepTimer.endsAt === endsAt && s.sleepTimer.durationMs === timer.durationMs) return s
+        return { ...s, sleepTimer: { kind: 'time', endsAt, durationMs: timer.durationMs } }
+      }
       return s.sleepTimer?.kind === timer.kind ? s : { ...s, sleepTimer: { kind: timer.kind } }
     }
     case 'endSleepTimer': {
       const timer = s.sleepTimer
       if (timer?.kind !== 'time' || now < timer.endsAt) return s
-      return withoutSleepTimer(s.playing ? { ...reanchor(s, now), playing: false } : s)
+      return finishSleepTimer(s, now)
     }
     case 'trackEnded': {
       if (!s.current || command.entryId !== s.current.id) return s
@@ -342,6 +353,10 @@ function apply(s: Session, command: AnySessionCommand, context: Context): Sessio
       if (!s.current || s.current.id !== command.entryId || s.current.state === 'preparing') return s
       return { ...s, positionMs: capPosition(s.current, command.positionMs), anchorAt: now, stalled: command.stalled }
   }
+}
+
+function finishSleepTimer(s: Session, now: number): Session {
+  return withoutSleepTimer(s.playing ? { ...reanchor(s, now), playing: false } : s)
 }
 
 /** The session without its sleep timer; the same object when it has none. */

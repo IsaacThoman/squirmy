@@ -53,6 +53,7 @@ function isSleepTimerRequest(v: unknown): v is SleepTimerRequest {
   if (!isObj(v)) return false
   if (v.kind === 'track' || v.kind === 'queue') return true
   return v.kind === 'time' && isInt(v.durationMs) && v.durationMs > 0 && v.durationMs <= SLEEP_TIMER_MAX_MS
+    && (v.endsAt === undefined || (isFiniteNum(v.endsAt) && v.endsAt >= 0))
 }
 
 function isQueueEntry(v: unknown): v is QueueEntry {
