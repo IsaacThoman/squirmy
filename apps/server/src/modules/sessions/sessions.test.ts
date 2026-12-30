@@ -1812,7 +1812,9 @@ describe('sessions', () => {
       expect(afterExpired.state.sleepTimerClearedBy).toEqual({ commandId: 'evicted-expired-replay' })
       const revAfterExpired = afterExpired.state.sleepTimerRevision!
 
-      await phoneBack.send({ type: 'play' })
+      // The new Peer starts its counter over. This is a new Play, not a retry of playAlbum.
+      expect(await phoneBack.send({ type: 'play' }, 'resume-after-expired-replay')).toMatchObject({ ok: true })
+      expect((await getSnapshot(user.id)).state.playing).toBe(true)
       for (let i = 0; i < 105; i += 1) {
         let reply: CommandAck | undefined
         await runCommand(user.id, webBack.deviceId, {
