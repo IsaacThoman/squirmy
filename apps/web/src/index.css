@@ -319,11 +319,12 @@ html[data-desktop="true"] .desktop-drag {
   -webkit-app-region: drag;
   user-select: none;
 }
+/* Keep the transparent breadcrumb row draggable. Its Back button is already excluded. */
 html[data-desktop="true"] :is(
   .desktop-no-drag, button, a, input, select, textarea, label, summary,
   [contenteditable="true"], [draggable="true"], [role="button"], [role="link"],
   [role="tab"], [role="tablist"], [role="menu"], [role="slider"],
-  [role="separator"], [data-back-breadcrumb], [data-radix-scroll-area-viewport]
+  [role="separator"], [data-radix-scroll-area-viewport]
 ) { -webkit-app-region: no-drag; }
 
 html[data-desktop="true"] :is([data-shell-frame], .now-playing-slide) {

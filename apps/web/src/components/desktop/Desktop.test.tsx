@@ -1,13 +1,16 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { onlineManager } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { StrictMode, type CSSProperties, type ReactNode } from 'react'
-import { MemoryRouter, useLocation, useNavigate } from 'react-router'
+import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as services from '@/api/services'
 import { track } from '@/fixtures/catalog'
 import { LoginView } from '@/components/auth/AuthViews'
 import { AuthFrame } from '@/components/auth/AuthShell'
+import { BackBreadcrumb } from '@/components/layout/BackBreadcrumb'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useShareNoticeAction } from '@/desktop/notice-action'
 import { DesktopProvider } from '@/desktop/DesktopContext'
@@ -116,11 +119,28 @@ describe('DesktopTitleBar', () => {
     // Drawn over the page, the title bar's own strip would swallow clicks on what is up there.
     expect(strip()).toBeNull()
     expect(pane()!.firstElementChild).toHaveClass('desktop-drag', 'pointer-events-none')
+    const mark = () => document.querySelector('[data-desktop-identity] img')
+    expect(mark()).toHaveAttribute('width', '24')
+    expect(mark()?.closest('a')).toHaveClass('size-9')
     await act(async () => command.send('toggle-sidebar'))
     expect(pane()).toHaveClass('-mt-(--desktop-top)')
+    expect(mark()).toHaveAttribute('width', '24')
+    expect(mark()?.closest('button')).toHaveClass('size-9')
     await act(async () => command.send('toggle-sidebar'))
     act(() => fullscreen.send(true))
     expect(pane()).toBeNull()
+    expect(screen.getByRole('link', { name: 'Squirmy home' }).querySelector('img')).toHaveAttribute('width', '30')
+  })
+
+  it('excludes just the Back button from window dragging on a detail page', async () => {
+    render(<MemoryRouter initialEntries={['/library']}><BackBreadcrumb /><Link to="/mix/1">Mix</Link></MemoryRouter>)
+    fireEvent.click(screen.getByRole('link', { name: 'Mix' }))
+    const back = await screen.findByRole('button', { name: 'Back to Library' })
+    // Electron uses element bounds even for pointer-events: none. Check its exclusions against the rendered row.
+    const css = readFileSync(join(import.meta.dirname, '../../index.css'), 'utf8')
+    const exclusions = css.match(/:is\(([^()]*)\)\s*\{\s*-webkit-app-region: no-drag;/)![1]
+    expect(back.matches(exclusions)).toBe(true)
+    expect(back.closest('nav')!.matches(exclusions)).toBe(false)
   })
 
   it('subscribes to Snap and fullscreen, and uses artwork only on the active surface', async () => {

@@ -259,6 +259,7 @@ const SidebarView = memo(function SidebarView({
 
   const desktop = useDesktop()
   const slot = !mobile && desktop?.identitySlot
+  const logoSize = slot ? 24 : 30
   const inTitleBar = !mobile && desktopOs() === 'win32' && !desktop?.fullscreen && !window.matchMedia('(pointer: coarse)').matches
   const accountEntries: MenuEntry[] = [
     { kind: 'label', label: `${name} · ${external ? externalServerLabel(external.account.kind) : (user.role === 'admin' ? 'Admin' : 'Member')}` },
@@ -282,12 +283,12 @@ const SidebarView = memo(function SidebarView({
       <div className={cn('flex items-center gap-1 px-2', slot ? 'h-[38px]' : 'py-2')}>
         {collapsed ? (
           <button ref={toggleRef} type="button" onClick={toggle} onKeyDown={onToggleKeyDown} aria-label="Open sidebar" className={cn(logoControl, 'group/logo')}>
-            <LogoMark size={30} className={cn('group-hover/logo:hidden', desktop && 'group-focus-visible/logo:hidden')} />
+            <LogoMark size={logoSize} className={cn('group-hover/logo:hidden', desktop && 'group-focus-visible/logo:hidden')} />
             <PanelLeftOpen aria-hidden className={cn('hidden size-4 group-hover/logo:block', desktop && 'group-focus-visible/logo:block')} />
           </button>
         ) : (
           <Link to="/" onClick={onNavigate} aria-label="Squirmy home" className={logoControl}>
-            <LogoMark size={30} />
+            <LogoMark size={logoSize} />
           </Link>
         )}
         <span className={cn('min-w-0 flex-1 truncate whitespace-nowrap text-sm font-semibold', textTransition)}>Squirmy</span>
