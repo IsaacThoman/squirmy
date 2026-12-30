@@ -349,10 +349,12 @@ function withRevisions(
   sleepTimerClearedBy: Session['sleepTimerClearedBy'],
   playbackRevision: string | undefined,
   lastTransferCommandId?: string,
+  sleepTimerCommandId?: string,
 ): Session {
   if (
     session.sleepTimerRevision === sleepTimerRevision
     && session.sleepTimerClearedBy === sleepTimerClearedBy
+    && session.sleepTimerCommandId === sleepTimerCommandId
     && session.playbackRevision === playbackRevision
     && session.lastTransferCommandId === lastTransferCommandId
   ) return session
@@ -361,6 +363,8 @@ function withRevisions(
   else rest.sleepTimerRevision = sleepTimerRevision
   if (sleepTimerClearedBy === undefined) delete rest.sleepTimerClearedBy
   else rest.sleepTimerClearedBy = sleepTimerClearedBy
+  if (sleepTimerCommandId === undefined) delete rest.sleepTimerCommandId
+  else rest.sleepTimerCommandId = sleepTimerCommandId
   if (playbackRevision === undefined) delete rest.playbackRevision
   else rest.playbackRevision = playbackRevision
   if (lastTransferCommandId === undefined) delete rest.lastTransferCommandId
@@ -405,6 +409,7 @@ function commit(
   now = settings.now(),
   options?: {
     rotateSleepTimer?: boolean
+    sleepTimerCommandId?: string
     clearedBy?: Session['sleepTimerClearedBy']
     playback?: 'rotate' | 'preserve'
     transferCommandId?: string
@@ -416,6 +421,7 @@ function commit(
   const timerChanged = options?.rotateSleepTimer || previous.sleepTimer !== next.sleepTimer
   const sleepTimerRevision = timerChanged ? newId() : previous.sleepTimerRevision
   const sleepTimerClearedBy = timerChanged ? options?.clearedBy : previous.sleepTimerClearedBy
+  const sleepTimerCommandId = timerChanged ? options?.sleepTimerCommandId : previous.sleepTimerCommandId
   const rotatePlayback = options?.playback === 'rotate'
     || (options?.playback !== 'preserve' && playbackChanged(previous, next))
   const playbackRevision = rotatePlayback
@@ -424,7 +430,7 @@ function commit(
   // A retry can be acknowledged long after a different controller moved the playhead.
   // Keep proof of a successful reclaim only for the revision that it established.
   const lastTransferCommandId = rotatePlayback ? options?.transferCommandId : previous.lastTransferCommandId
-  next = withRevisions(next, sleepTimerRevision, sleepTimerClearedBy, playbackRevision, lastTransferCommandId)
+  next = withRevisions(next, sleepTimerRevision, sleepTimerClearedBy, playbackRevision, lastTransferCommandId, sleepTimerCommandId)
   // Sleep, catalog changes and remote controls can change what the receiver was asked to play.
   const moving = handoffs.get(record.key)
   let interrupted: Change['interrupted']
@@ -1425,14 +1431,15 @@ export function sync(userId: string, deviceId: string | null, ack: (reply: Sessi
 }
 
 /**
- * Recognizes a retry of the active host sleep timer receipt (`sleepTimerClearedBy.commandId`)
- * even when bounded command-id history evicted it after unrelated edits and a restart.
+ * The current timer or clear still identifies its command after history eviction.
+ * Applying a retried duration again would move the deadline forward.
  */
 function isActiveSleepTimerReceipt(session: Session, commandId: string, command: SessionCommand): boolean {
+  if (command.type !== 'setSleepTimer') return false
+  if (session.sleepTimer) return !!command.timer && session.sleepTimerCommandId === commandId
   const clearedBy = session.sleepTimerClearedBy
-  if (session.sleepTimer || !clearedBy || !('commandId' in clearedBy) || clearedBy.commandId !== commandId) return false
-  return command.type === 'setSleepTimer'
-    && (command.timer === null || (command.timer.kind === 'time' && command.timer.endsAt !== undefined))
+  if (!clearedBy || !('commandId' in clearedBy) || clearedBy.commandId !== commandId) return false
+  return command.timer === null || (command.timer.kind === 'time' && command.timer.endsAt !== undefined)
 }
 
 /**
@@ -1604,14 +1611,16 @@ async function applyCommand(
   const expiredRevision = command.type === 'trackEnded' && record.session.sleepTimer && !next.sleepTimer
     && record.session.sleepTimerRevision
   const clearedBy = expiredRevision ? { expiredRevision } : (clear || consumed) && deviceId ? { commandId } : undefined
+  const armed = deviceId && command.type === 'setSleepTimer' && next.sleepTimer && next.sleepTimer !== record.session.sleepTimer
   const playback: 'rotate' | 'preserve' | undefined = consumed ? 'preserve' : rotatesPlayback(command) ? 'rotate' : undefined
   const change = commit(
     record,
     next,
     consumed ? now : settings.now(),
-    rotateSleepTimer || clearedBy || playback
+    rotateSleepTimer || clearedBy || playback || armed
       ? {
           ...(rotateSleepTimer ? { rotateSleepTimer } : {}),
+          ...(armed ? { sleepTimerCommandId: commandId } : {}),
           ...(clearedBy ? { clearedBy } : {}),
           ...(playback ? { playback } : {}),
           ...(command.type === 'transfer' && command.deviceId === deviceId ? { transferCommandId: commandId } : {}),

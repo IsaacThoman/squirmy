@@ -229,6 +229,8 @@ export const SessionState = z.object({
    * replacement, clear, automatic consumption or scope transition). Absent before any timer change.
    */
   sleepTimerRevision: SleepTimerRevision.optional(),
+  /** The host command that armed the current timer. Absent for guest edits and copied timers. */
+  sleepTimerCommandId: z.string().min(1).max(64).optional(),
   /** What cleared the current timer, so reconnecting clients can distinguish
    * their own clear or a natural expiry from another listener's edit. */
   sleepTimerClearedBy: z.union([
