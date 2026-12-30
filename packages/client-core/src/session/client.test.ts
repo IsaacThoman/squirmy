@@ -4022,14 +4022,58 @@ describe('SessionClient sleep timer', () => {
     client.dispose()
   })
 
-  it.each(['saved after expiry', 'saved before expiry then relaunched past deadline'] as const)(
+  it.each(['playTracks', 'playQueueEntry', 'transfer'] as const)(
+    'starts audibly on offline %s when the timer on another output has expired',
+    async action => {
+      const { client, server, transport, engine, settle } = setup()
+      await settle()
+      server.apply({ type: 'playTracks', tracks: seeds(1, 2), seed: 1, playHere: true }, WEB)
+      server.apply({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: 60_000 } }, WEB)
+      await settle()
+      expect(client.getSnapshot().session).toMatchObject({ activeDeviceId: WEB, playing: true })
+      transport.disconnect()
+      await vi.advanceTimersByTimeAsync(90_000)
+
+      if (action === 'playTracks') client.dispatch({ type: action, tracks: seeds(3), seed: 2, playHere: true })
+      else if (action === 'playQueueEntry') client.dispatch({ type: action, entryId: client.getSnapshot().queue.queue[0]!.id, playHere: true })
+      else client.dispatch({ type: action, deviceId: PHONE, play: true })
+      await settle()
+      expect(engine.loaded!.gain).toBe(1)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(client.getSnapshot().session).toMatchObject({ activeDeviceId: PHONE, playing: true })
+      expect(client.getSnapshot().session.sleepTimer).toBeUndefined()
+      expect(engine.getStatus().state).toBe('playing')
+      client.dispose()
+    },
+  )
+
+  it('keeps the remaining fade when taking over before the deadline offline', async () => {
+    const { client, server, transport, engine, settle } = setup()
+    await settle()
+    server.apply({ type: 'playTracks', tracks: seeds(1), seed: 1, playHere: true }, WEB)
+    server.apply({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: 60_000 } }, WEB)
+    await settle()
+    const timer = client.getSnapshot().session.sleepTimer
+    transport.disconnect()
+    await vi.advanceTimersByTimeAsync(55_000)
+    client.dispatch({ type: 'transfer', deviceId: PHONE, play: true })
+    await settle()
+    expect(client.getSnapshot().session.sleepTimer).toEqual(timer)
+    expect(engine.loaded!.gain).toBeCloseTo(0.5, 1)
+    await vi.advanceTimersByTimeAsync(7_500)
+    expect(engine.getStatus().state).toBe('paused')
+    client.dispose()
+  })
+
+  it.each(['saved after expiry', 'remounted after expiry', 'saved before expiry then relaunched past deadline'] as const)(
     'lets deliberate Play resume audibly after an offline relaunch past the timer deadline (%s)',
     async mode => {
       const first = await playingHere(3)
       first.client.dispatch({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: 60_000 } })
       await first.settle()
       first.transport.disconnect()
-      if (mode === 'saved after expiry') {
+      const savedBeforeExpiry = mode === 'saved before expiry then relaunched past deadline'
+      if (!savedBeforeExpiry) {
         await vi.advanceTimersByTimeAsync(62_500)
         expect(first.client.getSnapshot().session.playing).toBe(false)
       } else {
@@ -4038,9 +4082,16 @@ describe('SessionClient sleep timer', () => {
       const restore = JSON.parse(JSON.stringify(first.client.save())) as SavedSession
       first.client.dispose()
 
-      if (mode !== 'saved after expiry') await vi.advanceTimersByTimeAsync(40_000)
+      if (savedBeforeExpiry) await vi.advanceTimersByTimeAsync(40_000)
       const second = setup({ server: first.server, restore, connect: false })
       await second.settle()
+      if (mode === 'remounted after expiry') {
+        // The saved server clock is five seconds ahead of the offline local clock.
+        second.client.dispose()
+        second.client.start()
+        await second.settle()
+        expect(second.client.getSnapshot().session.sleepTimer).toBeUndefined()
+      }
       second.client.dispatch({ type: 'play' })
       await second.settle()
       await vi.advanceTimersByTimeAsync(5_000)
