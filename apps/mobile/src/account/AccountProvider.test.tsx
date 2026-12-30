@@ -12,6 +12,7 @@ import { track } from '../library-store/testRows';
 import { accountKey, type AccountChoice } from './accounts';
 import { AccountProvider, AddAccountProvider, useAccount } from './AccountProvider';
 import type { Server } from './server';
+import { rememberUsername } from './storage';
 
 const serverA: Server = {
   url: 'https://a.example.com', name: 'Server A', version: '1.0.0', newAccounts: 'off',
@@ -163,6 +164,44 @@ afterEach(() => {
 });
 
 describe('AccountProvider', () => {
+  it.each(['change server', 'dismiss pairing', 'finish'])('keeps a pending TV library restore with its pairing attempt on %s', async outcome => {
+    mocks.initial = { server: serverA, token: null, user: null };
+    const read = Promise.withResolvers<void>();
+    const pairing = new AbortController();
+    const view = renderHook(() => ({ account: useAccount(), client: useQueryClient() }), { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.account.state.status).toBe('signIn'));
+      vi.mocked(rememberUsername).mockClear();
+      vi.mocked(restoreCache).mockImplementationOnce(async (client, key, cancelled) => {
+        await read.promise;
+        if (!cancelled?.()) client.setQueryData(['home'], { profile: key });
+      });
+      const attempt = view.result.current.account.acceptTvSession({ token: 'tv-a', user: userA }, pairing.signal);
+      if (outcome === 'change server') {
+        act(() => view.result.current.account.addAccount());
+        act(() => view.result.current.account.connect(serverB));
+      }
+      if (outcome === 'dismiss pairing') pairing.abort();
+      await act(async () => {
+        read.resolve();
+        await attempt;
+      });
+      if (outcome === 'finish') {
+        expect(view.result.current.account.state).toMatchObject({ status: 'signedIn', server: serverA, user: userA });
+        expect(view.result.current.client.getQueryData(['home'])).toEqual({ profile: keyA });
+        expect(rememberUsername).toHaveBeenCalledWith(serverA.url, userA.username);
+      } else {
+        expect(view.result.current.account.state).toMatchObject({ status: 'signIn', server: outcome === 'change server' ? serverB : serverA });
+        expect(view.result.current.client.getQueryData(['home'])).toBeUndefined();
+        expect(rememberUsername).not.toHaveBeenCalled();
+      }
+    } finally {
+      read.resolve();
+      view.result.current.client.clear();
+      view.unmount();
+    }
+  });
+
   it.each(['before', 'after'])('discards lists loaded %s Keychain reports a missing token', async timing => {
     mocks.initial = { currentKey: keyA, server: serverA, token: null, user: null };
     mocks.tokens.delete(keyA);
