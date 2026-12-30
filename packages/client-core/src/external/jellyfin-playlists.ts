@@ -4,6 +4,7 @@ import { ApiError, type ApiClient, type CallOptions } from '../api/unvalidated.j
 import { collectionArt } from './helpers.js'
 import { localId } from './identity.js'
 import { itemResult, jellyfinItem, ticksMs, type JellyfinClient, type JellyfinItem } from './jellyfin-client.js'
+import { playlistSlots, sourceMatches, type PlaylistEdit } from './playlist-slots.js'
 
 const created = z.object({ Id: z.string() })
 const permission = z.object({ CanEdit: z.boolean() })
@@ -14,6 +15,7 @@ export function jellyfinPlaylists(client: JellyfinClient) {
   const stale = () => new ApiError(409, 'playlist_changed', 'This playlist changed on ' + client.name + '. Reload it and try again.')
   const path = (playlistId: string) => '/Playlists/' + encodeURIComponent(remote(playlistId))
   const access = new Map<string, { owner: boolean; edit: boolean; isPublic: boolean }>()
+  const synthetic = playlistSlots(client, stale)
 
   function summary(item: JellyfinItem): PlaylistSummary {
     const artwork = client.cover(item.Id, item.ImageTags?.Primary)
@@ -52,24 +54,30 @@ export function jellyfinPlaylists(client: JellyfinClient) {
     return { result: summary(item), ids: data?.ItemIds }
   }
 
-  async function readPlaylist(playlistId: string, opts?: CallOptions): Promise<{ detail: PlaylistDetail; slots: Map<string, string> }> {
+  async function readPlaylist(playlistId: string, opts?: CallOptions, edit?: PlaylistEdit): Promise<{ detail: PlaylistDetail; slots: Map<string, string> }> {
+    const identify = synthetic.begin(playlistId)
     const [{ result }, data] = await Promise.all([
       metadata(playlistId, opts),
       request(path(playlistId) + '/Items', itemResult, { ...opts, query: { userId, fields: 'DateCreated,PlayAccess,ProviderIds', enableUserData: true } }),
     ])
     // On Jellyfin 12 the PlaylistItemId can be the song ID, including for duplicates.
-    // Compute ephemeral entry IDs locally without persisting them to account storage;
-    // Emby's move/delete endpoints resolve slot IDs from the in-memory map for this read.
+    const ids = !emby && data.Items.every(row => !row.PlaylistItemId || row.PlaylistItemId === row.Id)
+      ? identify(data.Items.map(row => row.Id), edit) : undefined
+    if (!ids) synthetic.forget(playlistId)
+    // Emby's move/delete endpoints resolve real slot IDs from the map for this read.
     const occurrences = new Map<string, number>()
     const slots = new Map<string, string>()
-    const items = data.Items.map(row => {
+    function entryId(row: JellyfinItem) {
       const key = row.PlaylistItemId || (emby ? '' : row.Id)
       const count = occurrences.get(key) ?? 0
       occurrences.set(key, count + 1)
       const itemId = localId(localUserId, 'playlist-entry', JSON.stringify([playlistId, key, count]))
       if (emby && key && count === 0) slots.set(itemId, key)
-      return { itemId, track: client.track(row), addedAt: row.DateCreated ?? result.updatedAt }
-    })
+      return itemId
+    }
+    const items = data.Items.map((row, index) => ({
+      itemId: ids?.[index] ?? entryId(row), track: client.track(row), addedAt: row.DateCreated ?? result.updatedAt,
+    }))
     const artworks = result.artworks.length ? result.artworks : collectionArt(items)
     const detail: PlaylistDetail = {
       ...result, items, artworks, trackCount: items.length, durationMs: items.reduce((sum, i) => sum + i.track.durationMs, 0),
@@ -112,7 +120,7 @@ export function jellyfinPlaylists(client: JellyfinClient) {
     const { ItemIds: ids } = await request(path(current.id), details)
     if (!ids || ids.length !== current.items.length || current.items.some((i, n) => remote(i.track.id) !== ids[n])) throw stale()
     await request(path(current.id), z.unknown(), { method: 'POST', body: { Ids: items.map(i => remote(i.track.id)) } })
-    return playlist(current.id)
+    return (await readPlaylist(current.id, undefined, { order: items })).detail
   }
 
   async function append(playlistId: string, additions: string[]) {
@@ -168,6 +176,7 @@ export function jellyfinPlaylists(client: JellyfinClient) {
     async deletePlaylist(playlistId) {
       requireAccess((await metadata(playlistId)).result, true)
       await request('/Items/' + encodeURIComponent(remote(playlistId)), z.unknown(), { method: 'DELETE' })
+      synthetic.forget(playlistId)
       return { ok: true }
     },
     async addPlaylistItems(playlistId, body) {
@@ -181,12 +190,13 @@ export function jellyfinPlaylists(client: JellyfinClient) {
         return [track]
       })
       await append(playlistId, additions)
-      return playlist(playlistId)
+      return (await readPlaylist(playlistId, undefined, { added: additions })).detail
     },
-    async movePlaylistItem(playlistId, { itemId, toIndex, anchor }) {
+    async movePlaylistItem(playlistId, { itemId, toIndex, anchor, expectedSource }) {
       const { detail: current, slots } = await readPlaylist(playlistId)
-      const item = current.items.find(i => i.itemId === itemId)
-      if (!item) throw stale()
+      const from = current.items.findIndex(i => i.itemId === itemId)
+      const item = current.items[from]
+      if (!item || !sourceMatches(current.items, from, expectedSource)) throw stale()
       const items = current.items.filter(i => i.itemId !== itemId)
       let index = toIndex
       if (anchor) {
