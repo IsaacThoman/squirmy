@@ -24,14 +24,17 @@ describe('mix-config', () => {
     const req = requestFromTemplate(discover, 'America/New_York')
     expect(req.name).toBe('New to you')
     expect(req.schedule.timezone).toBe('America/New_York')
-    expect(req.config.sources).toHaveLength(2)
+    expect(req.config.sources).toEqual([{ kind: 'discover', weight: 100, familiarity: 'new' }])
   })
 })
 
 describe('describeMixSources and mixRefreshPhrase', () => {
   const template = (id: string) => MIX_TEMPLATES.find(t => t.id === id)!
   it('reads the sources as one sentence, biggest share first', () => {
-    expect(describeMixSources(template('new-to-you').config.sources)).toBe('Mostly new artists, plus deep cuts')
+    expect(describeMixSources(template('new-to-you').config.sources)).toBe('New artists')
+    expect(describeMixSources([
+      { kind: 'discover', weight: 70, familiarity: 'new' }, { kind: 'library', weight: 30, scope: 'library', focus: 'deepCuts' },
+    ])).toBe('Mostly new artists, plus deep cuts')
     expect(describeMixSources(template('new-releases').config.sources)).toBe('New releases')
     expect(describeMixSources([defaultMixSource('trending', 50), defaultMixSource('library', 50)])).toBe('What’s trending and your library')
     expect(describeMixSources(template('daily-library').config.sources)).toBe('Your favorites, deep cuts and old favorites')

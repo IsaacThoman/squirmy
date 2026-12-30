@@ -461,7 +461,8 @@ async function resolveDiscover(source: MixDiscoverSource, ctx: SourceContext): P
   const hasTargetGenres = targetGenres.length > 0
   const hasTargetYears = ctx.filters.yearFrom != null || ctx.filters.yearTo != null
 
-  const [playedArtists, likedArtists] = await Promise.all([
+  const onlyNew = source.familiarity === 'new'
+  const [playedArtists, likedArtists, everPlayedArtists] = await Promise.all([
     db.execute<{ id: string; plays: number; genres: string[] }>(sql`
       with recent as materialized (
         select p.recording_id, count(*)::int as plays, max(p.started_at) as last_played
@@ -489,7 +490,16 @@ async function resolveDiscover(source: MixDiscoverSource, ctx: SourceContext): P
         and a.merged_into_id is null and not ${placeholderArtist('a')}
         and not exists (select 1 from blocked_artists ba where ba.user_id = ${ctx.userId} and ba.artist_id = a.id)
       order by l.created_at desc limit 20`),
+    // `new` promises artists the listener has not played: one play at any time counts, and so does a heart.
+    onlyNew
+      ? db.execute<{ id: string | null }>(sql`
+          select ${playArtist('r')} as id from recordings r
+          where r.id in (select p.recording_id from plays p where p.user_id = ${ctx.userId} and not p.skipped)
+          union
+          select l.entity_id from likes l where l.user_id = ${ctx.userId} and l.entity_type = 'artist'`)
+      : [],
   ])
+  const notNew = new Set(everPlayedArtists.map((row) => row.id))
 
   const artistPlayCount = new Map(playedArtists.map((row) => [row.id, row.plays]))
   const seedArtistRows: { id: string; genres: string[] }[] = []
@@ -565,14 +575,14 @@ async function resolveDiscover(source: MixDiscoverSource, ctx: SourceContext): P
       ])].slice(0, 8)
 
   const familiarArtistIds = [...new Set([...playedArtists.map((r) => r.id), ...likedArtists.map((r) => r.id)])]
-  const similarArtistIds = [...similarScore.keys()]
+  const similarArtistIds = [...similarScore.keys()].filter((id) => !notNew.has(id))
   const radioIds = [...radioScore.keys()]
   const ownCond = ctx.ownedOnly ? sql`and ${hasPresentFile('r.id')}` : sql``
   const radioAndChartIds = [...new Set([...radioIds, ...chartIds])]
 
-  const [similarTracks, familiarTracks, externalRows, genreTracks, yearTracks] = await Promise.all([
+  const [similarTracks, familiarTracks, externalRows, genreTracks, yearTracks, serverTracks] = await Promise.all([
     tracksByArtists(similarArtistIds, ctx, 120, true),
-    source.familiarity !== 'new' ? tracksByArtists(familiarArtistIds, ctx, 120, false) : [],
+    !onlyNew ? tracksByArtists(familiarArtistIds, ctx, 120, false) : [],
     radioAndChartIds.length > 0
       ? db.execute<{ id: string; albumId: string | null; artistId: string | null }>(sql`
           select r.id, ${bestAlbumOf()} as "albumId", r.primary_artist_id as "artistId"
@@ -581,6 +591,7 @@ async function resolveDiscover(source: MixDiscoverSource, ctx: SourceContext): P
       : [],
     tracksByGenres(effectiveGenres, ctx, 140),
     hasTargetYears ? tracksByYears(ctx.filters.yearFrom, ctx.filters.yearTo, ctx, 140, [...similarArtistIds, ...familiarArtistIds]) : [],
+    onlyNew ? serverTracksWithArtists(ctx) : [],
   ])
 
   const externalById = new Map(externalRows.map((row) => [row.id, row]))
@@ -589,12 +600,12 @@ async function resolveDiscover(source: MixDiscoverSource, ctx: SourceContext): P
   const seedAligned = hasTargetGenres && orderedSeedArtists.slice(0, 3).some((row) => genresOverlap(row.genres, targetGenres))
 
   const push = (id: string, albumId: string | null, artistId: string | null, base: number, trustedTopic = false) => {
+    if (notNew.has(artistId)) return
     const known = isKnownArtist(artistId)
-    if (source.familiarity === 'new' && known) return
     let score = base
     if (source.familiarity === 'familiar') {
       score += known ? 1.2 : -0.5
-    } else if (source.familiarity === 'new') {
+    } else if (onlyNew) {
       score += 0.4
     } else {
       score += known ? 0.1 : 0.35
@@ -628,7 +639,20 @@ async function resolveDiscover(source: MixDiscoverSource, ctx: SourceContext): P
     push(row.id, row.albumId, row.artistId, 0.9 + plays * 0.6 + (row.popularity ?? 0) * 0.2, false)
   }
 
+  // Last, so they only fill a mix the closer artists above cannot.
+  for (const row of serverTracks) push(row.id, row.albumId, row.artistId, 0.5)
+
   return keepPlayable(dedupeCandidates(candidates).slice(0, MAX_POOL), ctx.ownedOnly)
+}
+
+/** A sample of the server's songs the listener has not played, with the artist each counts for. */
+async function serverTracksWithArtists(ctx: SourceContext) {
+  const rows = await resolveLibrarySample({ kind: 'library', weight: 100, scope: 'server', focus: 'unheard' }, ctx, 0)
+  if (rows.length === 0) return []
+  const artists = await db.execute<{ id: string; artistId: string | null }>(sql`
+    select r.id, ${playArtist('r')} as "artistId" from recordings r where r.id = any(${uuidArray(rows.map((row) => row.id))})`)
+  const artistOf = new Map(artists.map((row) => [row.id, row.artistId]))
+  return rows.map((row) => ({ id: row.id, albumId: row.albumId, artistId: artistOf.get(row.id) ?? null }))
 }
 
 // ---------------------------------------------------------------------------

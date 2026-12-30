@@ -1,4 +1,4 @@
-import { MixDetail, MixDiscoverResponse, SearchResponse } from '@squirmy/contracts'
+import { MixDetail, MixDiscoverResponse, MixPreview, SearchResponse } from '@squirmy/contracts'
 import { eq, sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { FastifyInstance } from 'fastify'
@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, v
 import { buildApp } from '../../app.js'
 import { resetConfig } from '../../config.js'
 import { db, getDb } from '../../database/client.js'
-import { albums, blockedArtists, likes, mixes, presetMixes, similarMixes, sonicAnalyses } from '../../database/schema.js'
+import { albums, artists, blockedArtists, likes, mixes, presetMixes, similarMixes, sonicAnalyses } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { clearReadCache } from '../../lib/read-cache.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -700,6 +700,40 @@ describe('lazy preset mixes, discovery, and mix search', () => {
     expect(popDetail.liked).toBe(true)
     expect(popDetail.tracks.some((t) => popAlb.tracks.some((p) => p.recordingId === t.id))).toBe(true)
     expect(popDetail.tracks.some((t) => technoAlb.tracks.some((p) => p.recordingId === t.id))).toBe(false)
+  })
+
+  it('keeps artists the listener has played or hearted out of New to You', async () => {
+    const user = await signIn({ username: 'new-to-you-user', role: 'member' })
+    const own = async (name: string, genre: string, durationMs = 200_000) => {
+      const artist = await createArtist({ name })
+      const album = await createAlbum({ artist, title: `${name} LP`, owned: true, tracks: Array.from({ length: 6 }, (_, i) => ({ title: `${name} ${i + 1}`, durationMs })) })
+      await db.update(artists).set({ genres: [genre] }).where(eq(artists.id, artist.id))
+      return { artist, album }
+    }
+    const top = await own('Played Often', 'Dream Pop')
+    const once = await own('Played Once', 'Dream Pop')
+    const longAgo = await own('Played Long Ago', 'Dream Pop')
+    const hearted = await own('Hearted', 'Dream Pop')
+    const close = await own('Same Genre', 'Dream Pop')
+    const other = await own('Other Genre', 'Polka', 1_500_000)
+    const play = (one: typeof top, minutesAgo: number) =>
+      createPlay({ userId: user.id, recordingId: one.album.tracks[0]!.recordingId, albumId: one.album.albumId, completed: true, minutesAgo })
+    for (let i = 1; i <= 5; i++) await play(top, i * 60)
+    await play(once, 600)
+    for (let i = 0; i < 3; i++) await play(longAgo, (500 + i) * 1440)
+    await db.insert(likes).values({ userId: user.id, entityType: 'artist', entityId: hearted.artist.id })
+
+    const mix = body(await app.inject({ method: 'GET', url: '/api/v1/mixes/preset/discovery%3Anew-to-you', headers: user.headers }), MixDetail)
+    const names = mix.tracks.map((track) => track.artistCredit)
+    expect(names).toContain(close.artist.name)
+    for (const { artist } of [top, once, longAgo, hearted]) expect(names).not.toContain(artist.name)
+
+    // With too few close artists, the server's other unplayed ones fill the mix. Only this album's songs are that long.
+    const filled = body(await app.inject({
+      method: 'POST', url: '/api/v1/mixes/preview', headers: user.headers,
+      payload: { sources: [{ kind: 'discover', weight: 100, familiarity: 'new' }], trackCount: 10, filters: { durationMinSec: 1200 } },
+    }), MixPreview)
+    expect(new Set(filled.tracks.map((track) => track.artistCredit))).toEqual(new Set([other.artist.name]))
   })
 
   it('serves stale preset mixes immediately while deduplicating background refreshes and regenerating empty ones synchronously', async () => {

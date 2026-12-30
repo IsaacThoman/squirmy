@@ -19,7 +19,7 @@ describe('a new mix from a template', () => {
     const weekly = draftFromTemplate('new-to-you', 'America/New_York');
     expect(weekly.name).toBe('New to you');
     expect(weekly.description).toBe('');
-    expect(kinds(weekly)).toEqual(['discover', 'library']);
+    expect(kinds(weekly)).toEqual(['discover']);
     expect(weekly.filters.notPlayedInDays).toBe(90);
     expect(weekly.schedule).toMatchObject({ cadence: 'weekly', daysOfWeek: [1], hour: 6, timezone: 'America/New_York' });
     expect(CustomMixConfig.safeParse(toConfig(weekly)).success).toBe(true);
