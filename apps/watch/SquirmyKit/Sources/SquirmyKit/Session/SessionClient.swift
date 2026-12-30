@@ -597,6 +597,7 @@ public final class SessionClient {
     bestRtt = .infinity
     addClockSample(sentAt: sentAt, serverTime: reply.serverTime, receivedAt: scheduler.now())
     epoch += 1
+    let previousEntry = greeted && isActive() ? server?.session.current : nil
     let wasPlayingHere = isActive() && engineIsPlaying()
     let wasDetached = detached
     adopt(reply)
@@ -626,10 +627,18 @@ public final class SessionClient {
     if let active, active != device.id {
       pending.removeAll { playbackCommands.contains($0.command.type) }
     }
+    // A sent command with a missing reply may itself have advanced the server.
+    // Leave its retry and the rest of that batch together, even if prune removes it.
+    let awaitingPlayback = pending.contains { $0.sentEpoch != nil && playbackCommands.contains($0.command.type) }
     prune()
     // After a change of session there is nothing to take back.
     if !moved && active == nil {
-      reclaim(wasPlaying: wasPlayingHere)
+      if !awaitingPlayback, let previousEntry, let current = reply.snapshot.state.current,
+         previousEntry.id != current.id || previousEntry.trackId != current.trackId {
+        discardReplacedPlayback(wasPlaying: wasPlayingHere)
+      } else {
+        reclaim(wasPlaying: wasPlayingHere)
+      }
     } else if !moved, active == device.id, wasPlayingHere, pending.contains(where: { playbackCommands.contains($0.command.type) }) {
       sendEnginePosition()
     }
@@ -710,6 +719,22 @@ public final class SessionClient {
   private func outOfSession(_ deviceId: String) -> Bool {
     if detached { return deviceId != device.id }
     return devices.contains { $0.id == deviceId && $0.detached != nil }
+  }
+
+  /// Another device replaced the song and disconnected. Previous, seeks and
+  /// automatic ends still refer to our old queue. Keep queue edits and any new
+  /// playback the listener explicitly started after going offline.
+  private func discardReplacedPlayback(wasPlaying: Bool) {
+    let selection = pending.firstIndex { item in
+      switch item.command {
+      case .playTracks, .playQueueEntry, .play, .next, .transfer: true
+      default: false
+      }
+    }
+    let oldCommands = ..<(selection ?? pending.endIndex)
+    let edits = pending[oldCommands].filter { !playbackCommands.contains($0.command.type) }
+    pending.replaceSubrange(oldCommands, with: edits)
+    if selection != nil { reclaim(wasPlaying: wasPlaying) }
   }
 
   /// Takes the session back after the server gave up on this device while it kept playing offline, or ended tracks there.
