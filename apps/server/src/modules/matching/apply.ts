@@ -46,23 +46,34 @@ export type ApplyResult = {
   releaseId: string
   /** Albums that changed, including local-only ones merged away. */
   albumIds: string[]
+  /** Every artist the release credits, songwriters, producers and engineers included. */
   artistIds: string[]
+  /** Those an album or song is credited to. Only these are enriched ahead of a visit. */
+  performerIds: string[]
 }
 
 /** Queues album and artist enrichment jobs in bulk after `applyMatch` commits. */
 export async function enqueueEnrichment(results: readonly ApplyResult[]): Promise<void> {
   if (results.length === 0) return
   const albumIds = [...new Set(results.map((result) => result.albumId))]
-  const artistIds = [...new Set(results.flatMap((result) => result.artistIds))]
+  const artistIds = [...new Set(results.flatMap((result) => result.performerIds))]
   await enqueueMany('enrichment.album', albumIds.map((albumId) => ({ data: { albumId }, singletonKey: albumId })))
   await enqueueMany('enrichment.artist', artistIds.map((artistId) => ({ data: { artistId }, singletonKey: artistId })))
 }
 
-function allCredits(release: MbRelease): MbArtistCredit[] {
+/** Who the album and its songs are credited to, as their pages show it. */
+function performerCredits(release: MbRelease): MbArtistCredit[] {
   return [
     ...release.releaseGroup.artistCredit,
     ...release.artistCredit,
-    ...release.mediums.flatMap((medium) => medium.tracks.flatMap((track) => [...track.artistCredit, ...track.recording.artistCredit, ...(track.recording.relationshipCredits ?? [])])),
+    ...release.mediums.flatMap((medium) => medium.tracks.flatMap((track) => [...track.artistCredit, ...track.recording.artistCredit])),
+  ]
+}
+
+function allCredits(release: MbRelease): MbArtistCredit[] {
+  return [
+    ...performerCredits(release),
+    ...release.mediums.flatMap((medium) => medium.tracks.flatMap((track) => track.recording.relationshipCredits ?? [])),
   ]
 }
 
@@ -630,7 +641,10 @@ async function writeRecordingRelationships(
  * Applies `input.release` to the files in the caller's transaction: upserts its artists,
  * album (release group), release, recordings and every medium's tracks, links assigned
  * files as `matched`, and attaches extras (when asked) as `unmatched` with no track.
- * Queues enrichment for the album and artists with the transaction unless `deferEnrichment` is set.
+ * Queues enrichment for the album and the artists it and its songs are credited to with
+ * the transaction unless `deferEnrichment` is set. People only credited as songwriters,
+ * producers or engineers are left for a visit to their page: an album has dozens, and each
+ * costs a profile and a whole discography at MusicBrainz's one request a second.
  */
 export async function applyMatch(tx: Transaction, input: ApplyInput): Promise<ApplyResult> {
   await lockUpserts(tx)
@@ -734,10 +748,11 @@ export async function applyMatch(tx: Transaction, input: ApplyInput): Promise<Ap
   }
   await deleteOrphanLocalReleases(tx, localReleaseIds.filter((id) => id !== releaseId))
 
-  const touchedArtists = [...new Set(upserted.artistIds.values())]
+  const artistIds = [...new Set(upserted.artistIds.values())]
+  const performerIds = [...new Set(performerCredits(release).map((credit) => upserted.artistIds.get(credit.mbid)!))]
   if (!input.deferEnrichment) {
     await enqueue('enrichment.album', { albumId }, { singletonKey: albumId, tx })
-    for (const artistId of touchedArtists) await enqueue('enrichment.artist', { artistId }, { singletonKey: artistId, tx })
+    for (const artistId of performerIds) await enqueue('enrichment.artist', { artistId }, { singletonKey: artistId, tx })
   }
-  return { albumId, releaseId, albumIds: [albumId, ...upserted.mergedAlbumIds], artistIds: touchedArtists }
+  return { albumId, releaseId, albumIds: [albumId, ...upserted.mergedAlbumIds], artistIds, performerIds }
 }

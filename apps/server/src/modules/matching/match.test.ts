@@ -4,7 +4,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { db } from '../../database/client.js'
 import {
-  albums, artists, imports, likes, matchReviews, mediaFiles, playlistItems, playlists, recordingArtists, recordings, releases, releaseTracks,
+  albums, artists, imports, likes, matchReviews, mediaFiles, playlistItems, playlists, recordingArtists, recordingCredits, recordings, releases, releaseTracks,
 } from '../../database/schema.js'
 import { drainJobs, enqueue, jobs, startJobs, stopJobs } from '../../jobs/index.js'
 import { ProviderError } from '../../lib/http.js'
@@ -14,9 +14,12 @@ import { useTestDatabase } from '../../test/database.js'
 import { createLibraryRoot, createUser } from '../../test/factories.js'
 import { useHttpFixtures } from '../../test/http.js'
 import { demoAlbums, ingestAlbum, ingestLoose, type DemoAlbum } from '../../test/matching.js'
+import { musicbrainz } from '../metadata/index.js'
+import { applyMatch, enqueueEnrichment } from './apply.js'
 import { matchingModule } from './index.js'
-import { matchGroup, sweep } from './match.js'
+import { groupEvidence, matchGroup, sweep } from './match.js'
 import { queueNewlyPossibleMatching, retryWithFingerprints } from './retry.js'
+import { evaluate } from './score.js'
 
 const okComputerGroup = 'b1392450-e666-3926-a536-22c65f834433'
 const okComputerCd = '52709206-8816-3c12-9ff6-f957f2f1eecf'
@@ -109,6 +112,34 @@ describe('matching.match-album', () => {
     await matchGroup(rootId, ingested.groupKey)
     expect(http.requests).toEqual([])
     expect(await filesOf(ingested)).toEqual(before)
+  })
+
+  it('enriches who an album is credited to, and leaves its songwriters and producers for a visit', async () => {
+    const ingested = await ingestAlbum(rootId, demoAlbums.okComputer, { folder: 'credits/OK Computer' })
+    const release = structuredClone((await musicbrainz.getRelease(okComputerCd))!)
+    const [first, second] = release.mediums[0]!.tracks
+    const guest = { mbid: '5b0f1c1e-0000-4000-8000-000000000001', name: 'Test Guest', joinPhrase: '' }
+    const producer = { mbid: '5b0f1c1e-0000-4000-8000-000000000002', name: 'Test Producer', joinPhrase: '', role: 'producer' as const }
+    first!.recording.relationshipCredits = [producer, { ...release.artistCredit[0]!, role: 'composer' }]
+    second!.artistCredit = [...second!.artistCredit, guest]
+    await db.execute(sql`delete from pgboss.job where name like 'enrichment.%'`)
+
+    const files = await filesOf(ingested)
+    const evaluation = evaluate(groupEvidence(files), release)
+    const result = await db.transaction((tx) => applyMatch(tx, {
+      release, evaluation, source: 'search', fileIds: files.map((file) => file.id), locked: false, attachExtras: true,
+    }))
+    const named = new Map((await db.select().from(artists).where(inArray(artists.id, result.artistIds))).map((artist) => [artist.name, artist.id]))
+    expect([...named.keys()].sort()).toEqual(['Radiohead', 'Test Guest', 'Test Producer'])
+    expect(await db.select().from(recordingCredits).where(eq(recordingCredits.artistId, named.get('Test Producer')!))).toHaveLength(1)
+
+    const enriched = [named.get('Radiohead'), named.get('Test Guest')].sort()
+    const queued = async () => (await queuedJobs('enrichment.artist')).map((job) => job.data.artistId).sort()
+    expect(await queued()).toEqual(enriched)
+    // The matcher queues them itself, after its transaction.
+    await db.execute(sql`delete from pgboss.job where name like 'enrichment.%'`)
+    await enqueueEnrichment([result])
+    expect(await queued()).toEqual(enriched)
   })
 
   it('tells the original edition from the deluxe one, both ways', async () => {
