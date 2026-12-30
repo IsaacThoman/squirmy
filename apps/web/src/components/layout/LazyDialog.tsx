@@ -8,7 +8,7 @@ export function LazyDialog({ open, onClose, title, children }: { open: boolean; 
   if (open && !mounted) setMounted(true)
   if (!mounted) return null
   return (
-    <ErrorBoundary fallback={({ error, retry }) => (
+    <ErrorBoundary resetKey={open} fallback={({ error, retry }) => (
       <Dialog open={open} onOpenChange={next => { if (!next) onClose() }}>
         <DialogContent title={title}>
           <ErrorMessage error={error} onRetry={retry} headingLevel={3} className="py-6" />

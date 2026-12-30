@@ -48,7 +48,7 @@ export function shellAssetPath(file: string): string {
   return file.replaceAll('\\', '/')
 }
 
-/** Precache only the core boot shell; lazy chunks, fonts and admin/settings views cache on first fetch. */
+/** Precache the boot shell and the pages that work offline; other lazy chunks and fonts cache on first fetch. */
 function offlineShell(): Plugin {
   return {
     name: 'squirmy-offline-shell',
@@ -64,9 +64,15 @@ function offlineShell(): Plugin {
         ])
         for (const match of html.matchAll(/(?:src|href)="\/([^"]+)"/g)) paths.add(match[1]!)
 
-        // Offline Home opens Downloads and offline sign-out opens Login even on a first visit.
-        // Those routes and the worker registration are lazy imports, so walk their static dependencies too.
-        const roots = ['/src/SignedInApp.tsx', '/src/pages/downloads.tsx', '/src/pages/account.tsx', '/src/lib/service-worker.ts']
+        // What someone can use without the server, even if they never opened it before: Downloads, the
+        // pages of music (which show what was loaded earlier), the player and settings, and Login after an
+        // offline sign-out. They are lazy imports, so walk their static dependencies too. Admin, imports
+        // and uploads do nothing offline.
+        const roots = [
+          '/src/SignedInApp.tsx', '/src/lib/service-worker.ts', '/src/pages/account.tsx', '/src/pages/downloads.tsx', '/src/pages/settings.tsx',
+          ...['album', 'artist', 'genre', 'library', 'mix', 'playlist', 'search', 'wantlist'].map(page => `/src/pages/music/${page}.tsx`),
+          '/src/components/layout/PlaylistTools.tsx', '/src/components/player/NowPlaying.tsx',
+        ]
         const visited = new Set<string>()
         const walkStatic = (fileName: string) => {
           if (visited.has(fileName)) return
@@ -97,7 +103,7 @@ function offlineShell(): Plugin {
 
         const files = [...paths]
           .filter(file => diskFiles.includes(file) && file !== 'sw.js' && !file.endsWith('.map'))
-          .filter(file => !/^assets\/(?:autoeq|admin|settings|external-adapters|milkdrop)/i.test(file))
+          .filter(file => !/^assets\/(?:autoeq|admin|external-adapters|milkdrop)/i.test(file))
           .sort()
         const worker = readFileSync(new URL('./public/sw.js', import.meta.url), 'utf8')
         const hash = createHash('sha256').update(worker)
@@ -212,7 +218,7 @@ export default defineConfig(({ mode }) => ({
             {
               name: 'core',
               includeDependenciesRecursively: false,
-              test: /node_modules[\\/](?:@tanstack[\\/](?:react-query|query-core)|clsx|class-variance-authority|tailwind-merge|@floating-ui|thumbhash|lucide-react[\\/]dist[\\/]esm[\\/](?:shared[\\/]|(?:createLucideIcon|Icon|context)\.mjs$|icons[\\/](?:cloud-off|eighth-note|link-2-off|pause|play|rotate-cw|triangle-exclamation-point)\.mjs$)|@radix-ui[\\/](?:react-tooltip|react-popper|react-slot|react-compose-refs|react-primitive|primitive|react-context|react-presence|react-dismissable-layer|react-focus-scope|react-portal|react-visually-hidden|react-use-[^\\/]+|react-id|react-arrow|number|rect)[\\/])|packages[\\/]contracts[\\/](?:dist[\\/]runtime\.js|src[\\/]runtime\.ts)|packages[\\/]client-core[\\/](?:dist|src)[\\/](?:api[\\/]unvalidated|format|timers|detail-wait|played|home|streaming|artwork)\.(?:js|ts)$|apps[\\/]web[\\/]src[\\/](?:api[\\/](?:errors|follow-pending|queries|query-client|services)|auth[\\/](?:session|external-context)|components[\\/]layout[\\/](?:Logo|ErrorBoundary)|components[\\/]music[\\/](?:Cover|use-crossfade)|components[\\/]ui[\\/](?:button|icon-button|tooltip|tooltip-signal|feedback|input|query-state)|lib[\\/](?:artwork|catalog|codecs|document-title|format|use-debounced|utils)|player[\\/](?:played|engine[\\/]audio-session))\.(?:ts|tsx)$/,
+              test: /node_modules[\\/](?:@tanstack[\\/](?:react-query|query-core)|clsx|class-variance-authority|tailwind-merge|@floating-ui|thumbhash|lucide-react[\\/]dist[\\/]esm[\\/](?:shared[\\/]|(?:createLucideIcon|Icon|context)\.mjs$|icons[\\/](?:cloud-off|eighth-note|link-2-off|pause|play|rotate-cw|triangle-exclamation-point)\.mjs$)|@radix-ui[\\/](?:react-tooltip|react-popper|react-slot|react-compose-refs|react-primitive|primitive|react-context|react-presence|react-dismissable-layer|react-focus-scope|react-portal|react-visually-hidden|react-use-[^\\/]+|react-id|react-arrow|number|rect)[\\/])|packages[\\/]contracts[\\/](?:dist[\\/]runtime\.js|src[\\/]runtime\.ts)|packages[\\/]client-core[\\/](?:dist|src)[\\/](?:api[\\/]unvalidated|format|timers|detail-wait|played|home|streaming|artwork)\.(?:js|ts)$|apps[\\/]web[\\/]src[\\/](?:api[\\/](?:errors|follow-pending|queries|query-client|services)|auth[\\/](?:session|external-context)|components[\\/]layout[\\/](?:Logo|ErrorBoundary)|components[\\/]music[\\/](?:Cover|use-crossfade)|components[\\/]ui[\\/](?:button|icon-button|tooltip|tooltip-signal|feedback|input|query-state)|lib[\\/](?:artwork|catalog|codecs|document-title|format|lazy|use-debounced|utils)|player[\\/](?:played|engine[\\/]audio-session))\.(?:ts|tsx)$/,
             },
             // Heavy interactive Radix widgets, virtualizers and app icons used by signed-in and Jam views, not /s/:token.
             {
@@ -225,7 +231,7 @@ export default defineConfig(({ mode }) => ({
             {
               name: 'app',
               includeDependenciesRecursively: false,
-              test: /packages[\\/]client-core[\\/](?!(?:dist|src)[\\/](?:autoeq|external)[\\/]|(?:dist|src)[\\/]guest-code\.|(?:dist|src)[\\/]api[\\/](?:client|routes)\.|(?:dist|src)[\\/]session[\\/](?:reducer|scope|client|local|queue-ops|undo|validate)\.|(?:dist|src)[\\/](?:index|abr|equalizer|hearts|socket|transition)\.)|apps[\\/]web[\\/]src[\\/](?:desktop[\\/]context|api[\\/](?:prefetch|patch|use-search)|auth[\\/](?:external-ids|external-url)|offline[\\/](?:context|DownloadedBadge|use-download-menu)|components[\\/]ui[\\/]|components[\\/]layout[\\/](?:Page|scroll-context)|components[\\/]music[\\/](?:CollectionArt|library-save-entry|TrackRowMenu|ArtworkCanvas|ArtworkBackdrop|backdrop\.css|PrefetchLink|Equalizer|LibrarySave|selection|track-menu|SelectionBar|use-list-selection|use-artwork-pixels|album-menu|result-menus|Cards|use-end-reached|ArtistLinks|use-virtual-rows|search-row|SearchRow)|components[\\/]player[\\/](?:ListenTogether|listen-together|use-guest-code|mute|progress|Transport|PlayerStatus|SleepTimer|playback-speed|use-song-menu|SongMenu)|lib[\\/](?!(?:appearance|density|desktop|color-themes|color|sso|passkeys|file-download|fuzzy|recent-searches|use-after-paint)\.)|player[\\/](?:player-context|library-context|on-demand-context|use-still-loading|queue-items|status|visualizer-audio|shortcuts|use-dropped-music|visualizer|use-track-actions|use-play-collections|use-album-menu|use-playlist-menu|engine[\\/]engine-context)|realtime[\\/]realtime-context)/,
+              test: /packages[\\/]client-core[\\/](?!(?:dist|src)[\\/](?:autoeq|external)[\\/]|(?:dist|src)[\\/]guest-code\.|(?:dist|src)[\\/]api[\\/](?:client|routes)\.|(?:dist|src)[\\/]session[\\/](?:reducer|scope|client|local|queue-ops|undo|validate)\.|(?:dist|src)[\\/](?:index|abr|equalizer|hearts|socket|transition)\.)|apps[\\/]web[\\/]src[\\/](?:desktop[\\/]context|api[\\/](?:prefetch|patch|use-search)|auth[\\/](?:external-ids|external-url)|offline[\\/](?:context|OfflinePage|DownloadedBadge|use-download-menu)|components[\\/]ui[\\/]|components[\\/]layout[\\/](?:Page|scroll-context)|components[\\/]music[\\/](?:CollectionArt|library-save-entry|TrackRowMenu|ArtworkCanvas|ArtworkBackdrop|backdrop\.css|PrefetchLink|Equalizer|LibrarySave|selection|track-menu|SelectionBar|use-list-selection|use-artwork-pixels|album-menu|result-menus|Cards|use-end-reached|ArtistLinks|use-virtual-rows|search-row|SearchRow)|components[\\/]player[\\/](?:ListenTogether|listen-together|use-guest-code|mute|progress|Transport|PlayerStatus|SleepTimer|playback-speed|use-song-menu|SongMenu)|lib[\\/](?!(?:appearance|density|desktop|color-themes|color|sso|passkeys|file-download|fuzzy|recent-searches|use-after-paint)\.)|player[\\/](?:player-context|library-context|on-demand-context|use-still-loading|queue-items|status|visualizer-audio|shortcuts|use-dropped-music|visualizer|use-track-actions|use-play-collections|use-album-menu|use-playlist-menu|engine[\\/]engine-context)|realtime[\\/]realtime-context)/,
             },
             // SignedInApp-only shared modules (not used by /s/:token or /jam/:id): coalesced into a single
             // chunk alongside socket.io so SignedInApp stage 3 fits inside 1 HTTP/1.1 6-connection wave.

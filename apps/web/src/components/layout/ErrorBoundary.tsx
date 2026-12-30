@@ -3,18 +3,8 @@ import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/feedback'
 import { usePageTitle } from '@/lib/document-title'
+import { forgetFailedParts, isChunkLoadError } from '@/lib/lazy'
 import { cn } from '@/lib/utils'
-
-/**
- * A part of the app that failed to download: after a new version is deployed, an open tab asks
- * for files that no longer exist. Reloading fetches the new version; retrying in place cannot,
- * because a lazy component keeps its failed import.
- */
-function isChunkLoadError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false
-  return error.name === 'ChunkLoadError'
-    || /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Unable to preload CSS/i.test(error.message)
-}
 
 type ErrorBoundaryProps = {
   children: ReactNode
@@ -43,6 +33,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   componentDidCatch(error: unknown, info: ErrorInfo) {
+    // Nothing asks for the part again until this boundary shows its children again.
+    forgetFailedParts()
     // Development builds log it already; a production console otherwise shows nothing useful.
     if (!import.meta.env.DEV) console.error(error, info.componentStack)
   }
@@ -58,7 +50,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 }
 
 /** A page that failed in place of the page: its heading is the page's, and the tab is named for it. */
-function PageError(props: { error: unknown; onRetry: () => void; className?: string }) {
+export function PageError(props: { error: unknown; onRetry: () => void; className?: string }) {
   usePageTitle('Page did not load')
   return <ErrorMessage {...props} headingLevel={1} />
 }

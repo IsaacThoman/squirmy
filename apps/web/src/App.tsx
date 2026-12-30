@@ -1,6 +1,7 @@
 import { DesktopTrackRoute } from '@/desktop/DesktopTrackRoute'
 import { isDesktopRuntime } from '@/lib/desktop'
-import { lazy, Suspense, type ReactNode } from 'react'
+import { lazy } from '@/lib/lazy'
+import { Suspense, type ReactNode } from 'react'
 import { Navigate, Route, Routes } from 'react-router'
 import { AdminOnly, Bootstrap, NativeOnly, RequireSetup, SignedInOnly, SignedOutOnly } from '@/auth/guards'
 import { SplashView } from '@/components/auth/AuthShell'

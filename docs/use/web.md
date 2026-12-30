@@ -78,6 +78,8 @@ Create playlists from **+** in the sidebar (up to 10,000 songs per playlist and 
 
 Choose **Download for offline** in a song, album, or playlist menu (separate from **Download file**, which saves raw audio to disk). Lyrics save with tracks. Play saved music from **Downloads** in the sidebar (Home opens straight there offline) and manage storage in **Settings → Downloads**. Collections save as snapshots.
 
+Offline, Downloads, Library, Search, Settings and Now Playing open even if you never opened them before. Pages show what was loaded earlier. One that needs the server says so and opens when the connection returns.
+
 > **Requirements:** Offline downloads require **HTTPS** or `localhost` in a browser supporting service workers and offline storage. Downloads are stored per browser profile and account; clearing the site's browser data removes them.
 
 ## Devices and listening together
