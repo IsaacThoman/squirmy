@@ -728,6 +728,27 @@ struct SessionClientSleepTimerTests {
     #expect(c.server.session.sleepTimer == nil)
   }
 
+  @Test("blocking the only Play Next song starts the queue fade and unblocking it restores volume",
+        arguments: [RepeatMode.one, .off], [true, false])
+  func queueFadeAfterBlockChange(_ mode: RepeatMode, fading: Bool) async {
+    let c = await playingHere(1, fading: fading)
+    c.client.dispatch(.setRepeat(mode))
+    c.client.dispatch(.setSleepTimer(.queue))
+    c.client.dispatch(.enqueue(tracks: seeds(7), placement: .next))
+    await c.settle()
+    await c.advance(195_000)
+    for blocked in [true, false, true] {
+      c.server.apply(.setBlockedTracks(trackIds: [track(7)], blocked: blocked))
+      await c.settle()
+      let level = fading ? c.engine.fades.last : c.engine.loaded?.gain
+      #expect(roughly(level, blocked ? 0.5 : 1))
+    }
+    c.engine.finish()
+    await c.settle()
+    #expect(!c.server.session.playing)
+    #expect(c.server.session.sleepTimer == nil)
+  }
+
   @Test("hands an engine that fades everything the fade on its own, leaving it out of the gains")
   func fadingEngine() async {
     let c = await playingHere(fading: true)
