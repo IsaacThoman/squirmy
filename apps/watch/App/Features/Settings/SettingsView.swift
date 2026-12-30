@@ -329,7 +329,7 @@ extension AppModel {
 
   /// Forgets the cached pages and covers (downloads keep theirs); screens load afresh.
   func clearCachedPages() async {
-    await cache?.store.clear()
+    await cache?.store.clearUnpinned()
     await ArtworkLoader.shared.clear()
   }
 }

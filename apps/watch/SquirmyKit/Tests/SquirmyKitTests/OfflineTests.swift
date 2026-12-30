@@ -298,6 +298,33 @@ struct ResponseStoreTests {
     #expect(home.map { Date().timeIntervalSince($0.savedAt) < 60 } == true)
   }
 
+  @Test(arguments: [false, true])
+  func clearingCachedPagesKeepsDownloadedDetails(cold: Bool) async {
+    let dir = directory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let writer = ResponseStore(directory: dir)
+    let album = Endpoint<AlbumDetail>.album("a").cacheKey
+    let data = Data("saved album".utf8)
+    await writer.put(album, data, pin: true)
+    let keptBytes = await writer.size()
+    await writer.put("/home", Data("browsing".utf8))
+
+    let store = cold ? ResponseStore(directory: dir) : writer
+    await store.clearUnpinned()
+    #expect(await store.size() == keptBytes)
+    for checked in [store, ResponseStore(directory: dir)] {
+      #expect(await checked.isPinned(album))
+      #expect(await checked.get(album)?.data == data)
+      #expect(await checked.get("/home") == nil)
+    }
+
+    // Forgetting the entire account still removes its downloads' details.
+    await store.clear()
+    let cleared = ResponseStore(directory: dir)
+    #expect(await cleared.get(album) == nil)
+    #expect(await !cleared.isPinned(album))
+  }
+
   @Test func prunesTheOldestUnpinnedAnswers() async {
     let dir = directory()
     defer { try? FileManager.default.removeItem(at: dir) }

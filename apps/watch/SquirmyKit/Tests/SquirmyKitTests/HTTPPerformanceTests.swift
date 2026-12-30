@@ -207,6 +207,23 @@ struct HTTPPerformanceTests {
     try await waitUntil { last.stopped }
   }
 
+  @Test func clearingCachedPagesKeepsDownloadRequestsAndCancelsBrowsing() async throws {
+    let http = HTTPFixture()
+    defer { http.close() }
+    let cache = http.cache
+    let download = Task { try await cache.fetch(Endpoint<Int>("/album"), pin: true) }
+    let album = try await http.request(0)
+    let browsing = Task { try await cache.fetch(Endpoint<Int>("/home")) }
+    let home = try await http.request(1)
+    await cache.store.clearUnpinned()
+    await #expect(throws: CancellationError.self) { try await browsing.value }
+    try await waitUntil { home.stopped }
+    #expect(!album.stopped)
+    if !album.stopped { album.respond(200, Data("42".utf8)) }
+    #expect(try await download.value == 42)
+    #expect(await cache.store.isPinned("/album"))
+  }
+
   @Test func enforcesByteBudgetsOnReplacementAndOnDiskWithoutAnExplicitPrune() async {
     let http = HTTPFixture()
     defer { http.close() }
