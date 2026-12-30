@@ -358,6 +358,48 @@ struct SessionClientEngineTests {
     #expect(c.engine.status.positionMs == 0)
   }
 
+  @Test("another end notification after a stop cannot play newly queued songs")
+  func ignoresDuplicateEndWhileStopped() async {
+    let c = await playingHere(1)
+    c.client.dispatch(.setAutoplay(false))
+    await c.settle()
+    let ended = c.snapshot.session.current!.id
+    c.engine.finish()
+    await c.settle()
+    c.client.dispatch(.enqueue(tracks: seeds(2), placement: .next))
+    await c.settle()
+    #expect(!c.snapshot.session.playing)
+    c.engine.repeatEnd(ended)
+    await c.settle()
+    #expect(c.server.commands.filter { $0.command.type == "trackEnded" }.count == 1)
+    #expect(!c.snapshot.session.playing)
+    #expect(!c.server.session.playing)
+    #expect(c.server.session.current?.id == ended)
+    #expect(c.snapshot.session.current?.id == ended)
+    #expect(c.engine.status.state != .playing)
+  }
+
+  @Test("finishing a replay of the last entry is a new command", arguments: [false, true])
+  func finishesReplay(queueAnother: Bool) async {
+    let c = await playingHere(1)
+    c.client.dispatch(.setAutoplay(false))
+    await c.settle()
+    c.engine.finish()
+    await c.settle()
+    #expect(!c.server.session.playing)
+    c.client.dispatch(.play())
+    if queueAnother { c.client.dispatch(.enqueue(tracks: seeds(2), placement: .next)) }
+    await c.settle()
+    c.engine.finish()
+    await c.settle()
+    let ends = c.server.commands.filter { $0.command.type == "trackEnded" }
+    #expect(Set(ends.map(\.commandId)).count == 2)
+    #expect(c.server.session.playing == queueAnother)
+    #expect(c.snapshot.session.playing == queueAnother)
+    #expect(trackOf(c.server.session.current!) == (queueAnother ? 2 : 1))
+    #expect(trackOf(c.snapshot.session.current!) == (queueAnother ? 2 : 1))
+  }
+
   @Test("retries a failed entry when asked to play again or to seek, not on its own")
   func retriesFailed() async {
     let c = await playingHere()
