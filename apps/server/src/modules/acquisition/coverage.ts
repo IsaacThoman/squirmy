@@ -6,7 +6,7 @@
  */
 import type { AcquisitionOrigin, AudioTier, EntryFailure } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
-import { db } from '../../database/client.js'
+import { db, type Executor } from '../../database/client.js'
 import { AppError } from '../../lib/errors.js'
 import { uuidArray } from '../catalog/sql.js'
 import { ownedRecordings } from './catalog.js'
@@ -52,11 +52,14 @@ export async function acquirableRecordingTiers(pairs: readonly { recordingId: st
  * they play for everyone, the rest only for users who may fetch). Called by every list, so it reads only the coverage caches; with no
  * enabled provider it returns at once without touching the database.
  */
-export async function onDemandRecordings(recordingIds: readonly string[]): Promise<Set<string>> {
+export async function onDemandRecordings(
+  recordingIds: readonly string[],
+  options: { executor?: Executor; schedule?: boolean } = {},
+): Promise<Set<string>> {
   if (recordingIds.length === 0) return new Set()
-  const providers = await activeProviders()
+  const providers = await activeProviders(options.executor)
   if (providers.length === 0) return new Set()
-  return coveredRecordings(providers, [...new Set(recordingIds)])
+  return coveredRecordings(providers, [...new Set(recordingIds)], options)
 }
 
 /**

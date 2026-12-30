@@ -22,6 +22,8 @@ export function loadSession(account: string): { session: SavedSession; tracks: T
  * a summary loaded or changed (including a heart). Both are written off the JS thread.
  */
 export function sessionSaver(account: string, client: SessionClient, tracks: TrackStore): () => void {
+  const queueStore = queueItem(account);
+  const stateStore = stateItem(account);
   let savedQueue: SessionQueue | null = null;
   let savedTracks: TrackSummary[] = [];
   return () => {
@@ -29,11 +31,11 @@ export function sessionSaver(account: string, client: SessionClient, tracks: Tra
     const snapshot = client.getSnapshot();
     const summaries = summariesOf(snapshot.session, snapshot.queue, tracks);
     if (!sameQueue(savedQueue, queue) || summaries.length !== savedTracks.length || summaries.some((track, i) => track !== savedTracks[i])) {
-      queueItem(account).writeAsync({ format: SAVED_FORMAT, queue, tracks: summaries });
+      queueStore.writeAsync({ format: SAVED_FORMAT, queue, tracks: summaries });
       savedQueue = queue;
       savedTracks = summaries;
     }
-    stateItem(account).writeAsync({ format: SAVED_FORMAT, session: state });
+    stateStore.writeAsync({ format: SAVED_FORMAT, session: state });
   };
 }
 

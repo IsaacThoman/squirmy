@@ -1,0 +1,74 @@
+name: Detect CI changes
+description: Decide which CI jobs a pull request targeting dev needs. Fails open on any diff, checkout, or input ambiguity.
+
+outputs:
+  typecheck:
+    value: ${{ steps.detect.outputs.typecheck }}
+  build:
+    value: ${{ steps.detect.outputs.build }}
+  docs:
+    value: ${{ steps.detect.outputs.docs }}
+  image:
+    value: ${{ steps.detect.outputs.image }}
+  test_server:
+    value: ${{ steps.detect.outputs.test_server }}
+  test_web:
+    value: ${{ steps.detect.outputs.test_web }}
+  test_client:
+    value: ${{ steps.detect.outputs.test_client }}
+
+runs:
+  using: composite
+  steps:
+    - id: detect
+      shell: bash
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_REF: ${{ github.base_ref }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        set -euo pipefail
+
+        decide() {
+          local output
+          output="$(node scripts/ci-changes.mjs "$@")" || exit $?
+          printf '%s\n' "$output" | tee -a "$GITHUB_OUTPUT" || exit $?
+          exit 0
+        }
+
+        fail_open() {
+          echo "::warning::$* Running every CI job." >&2
+          decide --full
+        }
+
+        # Defense in depth: only route pull requests targeting dev.
+        if [[ "${EVENT_NAME:-}" != "pull_request" || "${BASE_REF:-}" != "dev" ]]; then
+          fail_open "Event '${EVENT_NAME:-unknown}' (base '${BASE_REF:-unknown}') requires full checks."
+        fi
+
+        # On pull_request, actions/checkout checks out GitHub's synthetic merge commit
+        # (refs/pull/<n>/merge), where HEAD^1 is the base tree and HEAD^2 is the PR head
+        # commit (same-repo or fork). Verify both parents exist and HEAD^2 matches the PR
+        # head SHA so a shallow or non-merge checkout can never diff only the last commit.
+        if ! git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+          fail_open "Missing HEAD^1 parent (shallow or non-merge checkout)."
+        fi
+        if ! head2="$(git rev-parse --verify --quiet HEAD^2)"; then
+          fail_open "Missing HEAD^2 parent (checkout is not a pull request merge commit)."
+        fi
+        if [[ -z "${PR_HEAD_SHA:-}" || "$head2" != "$PR_HEAD_SHA" ]]; then
+          fail_open "HEAD^2 (${head2}) does not match pull_request.head.sha (${PR_HEAD_SHA:-unset})."
+        fi
+
+        paths_file="${RUNNER_TEMP}/ci-changed-paths"
+        # --no-renames emits both old and new paths so moving a file across workspaces
+        # triggers both; -z emits raw NUL-separated UTF-8 paths without C-quoting.
+        if ! git diff --name-only --no-renames -z HEAD^1 HEAD > "$paths_file"; then
+          fail_open "git diff HEAD^1 HEAD failed."
+        fi
+
+        if [[ ! -s "$paths_file" ]]; then
+          fail_open "git diff HEAD^1 HEAD returned no changed paths."
+        fi
+
+        decide --paths "$paths_file"

@@ -1,10 +1,11 @@
 import { MixDetail, MixDiscoverResponse, SearchResponse } from '@squirmy/contracts'
-import { eq, sql } from 'drizzle-orm'
+import { eq, sql, type SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { resetConfig } from '../../config.js'
-import { db } from '../../database/client.js'
+import { db, getDb } from '../../database/client.js'
 import { albums, blockedArtists, likes, mixes, presetMixes, similarMixes, sonicAnalyses } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { clearReadCache } from '../../lib/read-cache.js'
@@ -248,6 +249,114 @@ describe('lazy preset mixes, discovery, and mix search', () => {
     expect(await db.select().from(similarMixes).where(eq(similarMixes.userId, user.id))).toHaveLength(0)
   })
 
+  it('shares a genre scan for three seconds while keeping results specific to each listener', async () => {
+    const dialect = new PgDialect()
+    const sqlTextOf = (query: unknown): string => {
+      try {
+        return dialect.sqlToQuery(query as SQL).sql.toLowerCase()
+      } catch {
+        return ''
+      }
+    }
+    const isDistinctGenreQuery = (query: unknown) =>
+      sqlTextOf(query).includes('select distinct trim(genre) as genre')
+    const isCatalogSignalsQuery = (query: unknown) =>
+      sqlTextOf(query).includes('as "analyzedtracks"')
+
+    const userA = await signIn({ username: 'burst-genre-a', role: 'member' })
+    const userB = await signIn({ username: 'burst-genre-b', role: 'member' })
+    await seedLibrary('BurstGenre ')
+    const canterburyArtist = await createArtist({ name: 'BurstGenre Canterbury Act' })
+    const canterburyAlbum = await createAlbum({
+      artist: canterburyArtist,
+      title: 'BurstGenre Canterbury LP',
+      year: 1978,
+      owned: true,
+      tracks: Array.from({ length: 6 }, (_, i) => ({ title: `BG Cant ${i + 1}`, durationMs: 200_000 })),
+    })
+    await db.update(albums).set({ genres: ['canterbury scene'] }).where(eq(albums.id, canterburyAlbum.albumId))
+    await db.insert(blockedArtists).values({ userId: userB.id, artistId: canterburyArtist.id })
+
+    let distinctCalls = 0
+    let catalogSignalCalls = 0
+    const realDb = getDb()
+    const realExecute = realDb.execute.bind(realDb)
+    vi.spyOn(realDb, 'execute').mockImplementation(((query: Parameters<typeof db.execute>[0]) => {
+      if (isDistinctGenreQuery(query)) distinctCalls += 1
+      if (isCatalogSignalsQuery(query)) catalogSignalCalls += 1
+      return realExecute(query)
+    }) as typeof db.execute)
+    let now = 1_700_000_000_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    onTestFinished(() => {
+      setPresetSignalsCacheTtlMs(null)
+      clearPresetSignalsCache()
+      vi.restoreAllMocks()
+    })
+
+    const searchServer = (q: string, as = userA) =>
+      app.inject({ method: 'GET', url: `/api/v1/search?q=${encodeURIComponent(q)}&scope=server&catalog=false`, headers: as.headers })
+
+    // 1. TTL=0 executes a distinct-genre scan on every ordinary cold search.
+    setPresetSignalsCacheTtlMs(0)
+    expect((await searchServer('burstzeroone')).statusCode).toBe(200)
+    expect((await searchServer('burstzerotwo')).statusCode).toBe(200)
+    expect(distinctCalls).toBe(2)
+    expect(catalogSignalCalls).toBe(0)
+
+    // 2. With 60s prod TTL, repeated ordinary searches reuse one distinct scan without loading catalog signals.
+    setPresetSignalsCacheTtlMs(60_000)
+    clearPresetSignalsCache()
+    distinctCalls = 0
+    catalogSignalCalls = 0
+    expect((await searchServer('burstalpha', userA)).statusCode).toBe(200)
+    expect((await searchServer('burstbeta', userA)).statusCode).toBe(200)
+    expect((await searchServer('burstgamma', userB)).statusCode).toBe(200)
+    expect(distinctCalls).toBe(1)
+    expect(catalogSignalCalls).toBe(0)
+
+    // 3. Dynamic genre hit through cached prefilter preserves per-user blocked-artist isolation,
+    //    and once catalogSignalsCache is warm, its 60s TTL takes precedence even past the 3s burst cap.
+    const hitA = body(await searchServer('canterbury scene', userA), SearchResponse)
+    expect(hitA.library.mixes?.some((m) => m.presetSlug === 'genre:canterbury-scene')).toBe(true)
+    const hitB = body(await searchServer('canterbury scene', userB), SearchResponse)
+    expect(hitB.library.mixes?.some((m) => m.presetSlug === 'genre:canterbury-scene') ?? false).toBe(false)
+    expect(distinctCalls).toBe(1)
+    expect(catalogSignalCalls).toBe(1)
+    now += 3_001
+    expect((await searchServer('burstafterwarm', userA)).statusCode).toBe(200)
+    expect(distinctCalls).toBe(1)
+    expect(catalogSignalCalls).toBe(1)
+
+    // 4. Freshness after a new import: distinct-only burst cache expires at 3s (not 60s).
+    clearPresetSignalsCache()
+    distinctCalls = 0
+    expect((await searchServer('beforeimport', userA)).statusCode).toBe(200)
+    expect(distinctCalls).toBe(1)
+
+    const importedAlbum = await createAlbum({
+      artist: await createArtist({ name: 'BurstGenre Imported Act' }),
+      title: 'BurstGenre Imported LP',
+      owned: true,
+      tracks: Array.from({ length: 6 }, (_, i) => ({ title: `Imported ${i + 1}`, durationMs: 200_000 })),
+    })
+    try {
+      await db.update(albums).set({ genres: ['hyperborean'] }).where(eq(albums.id, importedAlbum.albumId))
+
+      now += 2_999
+      const beforeExpiry = body(await searchServer('hyperborean', userA), SearchResponse)
+      expect(beforeExpiry.library.mixes?.some((m) => m.presetSlug === 'genre:hyperborean') ?? false).toBe(false)
+      expect(distinctCalls).toBe(1)
+
+      now += 1
+      const importedHit = body(await searchServer('hyperborean', userA), SearchResponse)
+      expect(importedHit.library.mixes?.some((m) => m.presetSlug === 'genre:hyperborean')).toBe(true)
+      expect(distinctCalls).toBe(2)
+    } finally {
+      await db.update(albums).set({ genres: [] }).where(eq(albums.id, importedAlbum.albumId))
+    }
+  })
+
   it('keeps per-user likes and blocked artists isolated when catalog preset signals are cached', async () => {
     const userA = await signIn({ username: 'cache-user-a', role: 'member' })
     const userB = await signIn({ username: 'cache-user-b', role: 'member' })
@@ -297,6 +406,120 @@ describe('lazy preset mixes, discovery, and mix search', () => {
       setPresetSignalsCacheTtlMs(null)
       clearPresetSignalsCache()
     }
+  })
+
+  it('skips readUserPlayedGenres in warm search when no preset scores tie, while preserving play-history tie-breaking', async () => {
+    const dialect = new PgDialect()
+    const isPlayedGenresQuery = (query: unknown) => {
+      try {
+        return dialect.sqlToQuery(query as SQL).sql.toLowerCase().includes('with album_plays as')
+      } catch {
+        return false
+      }
+    }
+
+    const noPlaysUser = await signIn({ username: 'warm-tie-no-plays', role: 'member' })
+    const psychFan = await signIn({ username: 'warm-tie-psych-fan', role: 'member' })
+    await seedLibrary('WarmTie ')
+
+    // Seed all 16 "rock" presets as eligible, isolating 'psychedelic' on its own album so
+    // only `psychFan` has play history in 'psychedelic' to break the 0.4576 score tie past the 12-item cut.
+    const rockArtist = await createArtist({ name: 'WarmTie Rock Collective' })
+    const rockAllAlbum = await createAlbum({
+      artist: rockArtist,
+      title: 'WarmTie Rock Anthology',
+      owned: true,
+      tracks: Array.from({ length: 6 }, (_, i) => ({ title: `Anthology ${i + 1}`, durationMs: 200_000 })),
+    })
+    await db.update(albums).set({
+      genres: [
+        'classic rock', 'reggae', 'alternative rock', 'garage rock', 'hard rock',
+        'indie rock', 'post-rock', 'progressive rock', 'punk rock',
+        'americana', 'blues', 'country', 'grunge', 'post-punk',
+      ],
+    }).where(eq(albums.id, rockAllAlbum.albumId))
+
+    const psychAlbum = await createAlbum({
+      artist: await createArtist({ name: 'WarmTie Psych Band' }),
+      title: 'WarmTie Psych LP',
+      owned: true,
+      tracks: Array.from({ length: 6 }, (_, i) => ({ title: `Psych ${i + 1}`, durationMs: 200_000 })),
+    })
+    await db.update(albums).set({ genres: ['psychedelic'] }).where(eq(albums.id, psychAlbum.albumId))
+    for (let i = 0; i < 5; i++) {
+      await createPlay({ userId: psychFan.id, recordingId: psychAlbum.tracks[i]!.recordingId, albumId: psychAlbum.albumId, minutesAgo: 30 + i * 5 })
+    }
+
+    let playedGenreCalls = 0
+    const realDb = getDb()
+    const realExecute = realDb.execute.bind(realDb)
+    vi.spyOn(realDb, 'execute').mockImplementation(((query: Parameters<typeof db.execute>[0]) => {
+      if (isPlayedGenresQuery(query)) playedGenreCalls += 1
+      return realExecute(query)
+    }) as typeof db.execute)
+    onTestFinished(() => {
+      setPresetSignalsCacheTtlMs(null)
+      clearPresetSignalsCache()
+      vi.restoreAllMocks()
+    })
+
+    // Cold baselines (ttl=0) for exact parity assertions.
+    setPresetSignalsCacheTtlMs(0)
+    const coldShoegaze = body(
+      await app.inject({ method: 'GET', url: '/api/v1/search?q=shoegaze&scope=server&catalog=false', headers: psychFan.headers }),
+      SearchResponse,
+    )
+    const coldRockNoPlays = body(
+      await app.inject({ method: 'GET', url: '/api/v1/search?q=rock&type=mix&limit=12&scope=server&catalog=false', headers: noPlaysUser.headers }),
+      SearchResponse,
+    )
+    const coldRockPsych = body(
+      await app.inject({ method: 'GET', url: '/api/v1/search?q=rock&type=mix&limit=12&scope=server&catalog=false', headers: psychFan.headers }),
+      SearchResponse,
+    )
+
+    // Warm catalogSignalsCache via /mixes/discover.
+    setPresetSignalsCacheTtlMs(60_000)
+    clearPresetSignalsCache()
+    await app.inject({ method: 'GET', url: '/api/v1/mixes/discover', headers: noPlaysUser.headers })
+    playedGenreCalls = 0
+
+    // 1. Untied warm preset queries skip readUserPlayedGenres completely while returning identical results.
+    const warmShoegaze = body(
+      await app.inject({ method: 'GET', url: '/api/v1/search?q=shoegaze&scope=server&catalog=false', headers: psychFan.headers }),
+      SearchResponse,
+    )
+    const warmMathRock = body(
+      await app.inject({ method: 'GET', url: '/api/v1/search?q=math+rock&scope=server&catalog=false', headers: psychFan.headers }),
+      SearchResponse,
+    )
+    const warmChill = body(
+      await app.inject({ method: 'GET', url: '/api/v1/search?q=chill&scope=server&catalog=false', headers: psychFan.headers }),
+      SearchResponse,
+    )
+    expect(playedGenreCalls).toBe(0)
+    expect(warmShoegaze.library.mixes).toEqual(coldShoegaze.library.mixes)
+    expect(warmShoegaze.library.mixRank).toEqual(coldShoegaze.library.mixRank)
+    expect(warmMathRock.library.mixes?.some((m) => m.presetSlug === 'genre:math-rock')).toBe(true)
+    expect(warmChill.library.mixes?.some((m) => m.presetSlug === 'mood:chill')).toBe(true)
+
+    // 2. True score-tie query ("rock", 16 presets competing for top-12 slice) runs readUserPlayedGenres
+    //    and lets play history promote Psychedelic Mix into the 12-item page for psychFan only.
+    const warmRockNoPlays = body(
+      await app.inject({ method: 'GET', url: '/api/v1/search?q=rock&type=mix&limit=12&scope=server&catalog=false', headers: noPlaysUser.headers }),
+      SearchResponse,
+    )
+    const warmRockPsych = body(
+      await app.inject({ method: 'GET', url: '/api/v1/search?q=rock&type=mix&limit=12&scope=server&catalog=false', headers: psychFan.headers }),
+      SearchResponse,
+    )
+    expect(playedGenreCalls).toBe(2)
+    expect(warmRockNoPlays.library.mixes?.map((m) => m.presetSlug)).not.toContain('genre:psychedelic')
+    expect(warmRockPsych.library.mixes?.map((m) => m.presetSlug)).toContain('genre:psychedelic')
+    expect(warmRockNoPlays.library.mixes).toEqual(coldRockNoPlays.library.mixes)
+    expect(warmRockNoPlays.library.mixRank).toEqual(coldRockNoPlays.library.mixRank)
+    expect(warmRockPsych.library.mixes).toEqual(coldRockPsych.library.mixes)
+    expect(warmRockPsych.library.mixRank).toEqual(coldRockPsych.library.mixRank)
   })
 
   it('fills Mellow Mix with soft-sonic calibrated tracks + on-demand discovery while excluding interludes and isolated vocals', async () => {

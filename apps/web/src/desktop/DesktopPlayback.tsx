@@ -3,6 +3,7 @@ import { toggleMute } from '@/components/player/mute'
 import { serverArtUrl } from '@/lib/artwork'
 import { desktopBridge, type DesktopCommand, type DesktopPlaybackSnapshot } from '@/lib/desktop'
 import { useEventCallback } from '@/lib/use-event-callback'
+import { useLibraryCommands } from '@/player/library-context'
 import { nowPlayingOutput, usePlayer, usePosition, type PositionClock } from '@/player/player-context'
 import { useLoadingSpinner } from '@/player/use-still-loading'
 import { useDesktop } from './context'
@@ -27,8 +28,8 @@ export function DesktopPlayback({ clock, repeat }: { clock: PositionClock; repea
   const previous = useRef('')
   const command = useEventCallback((action: DesktopCommand) => {
     switch (action) {
-      case 'volume-up': return controls.setVolume(volume + 0.05)
-      case 'volume-down': return controls.setVolume(volume - 0.05)
+      case 'volume-up': return controls.stepVolume(1)
+      case 'volume-down': return controls.stepVolume(-1)
       case 'toggle-mute': return toggleMute(volume, state.activeDeviceId ?? state.thisDeviceId, controls.setVolume)
       case 'toggle-shuffle': return controls.setShuffle(!shuffle)
       case 'repeat-all': return repeat('all')
@@ -74,5 +75,17 @@ export function DesktopPlayback({ clock, repeat }: { clock: PositionClock; repea
     previous.current = key
     desktopBridge()?.playback.publishState(snapshot)
   }, [chrome, clock, current, duration, loading, second, shuffle, state, status, track, volume])
+  return null
+}
+
+/** The Mini Player can still save the current song during full-screen pairing. */
+export function DesktopLibraryCommands() {
+  const { state } = usePlayer()
+  const library = useLibraryCommands()
+  const like = useEventCallback((command: DesktopCommand) => {
+    const track = state.current?.track
+    if (command === 'toggle-like' && track) void library.setSaved({ type: 'track', id: track.id, title: track.title }, !track.liked)
+  })
+  useEffect(() => desktopBridge()?.onCommand(like), [like])
   return null
 }

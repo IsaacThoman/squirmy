@@ -5,7 +5,7 @@ import {
 import { QueryClient, type InfiniteData } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import { attachLibraryStore } from '../library-store/registry';
-import { installPlayedOrdering, markPlayedOptimistically } from './played';
+import { clearPendingPlays, installPlayedOrdering, markPlayedOptimistically } from './played';
 
 const album = (id: string): AlbumSummary => ({
   id, mbid: null, title: `Album ${id}`, artistCredit: 'Artist', artists: [], year: 2024, type: 'album',
@@ -128,5 +128,37 @@ describe('markPlayedOptimistically (mobile)', () => {
     ]);
     expect(client.getQueryData(libraryKey)).toEqual(library([second, first], confirmedAt));
     expect(client.getQueryData(homeKey)).toEqual(home([second, first]));
+  });
+
+  it('settles only the original store when the next account already has a play in flight', () => {
+    const client = new QueryClient();
+    const settleStore = vi.fn();
+    const detach = attachLibraryStore(client, {
+      patch: () => undefined,
+      covers: () => false,
+      markPlayed: () => settleStore,
+    });
+    const context = { type: 'liked', id: null, title: 'Liked Songs' } as const;
+    const previous = markPlayedOptimistically(client, context)!;
+    detach();
+    clearPendingPlays(client);
+    client.clear();
+
+    const current = markPlayedOptimistically(client, context)!;
+    const cancel = vi.spyOn(client, 'cancelQueries');
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    previous(false);
+    expect(settleStore).toHaveBeenCalledExactlyOnceWith(false);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(invalidate).not.toHaveBeenCalled();
+
+    current(true);
+    current(true);
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(invalidate).toHaveBeenCalledTimes(2);
+    for (const queryKey of [queryKeys.home(), [...queryKeys.libraryItems(), 'played']]) {
+      expect(cancel).toHaveBeenCalledWith({ queryKey, exact: true });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey, exact: true });
+    }
   });
 });

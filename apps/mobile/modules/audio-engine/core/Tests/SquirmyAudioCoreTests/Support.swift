@@ -224,10 +224,10 @@ final class FakeLoader: ByteLoader {
   var status = 200
   /// `X-Squirmy-Start-Frame`, for a stream sent from a time.
   var startFrame: Int64?
-  /// The first sequential download stops with a network error at this byte.
-  var failAt: Int64?
-  /// The first sequential download ends cleanly (without error) at this byte, simulating a truncated response.
-  var truncateAt: Int64?
+  /// Where successive downloads from zero stop with a network error.
+  var failureOffsets: [Int64] = []
+  /// Where successive downloads from zero end cleanly without error (`nil` skips truncation on that attempt).
+  var truncationOffsets: [Int64?] = []
   /// HTTP status codes returned for the first sequential attempts before falling back to `status`.
   var transientStatuses: [Int] = []
   private let lock = NSLock()
@@ -250,12 +250,12 @@ final class FakeLoader: ByteLoader {
     let ranged = ranges && (offset > 0 || end != nil)
     let start = ranged ? offset : 0
     let stop = ranged ? min(total, end ?? total) : total
-    let failure = failAt
-    let truncation = truncateAt
+    var failure: Int64?
+    var truncation: Int64?
     var responseStatus = status
     if offset == 0 && end == nil {
-      failAt = nil
-      truncateAt = nil
+      if !failureOffsets.isEmpty { failure = failureOffsets.removeFirst() }
+      if !truncationOffsets.isEmpty { truncation = truncationOffsets.removeFirst() }
       if !transientStatuses.isEmpty { responseStatus = transientStatuses.removeFirst() }
     }
     // Each request on its own queue, as concurrent connections are.
@@ -277,6 +277,9 @@ final class FakeLoader: ByteLoader {
         let next = min(stop, position + Int64(chunk))
         handler.data(data.subdata(in: Int(position)..<Int(next)))
         position = next
+      }
+      if let failure, offset == 0, end == nil, position >= failure {
+        return handler.complete(URLError(.networkConnectionLost))
       }
       handler.complete(nil)
     }
@@ -326,6 +329,8 @@ final class FakeOutput: AudioOutput {
   private(set) var heardFrom: Int64?
   private(set) var starved = 0
   var failure: Error?
+  /// A transient failure of just the next replacement renderer.
+  var nextRebuildFailure: Error?
   /// When set, `rebuild()` leaves the output failed with this error (a renderer that fails immediately).
   var persistentFailure: Error?
   private(set) var rebuilt = 0
@@ -418,7 +423,8 @@ final class FakeOutput: AudioOutput {
   var isReadyForMoreMediaData: Bool { true }
   func rebuild() {
     rebuilt += 1
-    failure = persistentFailure
+    failure = nextRebuildFailure ?? persistentFailure
+    nextRebuildFailure = nil
     queued.removeAll()
     dropTaken()
     volume = 1

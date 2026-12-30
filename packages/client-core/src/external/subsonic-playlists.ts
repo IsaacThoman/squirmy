@@ -52,8 +52,8 @@ export function subsonicPlaylists(options: ExternalOptions, { call }: SubsonicAp
       .map(summary).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
 
-  async function detail(playlistId: string): Promise<PlaylistDetail> {
-    const data = await call('getPlaylist', { id: remote(playlistId) })
+  async function detail(playlistId: string, opts?: CallOptions): Promise<PlaylistDetail> {
+    const data = await call('getPlaylist', { id: remote(playlistId) }, opts)
     const p = read(playlistDetail, data.playlist)
     const value = summary(p)
     // Subsonic identifies a slot by its index. Bind the index to this particular song
@@ -98,7 +98,7 @@ export function subsonicPlaylists(options: ExternalOptions, { call }: SubsonicAp
   }
 
   const methods: Partial<ApiClient['userdata']> = {
-    playlists: async query => pageOf(await all(), query),
+    playlists: async (query, opts) => pageOf(await all(opts), query),
     playlist: detail,
     async createPlaylist(body) {
       const created = await create(body.name)

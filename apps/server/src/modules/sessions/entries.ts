@@ -7,8 +7,10 @@ import { onDemandRecordings } from '../acquisition/coverage.js'
 import { remoteRecordings } from '../acquisition/holdings.js'
 import { acquirableRecordingTiers } from '../acquisition/formats.js'
 import { activeProviders, providerSupportsTier } from '../acquisition/providers.js'
-import { blockedRecordingsFor } from '../catalog/blocked.js'
+import { blockedRecordingsFor, recordingBlocked } from '../catalog/blocked.js'
 import { cleanVersions, explicitAllowed, recordingExplicit } from '../catalog/explicit.js'
+import { resolveMerged } from '../catalog/redirects.js'
+import { uuidArray } from '../catalog/sql.js'
 import { pickedTierDetailsFor, tierOf } from '../catalog/versions.js'
 import { getUserSettings } from '../userdata/settings.js'
 import type { FormatHint } from './store.js'
@@ -19,6 +21,33 @@ import type { FormatHint } from './store.js'
  */
 
 export type TrackAvailability = 'server' | 'on_demand' | 'none'
+
+/**
+ * A recording can merge while its entry sits in the queue or undo stack. Blocks move
+ * to the surviving recording, but the player still knows the original id. Only follow
+ * redirects when the block lookup actually encounters one.
+ */
+export async function blockedQueueRecordings(userId: string, ids: readonly string[]): Promise<Set<string>> {
+  const rows = await db.execute<{ id: string; target: string | null }>(sql`
+    select r.id, r.merged_into_id as target from recordings r
+    where r.id = any(${uuidArray([...new Set(ids)])})
+      and (r.merged_into_id is not null or ${recordingBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)})`)
+  const blocked = new Set<string>()
+  const redirects = new Map<string, string>()
+  for (const row of rows) {
+    if (row.target) redirects.set(row.id, row.target)
+    else blocked.add(row.id)
+  }
+  if (redirects.size) {
+    const targets = await resolveMerged('recordings', [...redirects.values()])
+    const matches = await blockedRecordingsFor(userId, [...targets.values()])
+    for (const [id, target] of redirects) {
+      const resolved = targets.get(target)
+      if (resolved && matches.has(resolved)) blocked.add(id)
+    }
+  }
+  return blocked
+}
 
 export type TrackInfo = {
   id: string

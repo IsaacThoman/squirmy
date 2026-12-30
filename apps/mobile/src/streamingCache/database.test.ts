@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { StreamingCache } from './manager';
 import type { CacheRow } from './model';
 
 const removedFiles: string[] = [];
@@ -182,6 +183,71 @@ describe('cacheIndex async I/O and time-sliced load', () => {
     expect(await a.others()).toHaveLength(0);
     // 220 rows for acct-b at 'original' -> 2 grouped DELETE statements (200 + 20) instead of 220.
     expect(fakeDb.calls.filter(c => c.startsWith('DELETE FROM cached_tracks WHERE'))).toHaveLength(2);
+  });
+
+  it.each(['loading', 'running'])('does not evict B for an account removed while B is %s', async phase => {
+    vi.resetModules();
+    const { cacheIndex, removeStreamingCache } = await import('./database');
+    const index = cacheIndex('acct-b');
+    // B owns the older of two copies. Counting A after removal would evict B first.
+    index.put([cacheRow(1)]);
+    cacheIndex('acct-a').put([cacheRow(2, { art: 'art-a.webp' })]);
+    const listing = Promise.withResolvers<Map<string, number>>();
+    const cache = new StreamingCache({
+      account: 'acct-b', index,
+      settings: { limitBytes: phase === 'loading' ? 1000 : 2000, wifiQuality: 'original', cellularQuality: 'original' },
+      files: {
+        list: () => listing.promise, uri: name => `file:///${name}`, remove: name => removedFiles.push(name),
+        exists: () => true, freeBytes: () => 1e9, fetch: vi.fn(), fetchSmall: vi.fn(), adopt: vi.fn(),
+        discardOutside: vi.fn(), newName: vi.fn(),
+      },
+      network: { kind: () => 'wifi', subscribe: () => () => {} },
+      source: { describe: vi.fn(), url: vi.fn(), track: vi.fn(), artworkUrl: vi.fn() },
+      downloaded: () => false,
+    });
+    const read = vi.spyOn(index, 'others');
+    const start = cache.start();
+    // SQLite has returned A, but the directory listing can still be in flight.
+    await read.mock.results[0]!.value;
+    if (phase === 'loading') await removeStreamingCache('acct-a');
+    listing.resolve(new Map([['c-1.flac', 1000], ['c-2.flac', 1000], ['art-a.webp', 10]]));
+    await start;
+    if (phase === 'running') {
+      await removeStreamingCache('acct-a');
+      cache.setSettings({ limitBytes: 1000 });
+    }
+    expect(cache.has('t-1')).toBe(true);
+    expect((await index.load()).map(row => row.trackId)).toEqual(['t-1']);
+    expect(removedFiles).not.toContain('c-1.flac');
+    expect(cache.artworkUri('a')).toBeNull();
+    cache.dispose();
+  });
+
+  it.each(['usage', 'current', 'others'])('ignores an older %s read finishing after deletion commits', async kind => {
+    vi.resetModules();
+    const { cacheIndex, cacheUsage, cacheUsageAsync, removeStreamingCache } = await import('./database');
+    cacheIndex('acct-a').put([cacheRow(1)]);
+    await cacheUsageAsync();
+    const read = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const query = fakeDb.getAllAsync.getMockImplementation()!;
+    fakeDb.getAllAsync.mockImplementationOnce(async (sql, ...args) => {
+      const before = await query(sql, ...args);
+      read.resolve();
+      await resume.promise;
+      return before;
+    });
+    const startup = kind === 'usage' ? cacheUsageAsync()
+      : kind === 'current' ? cacheIndex('acct-a').load() : cacheIndex('acct-b').others();
+    await read.promise;
+    await removeStreamingCache('acct-a');
+    resume.resolve();
+    const result = await startup;
+    if (result instanceof Map) expect.soft(result.has('acct-a')).toBe(false);
+    // While B writes, the Storage screen has to use the in-memory snapshot.
+    cacheIndex('acct-b').put([cacheRow(1)]);
+    expect(cacheUsage().has('acct-a')).toBe(false);
+    await cacheUsageAsync();
   });
 
   it('serializes removeStreamingCache and referencedCacheFiles through writeQueue without racing queued async writes', async () => {

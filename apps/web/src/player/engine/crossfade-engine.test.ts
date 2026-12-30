@@ -8,11 +8,38 @@ class Inner extends FakeEngine implements InnerEngine {
   readonly canBoost = true
   stage: { input: unknown } | null = null
   readonly shared: InnerOptions
+  /** Holds `play()` calls until `resolvePlay()` fires, simulating async element startup. */
+  holdPlays = false
+  private readonly pendingPlays: (() => void)[] = []
   private readonly progressListeners = new Set<() => void>()
   private readonly interruptedListeners = new Set<(entryId: string) => void>()
   constructor(shared: InnerOptions) {
     super()
     this.shared = shared
+  }
+  override play() {
+    if (!this.holdPlays) return super.play()
+    this.calls.push(['play'])
+    if (!this.loaded || this.getStatus().state === 'playing' || this.getStatus().state === 'loading') return
+    const entry = this.loaded
+    this.pendingPlays.push(() => {
+      if (this.loaded?.entryId !== entry.entryId) return
+      super.play()
+    })
+  }
+  resolvePlay() {
+    const next = this.pendingPlays.shift()
+    if (!next) throw new Error('no pending play to resolve')
+    next()
+  }
+  pendingPlayCount() {
+    return this.pendingPlays.length
+  }
+  /** Emits a status event directly, simulating a late element event that raced with stop(). */
+  emitLatePlaying(entryId: string, positionMs = 0) {
+    this.loaded = { entryId, url: `/${entryId}`, gain: 0.5 }
+    super.play()
+    if (positionMs > 0) this.seek(positionMs)
   }
   entryDurationMs() { return this.loaded ? this.durationMs : null }
   playbackQuery() { return { codecs: 'flac' } }
@@ -463,5 +490,410 @@ describe('CrossfadeEngine', () => {
 
     first().emitInterrupted('a')
     expect(interrupted).toEqual(['a'])
+  })
+
+  describe('deferred standby play cancellation', () => {
+    const timing = (overrides: object) => ({ bpm: null, beatOffsetMs: null, audibleStartMs: null, audibleEndMs: null, introEndMs: null, outroStartMs: null, ...overrides })
+
+    it('still performs a normal equal-power overlap when incoming play resolves asynchronously', () => {
+      engine.setCrossfade(4)
+      playing(DURATION - 4_200)
+      second().holdPlays = true
+
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+      expect(engine.getStatus()).toMatchObject({ entryId: 'a', state: 'playing' })
+      expect(events.some(event => event.type === 'ended')).toBe(false)
+
+      vi.advanceTimersByTime(50)
+      second().resolvePlay()
+
+      expect(engine.getStatus()).toMatchObject({ entryId: 'b', state: 'playing' })
+      expect(events.filter(event => event.type === 'ended')).toEqual([{ type: 'ended', entryId: 'a' }])
+      const [out] = fadeOf(0).filter(([kind]) => kind === 'curve')
+      const [into] = fadeOf(1).filter(([kind]) => kind === 'curve')
+      expect(out?.[3]).toBeCloseTo(4, 1)
+      expect(into?.[3]).toBeCloseTo(4, 1)
+      vi.advanceTimersByTime(4_200)
+      expect(first().getStatus().state).toBe('idle')
+    })
+
+    it('cancels stale pre-roll after pause(), ignores late playing, and crossfades on future resume', () => {
+      engine.setCrossfade(4)
+      engine.load({ ...request('a'), startMs: DURATION - 4_200, autoplay: true })
+      engine.preload(request('b', { media: { transcoded: false, durationMs: DURATION, timing: timing({ audibleStartMs: 1200 }) } }))
+      second().holdPlays = true
+      const incomingStage = second().stage!.input as ReturnType<FakeContext['createGain']>
+
+      // Enter START_LEAD_MS so B starts asynchronous pre-roll.
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+      expect(incomingStage.gain.value).toBe(0)
+
+      // User pauses before B emits playing.
+      engine.pause()
+      expect(engine.getStatus()).toMatchObject({ entryId: 'a', state: 'paused' })
+
+      // Simulate B having drifted slightly and its stale play() resolving late.
+      second().seek(1240)
+      second().resolvePlay()
+
+      expect(events.some(event => event.type === 'ended')).toBe(false)
+      expect(engine.getStatus()).toMatchObject({ entryId: 'a', state: 'paused' })
+      expect(second().getStatus()).toMatchObject({ entryId: 'b', state: 'paused', positionMs: 1200 })
+      expect(incomingStage.gain.value).toBe(0)
+      expect(fadeOf(0).filter(([kind]) => kind === 'curve')).toHaveLength(0)
+      expect(fadeOf(1).filter(([kind]) => kind === 'curve')).toHaveLength(0)
+
+      // Resuming retries pre-roll cleanly and completes the crossfade.
+      engine.play()
+      expect(second().pendingPlayCount()).toBe(1)
+      second().resolvePlay()
+
+      expect(events.filter(event => event.type === 'ended')).toEqual([{ type: 'ended', entryId: 'a' }])
+      expect(engine.getStatus()).toMatchObject({ entryId: 'b', state: 'playing', positionMs: 1200 })
+      expect(fadeOf(0).filter(([kind]) => kind === 'curve')).toHaveLength(1)
+      expect(fadeOf(1).filter(([kind]) => kind === 'curve')).toHaveLength(1)
+    })
+
+    it('cancels stale pre-roll after seek(0), ignores late playing, and crossfades when A reaches the fade window again', () => {
+      engine.setCrossfade(4)
+      playing(DURATION - 4_200)
+      second().holdPlays = true
+      const incomingStage = second().stage!.input as ReturnType<FakeContext['createGain']>
+
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+
+      // User seeks A back to the beginning while B's pre-roll play() is in flight.
+      engine.seek(0)
+      expect(engine.getStatus()).toMatchObject({ entryId: 'a', state: 'playing', positionMs: 0 })
+
+      // Stale pre-roll play() resolves late.
+      second().seek(45)
+      second().resolvePlay()
+
+      expect(events.some(event => event.type === 'ended')).toBe(false)
+      expect(engine.getStatus()).toMatchObject({ entryId: 'a', state: 'playing', positionMs: 0 })
+      expect(second().getStatus()).toMatchObject({ entryId: 'b', state: 'paused', positionMs: 0 })
+      expect(incomingStage.gain.value).toBe(0)
+      expect(fadeOf(0).filter(([kind]) => kind === 'curve')).toHaveLength(0)
+
+      // A plays through to the fade window again; B starts fresh and crossfades cleanly.
+      vi.advanceTimersByTime(DURATION - 4_200)
+      expect(second().pendingPlayCount()).toBe(0)
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+      second().resolvePlay()
+
+      expect(events.filter(event => event.type === 'ended')).toEqual([{ type: 'ended', entryId: 'a' }])
+      expect(engine.getStatus()).toMatchObject({ entryId: 'b', state: 'playing', positionMs: 0 })
+      expect(fadeOf(0).filter(([kind]) => kind === 'curve')).toHaveLength(1)
+    })
+
+    it('cancels stale pre-roll after load(c) so late playing never emits bogus ended for C or promotes B', () => {
+      engine.setCrossfade(4)
+      playing(DURATION - 4_200)
+      second().holdPlays = true
+      const incomingStage = second().stage!.input as ReturnType<FakeContext['createGain']>
+
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+
+      // User loads a different track C while B's pre-roll play() is in flight.
+      engine.load({ ...request('c'), startMs: 0, autoplay: true })
+      expect(engine.getStatus()).toMatchObject({ entryId: 'c', state: 'playing', positionMs: 0 })
+
+      // Stale pre-roll play() resolves late.
+      second().resolvePlay()
+
+      expect(events.some(event => event.type === 'ended')).toBe(false)
+      expect(engine.getStatus()).toMatchObject({ entryId: 'c', state: 'playing', positionMs: 0 })
+      expect(second().getStatus()).toMatchObject({ entryId: 'b', state: 'paused', positionMs: 0 })
+      expect(incomingStage.gain.value).toBe(0)
+      expect(fadeOf(0).filter(([kind]) => kind === 'curve')).toHaveLength(0)
+
+      // Per PlayerEngine.load contract, B stays preloaded and crossfades when C later reaches its fade window.
+      vi.advanceTimersByTime(DURATION - 4_100)
+      expect(second().pendingPlayCount()).toBe(1)
+      second().resolvePlay()
+
+      expect(events.filter(event => event.type === 'ended')).toEqual([{ type: 'ended', entryId: 'c' }])
+      expect(engine.getStatus()).toMatchObject({ entryId: 'b', state: 'playing' })
+    })
+
+    it('does not promote B when load(c) is still loading asynchronously and stale pre-roll resolves', () => {
+      engine.setCrossfade(4)
+      playing(DURATION - 4_200)
+      second().holdPlays = true
+
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+
+      first().holdLoads = true
+      engine.load({ ...request('c'), startMs: 0, autoplay: true })
+      expect(engine.getStatus()).toMatchObject({ entryId: 'c', state: 'loading' })
+
+      second().resolvePlay()
+
+      expect(events.some(event => event.type === 'ended')).toBe(false)
+      expect(engine.getStatus()).toMatchObject({ entryId: 'c', state: 'loading' })
+      expect(second().getStatus()).toMatchObject({ entryId: 'b', state: 'paused' })
+
+      // Replacing the preload with D afterwards restores gain and loads D cleanly.
+      first().ready()
+      expect(engine.getStatus()).toMatchObject({ entryId: 'c', state: 'playing' })
+      engine.preload(request('d'))
+      const incomingStage = second().stage!.input as ReturnType<FakeContext['createGain']>
+      expect(incomingStage.gain.value).toBe(1)
+      expect(second().loaded).toMatchObject({ entryId: 'd' })
+    })
+
+    it('cancels stale pre-roll when setRate() slows playback out of the fade window, then fades when due', () => {
+      engine.setCrossfade(4)
+      engine.setRate(2)
+      playing(DURATION - 8_200)
+      second().holdPlays = true
+
+      // At 2x, 4s wall-clock fade = 8s media time; after 100ms wall time, position is DURATION - 8_000 (due).
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+
+      // Slow back to 1x: fade is now 4s media time, not due for another ~4s.
+      engine.setRate(1)
+      second().resolvePlay()
+
+      expect(events.some(event => event.type === 'ended')).toBe(false)
+      expect(engine.getStatus()).toMatchObject({ entryId: 'a', state: 'playing', positionMs: DURATION - 8_000 })
+      expect(second().getStatus()).toMatchObject({ entryId: 'b', state: 'paused' })
+      expect(fadeOf(0).filter(([kind]) => kind === 'curve')).toHaveLength(0)
+
+      // Not due yet at 3.8s later; triggers at 3.9s (100ms before 4s fade).
+      vi.advanceTimersByTime(3_800)
+      expect(second().pendingPlayCount()).toBe(0)
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+      second().resolvePlay()
+
+      expect(events.filter(event => event.type === 'ended')).toEqual([{ type: 'ended', entryId: 'a' }])
+      expect(engine.getStatus()).toMatchObject({ entryId: 'b', state: 'playing' })
+      const [out] = fadeOf(0).filter(([kind]) => kind === 'curve')
+      expect(out?.[3]).toBeCloseTo(4, 1)
+    })
+
+    it('keeps an active pre-roll when setRate() speeds playback up within the fade window', () => {
+      engine.setCrossfade(4)
+      playing(DURATION - 4_200)
+      second().holdPlays = true
+
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+
+      // Speeding up to 2x keeps A inside the fade window (4.1s media left = 2.05s wall time).
+      engine.setRate(2)
+      second().resolvePlay()
+
+      expect(events.filter(event => event.type === 'ended')).toEqual([{ type: 'ended', entryId: 'a' }])
+      expect(engine.getStatus()).toMatchObject({ entryId: 'b', state: 'playing' })
+      const [out] = fadeOf(0).filter(([kind]) => kind === 'curve')
+      expect(out?.[3]).toBeCloseTo(2.05, 2)
+    })
+
+    it('handles setCrossfade(0) during pre-roll and prevents late standby playing from disrupting gapless playback', () => {
+      engine.setCrossfade(4)
+      playing(DURATION - 4_200)
+      second().holdPlays = true
+      const incomingStage = second().stage!.input as ReturnType<FakeContext['createGain']>
+
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+
+      // Turn crossfade off while B's play() is still pending.
+      engine.setCrossfade(0)
+      expect(first().preloaded?.entryId).toBe('b')
+      expect(second().getStatus().state).toBe('idle')
+      expect(incomingStage.gain.value).toBe(1)
+
+      // Both a dropped deferred play and a rogue late playing event on the idle slot are neutralized.
+      second().resolvePlay()
+      second().emitLatePlaying('b')
+      expect(events.some(event => event.type === 'ended')).toBe(false)
+      expect(engine.getStatus()).toMatchObject({ entryId: 'a', state: 'playing' })
+      expect(second().getStatus().state).toBe('idle')
+      expect(fadeOf(0).filter(([kind]) => kind === 'curve')).toHaveLength(0)
+
+      // Gapless transition on the active engine completes normally at A's natural end.
+      first().finish()
+      expect(events.filter(event => event.type === 'ended')).toEqual([{ type: 'ended', entryId: 'a' }])
+      expect(engine.getStatus()).toMatchObject({ entryId: 'b', state: 'playing' })
+    })
+
+    it('ignores multiple stale pre-roll plays after rapid pause, resume, and seek(0), then crossfades later', () => {
+      engine.setCrossfade(4)
+      playing(DURATION - 4_200)
+      second().holdPlays = true
+
+      // Pre-roll #1 starts.
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+
+      // Rapid pause -> resume (pre-roll #2) -> seek(0).
+      engine.pause()
+      engine.play()
+      expect(second().pendingPlayCount()).toBe(2)
+      engine.seek(0)
+
+      // Both stale pre-roll plays resolve late while A plays from 0.
+      second().resolvePlay()
+      second().resolvePlay()
+
+      expect(events.some(event => event.type === 'ended')).toBe(false)
+      expect(engine.getStatus()).toMatchObject({ entryId: 'a', state: 'playing', positionMs: 0 })
+      expect(second().getStatus()).toMatchObject({ entryId: 'b', state: 'paused', positionMs: 0 })
+      expect(fadeOf(0).filter(([kind]) => kind === 'curve')).toHaveLength(0)
+
+      // Later when A reaches the fade window, pre-roll #3 succeeds normally.
+      vi.advanceTimersByTime(DURATION - 4_100)
+      expect(second().pendingPlayCount()).toBe(1)
+      second().resolvePlay()
+
+      expect(events.filter(event => event.type === 'ended')).toEqual([{ type: 'ended', entryId: 'a' }])
+      expect(engine.getStatus()).toMatchObject({ entryId: 'b', state: 'playing' })
+    })
+
+    it('cancels premature pre-roll when crossfade duration is shortened, then fades at the shorter window', () => {
+      engine.setCrossfade(12)
+      playing(DURATION - 12_200)
+      second().holdPlays = true
+
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+
+      // Shorten crossfade from 12s to 4s: fade is now ~8s away.
+      engine.setCrossfade(4)
+      second().resolvePlay()
+
+      expect(events.some(event => event.type === 'ended')).toBe(false)
+      expect(engine.getStatus()).toMatchObject({ entryId: 'a', state: 'playing' })
+      expect(second().getStatus()).toMatchObject({ entryId: 'b', state: 'paused' })
+
+      vi.advanceTimersByTime(7_900)
+      expect(second().pendingPlayCount()).toBe(0)
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+      second().resolvePlay()
+
+      expect(events.filter(event => event.type === 'ended')).toEqual([{ type: 'ended', entryId: 'a' }])
+      expect(engine.getStatus()).toMatchObject({ entryId: 'b', state: 'playing' })
+      const [out] = fadeOf(0).filter(([kind]) => kind === 'curve')
+      expect(out?.[3]).toBeCloseTo(4, 1)
+    })
+
+    it('cancels premature pre-roll when Smart transitions shorten the fade window', () => {
+      engine.setCrossfade(12)
+      engine.load({
+        ...request('a', { media: { transcoded: false, durationMs: DURATION, timing: timing({ audibleEndMs: DURATION - 3000, outroStartMs: DURATION - 8000 }) } }),
+        startMs: DURATION - 15_200,
+        autoplay: true,
+      })
+      engine.preload(request('b', { media: { transcoded: false, durationMs: DURATION, timing: timing({ audibleStartMs: 1200, introEndMs: 3200 }) } }))
+      second().holdPlays = true
+
+      // With Smart off, 12s fade ends at audibleEndMs (DURATION - 3000), so starts at DURATION - 15_000.
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+
+      // Turning Smart on shrinks the fade to the 5s outro (starts at DURATION - 8_000).
+      engine.setSmartTransitions(true)
+      second().resolvePlay()
+
+      expect(events.some(event => event.type === 'ended')).toBe(false)
+      expect(engine.getStatus()).toMatchObject({ entryId: 'a', state: 'playing' })
+      expect(second().getStatus()).toMatchObject({ entryId: 'b', state: 'paused', positionMs: 1200 })
+
+      vi.advanceTimersByTime(6_900)
+      expect(second().pendingPlayCount()).toBe(0)
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+      second().resolvePlay()
+
+      expect(events.filter(event => event.type === 'ended')).toEqual([{ type: 'ended', entryId: 'a' }])
+      expect(engine.getStatus()).toMatchObject({ entryId: 'b', state: 'playing', positionMs: 1200 })
+      const [out] = fadeOf(0).filter(([kind]) => kind === 'curve')
+      expect(out?.[3]).toBeCloseTo(5, 1)
+    })
+
+    it('cancels pre-roll when the active engine buffers or pauses externally, and retries on recovery', () => {
+      engine.setCrossfade(4)
+      playing(DURATION - 4_200)
+      second().holdPlays = true
+
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+
+      // Active stalls (buffering) while B's pre-roll is in flight.
+      first().buffer()
+      second().resolvePlay()
+      expect(events.some(event => event.type === 'ended')).toBe(false)
+      expect(engine.getStatus()).toMatchObject({ entryId: 'a', state: 'buffering' })
+      expect(second().getStatus()).toMatchObject({ entryId: 'b', state: 'paused' })
+
+      // Active recovers: pre-roll retries.
+      first().resume()
+      expect(second().pendingPlayCount()).toBe(1)
+
+      // Active pauses externally (e.g. OS interruption) while retry is in flight.
+      first().pause()
+      second().resolvePlay()
+      expect(events.some(event => event.type === 'ended')).toBe(false)
+      expect(engine.getStatus()).toMatchObject({ entryId: 'a', state: 'paused' })
+      expect(second().getStatus()).toMatchObject({ entryId: 'b', state: 'paused' })
+
+      // Resuming completes the crossfade cleanly.
+      engine.play()
+      expect(second().pendingPlayCount()).toBe(1)
+      second().resolvePlay()
+      expect(events.filter(event => event.type === 'ended')).toEqual([{ type: 'ended', entryId: 'a' }])
+      expect(engine.getStatus()).toMatchObject({ entryId: 'b', state: 'playing' })
+    })
+
+    it('still hands over directly to standby if A ends naturally while B pre-roll is pending', () => {
+      engine.setCrossfade(4)
+      playing(DURATION - 4_200)
+      second().holdPlays = true
+      const incomingStage = second().stage!.input as ReturnType<FakeContext['createGain']>
+
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+      expect(incomingStage.gain.value).toBe(0)
+
+      first().finish()
+      expect(incomingStage.gain.value).toBe(1)
+      expect(events.filter(event => event.type === 'ended')).toEqual([{ type: 'ended', entryId: 'a' }])
+      expect(first().getStatus().state).toBe('idle')
+
+      second().resolvePlay()
+      expect(engine.getStatus()).toMatchObject({ entryId: 'b', state: 'playing' })
+    })
+
+    it('restarts a shorter fade when seeking further into the fade window during pre-roll', () => {
+      engine.setCrossfade(4)
+      playing(DURATION - 4_200)
+      second().holdPlays = true
+
+      vi.advanceTimersByTime(100)
+      expect(second().pendingPlayCount()).toBe(1)
+
+      // Seek to 2s from end (still inside fade window).
+      engine.seek(DURATION - 2_000)
+      // Drop the superseded first pre-roll and resolve the retry.
+      expect(second().pendingPlayCount()).toBe(2)
+      second().resolvePlay()
+
+      expect(events.filter(event => event.type === 'ended')).toEqual([{ type: 'ended', entryId: 'a' }])
+      expect(engine.getStatus()).toMatchObject({ entryId: 'b', state: 'playing' })
+      const [out] = fadeOf(0).filter(([kind]) => kind === 'curve')
+      expect(out?.[3]).toBeCloseTo(2, 1)
+    })
   })
 })

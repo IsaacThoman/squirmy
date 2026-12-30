@@ -96,6 +96,7 @@ final class ClockTicker {
   private let tolerance: Double
   private var timer: Timer?
   private var observers: [NSObjectProtocol] = []
+  private weak var inactiveScene: UIScene?
   private var appActive = UIApplication.shared.applicationState == .active
 
   var allowed = true {
@@ -111,7 +112,14 @@ final class ClockTicker {
     self.tolerance = tolerance
     self.tick = tick
     let center = NotificationCenter.default
-    observers = [
+    observers = [UIScene.didActivateNotification, UIScene.willDeactivateNotification, UIScene.didEnterBackgroundNotification].map { name in
+      center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+        guard let self, let scene = notification.object as? UIScene, scene === self.view?.window?.windowScene else { return }
+        self.inactiveScene = name == UIScene.didActivateNotification ? nil : scene
+        self.restart()
+      }
+    }
+    observers += [
       center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
         self?.appActive = true
         self?.restart()
@@ -133,9 +141,11 @@ final class ClockTicker {
     timer?.invalidate()
     timer = nil
     let wait = tick()
-    if allowed, appActive, view?.window != nil, let wait {
-      schedule(after: wait)
-    }
+    guard allowed, let window = view?.window, let wait else { return }
+    if let scene = window.windowScene {
+      guard scene !== inactiveScene, scene.activationState == .foregroundActive else { return }
+    } else if !appActive { return }
+    schedule(after: wait)
   }
 
   private func schedule(after wait: TimeInterval) {

@@ -4,7 +4,7 @@ import { createMockProvider, type MockProvider } from '@squirmy/adapter-mock'
 import {
   AcquisitionJobList, AcquisitionPolicy, AcquisitionProvider, AcquisitionProviderList, ClearAcquisitionCacheResponse, Ok,
 } from '@squirmy/contracts'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
@@ -16,6 +16,7 @@ import { useTestDatabase } from '../../test/database.js'
 import { createAlbum } from '../../test/factories.js'
 import { listenRealtime } from '../../test/realtime.js'
 import { configureProviderTimeouts } from './client.js'
+import { activeProviders } from './providers.js'
 
 type Handler = (request: IncomingMessage, response: ServerResponse) => void
 
@@ -201,5 +202,53 @@ describe('acquisition providers (admin)', () => {
     } finally {
       await events.stop()
     }
+  })
+
+  it('bypasses the global provider cache on both read and write when given a transaction executor', async () => {
+    const created = body(await create({ name: 'Tx Cache Isolation', baseUrl: mockUrl, secret: 'mock-secret-123' }), AcquisitionProvider, 201)
+    const activeIds = async (executor?: Parameters<typeof activeProviders>[0]) =>
+      (await activeProviders(executor)).map((provider) => provider.id)
+    expect(await activeIds()).toContain(created.id)
+
+    // Direction 1 (tx -> global): an older repeatable-read snapshot must not repopulate the
+    // global cache after the provider is disabled and invalidated on db.
+    let snapshot1Established!: () => void
+    const waitSnapshot1 = new Promise<void>((resolve) => { snapshot1Established = resolve })
+    let allowTx1Read!: () => void
+    const gateTx1Read = new Promise<void>((resolve) => { allowTx1Read = resolve })
+    const tx1Done = db.transaction(async (tx) => {
+      await tx.execute(sql`select 1`)
+      snapshot1Established()
+      await gateTx1Read
+      expect(await activeIds(tx)).toContain(created.id)
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+
+    await waitSnapshot1
+    body(await app.inject({ method: 'PATCH', url: `/api/v1/admin/acquisition/providers/${created.id}`, headers: admin.headers, payload: { enabled: false } }), AcquisitionProvider)
+    allowTx1Read()
+    await tx1Done
+    expect(await activeIds()).not.toContain(created.id)
+
+    // Direction 2 (global -> tx): a repeatable-read snapshot started while the provider is
+    // disabled must not read a newer enabled provider from the warm global cache.
+    let snapshot2Established!: () => void
+    const waitSnapshot2 = new Promise<void>((resolve) => { snapshot2Established = resolve })
+    let allowTx2Read!: () => void
+    const gateTx2Read = new Promise<void>((resolve) => { allowTx2Read = resolve })
+    const tx2Done = db.transaction(async (tx) => {
+      await tx.execute(sql`select 1`)
+      snapshot2Established()
+      await gateTx2Read
+      expect(await activeIds(tx)).not.toContain(created.id)
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+
+    await waitSnapshot2
+    body(await app.inject({ method: 'PATCH', url: `/api/v1/admin/acquisition/providers/${created.id}`, headers: admin.headers, payload: { enabled: true } }), AcquisitionProvider)
+    expect(await activeIds()).toContain(created.id)
+    allowTx2Read()
+    await tx2Done
+    expect(await activeIds()).toContain(created.id)
+
+    expect((await app.inject({ method: 'DELETE', url: `/api/v1/admin/acquisition/providers/${created.id}`, headers: admin.headers })).statusCode).toBe(200)
   })
 })

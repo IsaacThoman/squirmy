@@ -614,7 +614,10 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     // The page waits for the server, so a refusal is told here, on the playlist still there.
     { text: 'Delete Playlist', style: 'destructive', onPress: () => {
       setDeleting(true);
-      edits.remove(data.id).then(onBack, () => setDeleting(false));
+      edits.remove(data.id).then(
+        () => { if (edits.isCurrentSession()) onBack(); },
+        () => { if (edits.isCurrentSession()) setDeleting(false); },
+      );
     } },
   ]);
   // The ⋯ menu, as an album's: play the playlist, queue it, keep it on the Apple Watch, and for its owner rename or delete it.

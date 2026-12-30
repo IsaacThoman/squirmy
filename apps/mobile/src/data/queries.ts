@@ -3,11 +3,12 @@ import type {
   AlbumDetail, AlbumSummary, DetailQuery, ArtistSectionKey, ArtistSummary, LibraryItemsSort, LibrarySort, Lyrics, MixDetail, MixDiscoverResponse, MixSeed, MixSummary, Page, SearchResultKind, SearchResponse, SearchResults, TrackSummary, UpdateUserSettings, UserSettings,
 } from '@squirmy/contracts';
 import { queryKeys } from '@squirmy/contracts/runtime';
-import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type Query, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSignedInApi, type Api } from '../account/AccountProvider';
 import { albumPlaceholder, awaitsTrackList, findAlbumSummary, playlistPlaceholder, trackListWaitMs } from './albums';
 import { artistPlaceholder, findArtistSummary, pendingArtistFollowMs } from './artists';
+import { persistConfirmed } from './confirmed';
 import { useFollowPending } from './followPending';
 import { handedOff } from './handoff';
 import { enqueuePrefetch } from './prefetchQueue';
@@ -186,7 +187,7 @@ export function useMix(id: string, enabled = true) {
 }
 
 /** The request behind a song's, album's or artist's Similar songs mix, shared by its page and by `usePagePrefetch`. */
-function similarMixQuery(api: Api, queryClient: QueryClient, prime: ReturnType<typeof usePrime>, { type, id }: MixSeed) {
+export function similarMixQuery(api: Api, queryClient: QueryClient, { type, id }: MixSeed, prime?: ReturnType<typeof usePrime>) {
   return {
     queryKey: queryKeys.similarMix(type, id),
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
@@ -194,7 +195,7 @@ function similarMixQuery(api: Api, queryClient: QueryClient, prime: ReturnType<t
       if (!signal.aborted) {
         // A request from a closed page or account must not write to the active cache.
         queryClient.setQueryData(queryKeys.mix(mix.id), mix);
-        prime(mix, value => value.tracks);
+        prime?.(mix, value => value.tracks);
       }
       return mix;
     },
@@ -212,9 +213,25 @@ export function useSimilarMix(seed: MixSeed, { enabled = true, quiet = false }: 
   const active = enabled && Boolean(api);
   useScreenQueries(...active ? [queryKeys.similarMix(seed.type, seed.id)] : []);
   return useQuery({
-    ...similarMixQuery(api!, queryClient, prime, seed), enabled: active,
+    ...similarMixQuery(api!, queryClient, seed, prime), enabled: active,
     ...quiet ? { notifyOnChangeProps: [] } : {},
   });
+}
+
+// Cover touches, page opens and menu actions all materialize the same discovery preset.
+export function presetMixQuery(api: Api, queryClient: QueryClient, slug: string, prime?: ReturnType<typeof usePrime>) {
+  return {
+    queryKey: queryKeys.presetMix(slug),
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const mix = await api.radio.presetMix(slug);
+      if (!signal.aborted) {
+        queryClient.setQueryData(queryKeys.mix(mix.id), mix);
+        patchDiscoverMix(queryClient, mix);
+        prime?.(mix, value => value.tracks);
+      }
+      return mix;
+    },
+  };
 }
 
 /** Opens a lazy preset mix by slug (`GET /mixes/preset/:slug`), generating it for today if needed. */
@@ -230,13 +247,7 @@ export function usePresetMix(slug: string, enabled = true) {
   const active = enabled && Boolean(api) && slug.length > 0;
   useScreenQueries(...active ? [queryKeys.presetMix(slug)] : []);
   return useQuery({
-    queryKey: queryKeys.presetMix(slug),
-    queryFn: async () => {
-      const mix = await api!.radio.presetMix(slug);
-      queryClient.setQueryData(queryKeys.mix(mix.id), mix);
-      patchDiscoverMix(queryClient, mix);
-      return prime(mix, value => value.tracks);
-    },
+    ...presetMixQuery(api!, queryClient, slug, prime),
     enabled: active,
     placeholderData: placeholder,
   });
@@ -561,17 +572,17 @@ export function usePagePrefetch(availability?: { offline: boolean; viewer: Viewe
     if (kind === 'mix') {
       const slug = id.startsWith('preset:') ? id.slice('preset:'.length) : null;
       if (slug === '' || (!slug && store?.index.mix(id))) return;
-      const queryKey = slug ? queryKeys.presetMix(slug) : queryKeys.mix(id);
-      const fetch = () => queryClient.getQueryState(queryKey)?.fetchStatus === 'fetching' ? Promise.resolve() : queryClient.prefetchQuery({
-        queryKey,
+      const options = slug ? presetMixQuery(api, queryClient, slug, prime) : {
+        queryKey: queryKeys.mix(id),
         queryFn: async () => {
-          const mix = await (slug ? api.radio.presetMix(slug) : api.radio.mix(id));
-          if (slug) queryClient.setQueryData(queryKeys.mix(mix.id), mix);
-          else store?.absorbMix(mix);
-          if (slug || mix.presetSlug) patchDiscoverMix(queryClient, mix);
+          const mix = await api.radio.mix(id);
+          store?.absorbMix(mix);
+          if (mix.presetSlug) patchDiscoverMix(queryClient, mix);
           return prime(mix, value => value.tracks);
         },
-      });
+      };
+      const fetch = () => queryClient.getQueryState(options.queryKey)?.fetchStatus === 'fetching'
+        ? Promise.resolve() : queryClient.prefetchQuery<MixDetail>(options);
       if (background) enqueuePrefetch(`mix:${id}`, fetch);
       else void fetch();
       return;
@@ -594,7 +605,7 @@ export function usePagePrefetch(availability?: { offline: boolean; viewer: Viewe
         // does, and a mix it refuses is only an error the page does not show.
         const album = (stored as AlbumDetail | undefined) ?? queryClient.getQueryData<AlbumDetail>(queryKeys.album(id));
         if (!album || albumMixAvailable(album, availability.viewer)) {
-          void queryClient.prefetchQuery(similarMixQuery(api, queryClient, prime, { type: 'album', id }));
+          void queryClient.prefetchQuery(similarMixQuery(api, queryClient, { type: 'album', id }, prime));
         }
       }
       return;
@@ -841,28 +852,65 @@ export function useRatingsEnabled(): boolean {
   }).data ?? false;
 }
 
-/** Saves settings, showing the change at once and rolling it back if the server refuses. */
-const settingsMutationKey = ['settings', 'update'] as const;
+type SettingsEdits = {
+  confirmed: UserSettings | undefined;
+  pending: Set<{ change: UpdateUserSettings }>;
+  release: () => void;
+};
 
+const settingsEdits = new WeakMap<Query<UserSettings>, SettingsEdits>();
+
+// All settings screens share one query. A second edit can start while the first
+// is still on screen, so only the first edit can take its baseline from the cache.
+function editSettings(client: QueryClient, query: Query<UserSettings>, change: UpdateUserSettings) {
+  let edits = settingsEdits.get(query);
+  if (!edits) {
+    edits = {
+      confirmed: query.state.data,
+      pending: new Set(),
+      release: persistConfirmed(client, query.queryKey, () => edits?.confirmed),
+    };
+    settingsEdits.set(query, edits);
+  }
+  const edit = { change };
+  edits.pending.add(edit);
+  const previous = query.state.data;
+  if (previous) client.setQueryData(query.queryKey, { ...previous, ...change });
+
+  return (settings?: UserSettings) => {
+    if (client.getQueryCache().get(query.queryHash) !== query || !edits.pending.delete(edit)) return false;
+    if (settings) edits.confirmed = settings;
+    if (!edits.pending.size) {
+      edits.release();
+      settingsEdits.delete(query);
+      if (edits.confirmed) client.setQueryData(query.queryKey, edits.confirmed);
+    } else if (!settings && edits.confirmed) {
+      // A refusal rolls back its own fields while later edits remain visible.
+      const remaining = [...edits.pending].map(item => item.change);
+      client.setQueryData(query.queryKey, Object.assign({}, edits.confirmed, ...remaining));
+    }
+    return true;
+  };
+}
+
+/** Saves settings, showing the change at once and rolling it back if the server refuses. */
 export function useUpdateSettings() {
   const api = useSignedInApi();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationKey: settingsMutationKey,
+    mutationKey: ['settings', 'update'],
     mutationFn: (change: UpdateUserSettings) => api!.userdata.updateSettings(change),
     onMutate: async change => {
-      await queryClient.cancelQueries({ queryKey: queryKeys.settings() });
-      const previous = queryClient.getQueryData<UserSettings>(queryKeys.settings());
-      if (previous) queryClient.setQueryData(queryKeys.settings(), { ...previous, ...change });
-      return { previous };
+      // Switching profiles clears the client, but pending mutations still finish. Keep the
+      // original query's identity even when its first settings response hasn't arrived yet.
+      const cache = queryClient.getQueryCache();
+      const query = cache.build<UserSettings>(queryClient, { queryKey: queryKeys.settings() });
+      await queryClient.cancelQueries({ queryKey: query.queryKey });
+      if (cache.get(query.queryHash) === query) return editSettings(queryClient, query, change);
     },
-    onError: (_error, _change, context) => {
-      if (context?.previous) queryClient.setQueryData(queryKeys.settings(), context.previous);
-    },
-    onSuccess: (settings, change) => {
-      // Changes made in quick succession (formats moved one place, then another) each show at
-      // once; an answer to an earlier one would put the list back until the last answer came.
-      if (queryClient.isMutating({ mutationKey: settingsMutationKey }) <= 1) queryClient.setQueryData(queryKeys.settings(), settings);
+    onError: (_error, _change, finish) => { finish?.(); },
+    onSuccess: (settings, change, finish) => {
+      if (!finish?.(settings)) return;
       const keys: (readonly unknown[])[] = [
         // Whether the server's music is in the library changes every list and page that says
         // what is in it. The server tells this phone too; the Library need not wait for that.
