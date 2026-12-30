@@ -220,7 +220,10 @@ struct JamArtworkTransform: Equatable {
   }
 
   func doubleTap(at point: CGPoint, in frame: CGRect) -> Self {
-    zoomed ? .fit : Self(scale: 2.5, x: (frame.midX - point.x) * 1.5, y: (frame.midY - point.y) * 1.5)
+    guard !zoomed else { return .fit }
+    // The recognizer covers the whole window, including the backdrop.
+    return Self(scale: 2.5, x: (frame.midX - point.x) * 1.5, y: (frame.midY - point.y) * 1.5)
+      .resting(in: frame)
   }
 
   func moving(from: JamArtworkContact, to: JamArtworkContact, in frame: CGRect) -> Self {

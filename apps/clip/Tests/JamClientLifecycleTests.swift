@@ -511,6 +511,55 @@ struct JamClientLifecycleTests {
     }
   }
 
+  @Test("dismantling a guest remote cancels both playback and queue loads without leaving the room")
+  func dismantleCancelsListLoads() async throws {
+    let env = isolatedMemory()
+    defer { env.cleanup(); LifecycleProtocol.reset() }
+    let session = LifecycleProtocol.session { req in
+      if req.path.hasSuffix("/join") { return .json(joinJSON()) }
+      return .hold
+    }
+    defer { session.invalidateAndCancel() }
+
+    weak var weakClient: JamClient?
+    do {
+      let client = JamClient(invite(), memory: env.memory, session: session)
+      weakClient = client
+      let loop = Task { await client.follow() }
+      defer { loop.cancel() }
+      try await eventually { client.connected }
+
+      let tracks = [TrackSummary(id: songA, title: "One", artistCredit: "Band")]
+      let liked = JamSelection(tracks: tracks, context: .liked)
+      client.playRow(liked, at: 0, continuing: false, remaining: JamSongPages(cursor: "second", list: .liked))
+      let songs = JamSelection(tracks: tracks, context: .jamSongs)
+      let pages = JamSongPages(cursor: "second", list: .library(.title))
+      client.loadSelection(.enqueue("songs", .last), load: {
+        try await pages.load(songs, enqueue: true, api: $0)
+      }) { selection in
+        client.send(.enqueue(tracks: selection.seeds, placement: .last), songs: selection.tracks)
+      }
+
+      try await eventually {
+        LifecycleProtocol.held.withLock { list in
+          list.contains { $0.request.path.hasSuffix("/library/liked") }
+            && list.contains { $0.request.path.hasSuffix("/library/tracks") }
+        }
+      }
+      loop.cancel()
+      await loop.value
+      client.dismantleRemote()
+      #expect(env.memory.token(for: client.invitation) != nil)
+    }
+    try await eventually {
+      LifecycleProtocol.cancelledPaths.withLock { paths in
+        paths.contains { $0.hasSuffix("/library/liked") } && paths.contains { $0.hasSuffix("/library/tracks") }
+      }
+    }
+    try await eventually { weakClient == nil }
+    #expect(!LifecycleProtocol.requests.withLock { $0.contains { $0.path.hasSuffix("/command") || $0.path.hasSuffix("/leave") } })
+  }
+
   // MARK: - 4. replay(_:) safety
 
   @Test("replay refuses cleanly when deviceName is nil without mutating the manual queue")
@@ -687,7 +736,7 @@ struct JamClientLifecycleTests {
 
   // MARK: - 6. Queue .preparing -> .ready detection
 
-  @Test("preparing to ready refreshes matching current, manual and queue entries without spuriously refreshing a different current entry")
+  @Test("preparing to ready refreshes the current and all upcoming lists without refreshing a different current entry")
   func preparingToReadyDetection() async throws {
     let env = isolatedMemory()
     defer { env.cleanup(); LifecycleProtocol.reset() }
@@ -722,8 +771,9 @@ struct JamClientLifecycleTests {
     let curEntry = QueueEntry(id: "cur-1", trackId: "t-cur", durationMs: 10_000, state: .preparing)
     let manEntry = QueueEntry(id: "man-1", trackId: "t-man", durationMs: 10_000, state: .preparing)
     let queEntry = QueueEntry(id: "que-1", trackId: "t-que", durationMs: 10_000, state: .preparing)
+    let autoplay = QueueEntry(id: "auto-1", trackId: "t-auto", durationMs: 10_000, state: .preparing)
     let otherEntry = QueueEntry(id: "cur-other", trackId: "t-other", durationMs: 10_000, state: .ready)
-    for e in [curEntry, manEntry, queEntry, otherEntry] { client.request(e) }
+    for e in [curEntry, manEntry, queEntry, otherEntry, autoplay] { client.request(e) }
     try await eventually { client.summary(queEntry)?.title == "initial-t-que" && client.summary(otherEntry)?.title == "initial-t-other" }
 
     let summariesBeforeSkip = LifecycleProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/summaries") }.count }
@@ -741,22 +791,23 @@ struct JamClientLifecycleTests {
     #expect(LifecycleProtocol.requests.withLock { $0.filter { $0.path.hasSuffix("/summaries") }.count } == summariesBeforeSkip)
     #expect(client.summary(otherEntry)?.title == "initial-t-other")
 
-    // Restore cur-1 as .preparing, then transition cur-1, man-1 and que-1 to .ready with matching IDs.
+    // Restore cur-1 and include an autoplay suggestion with a cached summary.
     let backToPreparing = JamSnapshot(
       version: 3, queueVersion: 3, libraryVersion: 8, allowLibraryEdits: true, serverTime: 700,
       hostName: "Host", members: [], deviceName: "Room", outputId: "room-output", volume: 0.5,
-      state: SessionState(current: curEntry),
-      queue: SessionQueue(manual: [manEntry], queue: [queEntry])
+      state: SessionState(current: curEntry, autoplay: true),
+      queue: SessionQueue(manual: [manEntry], queue: [queEntry], autoplayQueue: [autoplay])
     )
     try client.accept(backToPreparing, received: Date())
 
     let allReady = JamSnapshot(
       version: 4, queueVersion: 4, libraryVersion: 8, allowLibraryEdits: true, serverTime: 800,
       hostName: "Host", members: [], deviceName: "Room", outputId: "room-output", volume: 0.5,
-      state: SessionState(current: QueueEntry(id: "cur-1", trackId: "t-cur", durationMs: 10_000, state: .ready)),
+      state: SessionState(current: QueueEntry(id: "cur-1", trackId: "t-cur", durationMs: 10_000, state: .ready), autoplay: true),
       queue: SessionQueue(
         manual: [QueueEntry(id: "man-1", trackId: "t-man", durationMs: 10_000, state: .ready)],
-        queue: [QueueEntry(id: "que-1", trackId: "t-que", durationMs: 10_000, state: .ready)]
+        queue: [QueueEntry(id: "que-1", trackId: "t-que", durationMs: 10_000, state: .ready)],
+        autoplayQueue: [QueueEntry(id: "auto-1", trackId: "t-auto", durationMs: 10_000, state: .ready)]
       )
     )
     try client.accept(allReady, received: Date())
@@ -767,6 +818,51 @@ struct JamClientLifecycleTests {
         && client.summary(queEntry)?.title == "ready-t-que"
     }
     #expect(client.currentSummary?.title == "ready-t-cur")
+    #expect(client.summary(autoplay)?.title == "ready-t-auto")
+
+    // A change to the playing entry alone does not advance the queue version.
+    phase.withLock { $0 = "state-only" }
+    for (version, state) in [(5, "preparing"), (6, "ready")] {
+      let json = snapshotJSON(
+        version: version, queueVersion: 4,
+        currentJSON: #"{"id":"cur-1","trackId":"t-cur","durationMs":10000,"state":"\#(state)"}"#,
+        includeQueue: false
+      )
+      try client.accept(JSONDecoder().decode(JamSnapshot.self, from: Data(json.utf8)), received: Date())
+    }
+    try await eventually { client.currentSummary?.title == "state-only-t-cur" }
+    #expect(client.summary(autoplay)?.title == "ready-t-auto")
+  }
+
+  @Test("repeated visible ranges share the active summary request while explicit refreshes still run")
+  func overlappingSummaryRequests() async throws {
+    let env = isolatedMemory()
+    defer { env.cleanup(); LifecycleProtocol.reset() }
+    let session = LifecycleProtocol.session { req in
+      req.path.hasSuffix("/join") ? .json(joinJSON()) : .hold
+    }
+    defer { session.invalidateAndCancel() }
+    let client = JamClient(invite(), memory: env.memory, session: session)
+    async let _: Void = client.follow()
+    try await eventually { client.connected }
+
+    let rows = (0..<50).map { QueueEntry(id: "entry-\($0)", trackId: "song-\($0)", durationMs: 10_000) }
+    for row in rows { client.request(row) }
+    func batch() -> [String]? {
+      let request = LifecycleProtocol.held.withLock { $0.first { $0.request.path.hasSuffix("/summaries") }?.request }
+      return (request?.json["tracks"] as? [[String: String]])?.compactMap { $0["id"] }
+    }
+    try await eventually { batch()?.count == rows.count }
+    // A second range report repeats the first screen and exposes one new row.
+    for row in rows { client.request(row) }
+    client.request(QueueEntry(id: "new", trackId: "another", durationMs: 10_000))
+    client.request(rows[0], refresh: true)
+    #expect(LifecycleProtocol.releaseFirst(
+      matching: { $0.path.hasSuffix("/summaries") },
+      with: .json(#"{"requestedIds":[],"tracks":[]}"#)
+    ))
+    try await eventually { batch() != nil }
+    #expect(batch()?.sorted() == ["another", "song-0"])
   }
 
   // MARK: - 7. Safe TrackSummariesResponse matching in hydrate()

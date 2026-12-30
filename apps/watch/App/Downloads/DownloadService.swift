@@ -557,7 +557,7 @@ final class DownloadService {
       var cursors = Set<String>()
       repeat {
         try Task.checkCancellation()
-        let endpoint = Endpoint<Page<TrackSummary>>.likedTracks(limit: 200, cursor: cursor)
+        let endpoint = Endpoint<Page<TrackSummary>>.likedTracks(cursor: cursor)
         let page: Page<TrackSummary>
         if cursor == nil {
           page = try await fetchDetail(endpoint)

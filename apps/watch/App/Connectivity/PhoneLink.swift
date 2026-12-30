@@ -66,6 +66,7 @@ final class PhoneLink: NSObject {
       case .refused(let reason):
         switch reason {
         case "signed_out": "Sign in to Squirmy on your iPhone first."
+        case "account_changed": "The account on your iPhone changed. Try again."
         default: "Your iPhone couldn’t do that. Try again."
         }
       }
@@ -106,9 +107,9 @@ final class PhoneLink: NSObject {
     return PhoneServer(serverURL: server, userId: userId, username: reply["username"] as? String ?? "", displayName: reply["displayName"] as? String)
   }
 
-  /// `signIn.approve`: the phone approves the watch's pairing code with its own session.
-  func approve(userCode: String) async throws {
-    _ = try await send(["t": "signIn.approve", "userCode": userCode])
+  /// `signIn.approve`: use the same account the phone named in `signIn.server`.
+  func approve(userCode: String, accountKey: String) async throws {
+    _ = try await send(["t": "signIn.approve", "userCode": userCode, "accountKey": accountKey])
   }
 
   /// `phone.wake`: the phone connects its playback session, so it shows up as a device to play on.
@@ -129,14 +130,17 @@ final class PhoneLink: NSObject {
     publishStatus()
   }
 
-  enum Delivery: String { case accepted, held, ignored }
-
-  /// The watch has applied, durably held, or declined the command. Transport delivery alone cannot say which.
-  func acknowledge(_ command: PhoneCommand, _ result: Delivery) {
-    guard let id = command.deliveryId, let session, session.activationState == .activated else { return }
-    let receipt = ["t": "watch.delivery", "deliveryId": id, "result": result.rawValue]
-    session.transferUserInfo(receipt)
-    if session.isReachable { session.sendMessage(receipt, replyHandler: nil, errorHandler: nil) }
+  private func sendReceipts() {
+    guard let session, session.activationState == .activated else { return }
+    let receipts = inbox.unsentReceipts
+    guard !receipts.isEmpty else { return }
+    for receipt in receipts {
+      let message = ["t": "watch.delivery", "deliveryId": receipt.deliveryId, "result": receipt.result.rawValue]
+      session.transferUserInfo(message)
+      if session.isReachable { session.sendMessage(message, replyHandler: nil, errorHandler: nil) }
+    }
+    inbox.markReceiptsSent(receipts)
+    saveInbox()
   }
 
   /**
@@ -275,26 +279,45 @@ final class PhoneLink: NSObject {
 
   // MARK: Commands waiting for a sign-in
 
-  /// Keeps a command that arrived while the watch was signed out (see `PhoneInbox.hold`).
-  func hold(_ command: PhoneCommand) {
-    inbox.hold(command)
+  /// Handles a command while signed out and persists its inbox state and receipt atomically.
+  func receiveSignedOut(_ command: PhoneCommand) {
+    _ = inbox.receiveSignedOut(command)
     saveInbox()
+    sendReceipts()
   }
 
-  func accept(_ command: PhoneCommand) -> Bool { inbox.accept(command) }
+  /// Checks whether a signed-in command should execute; persists and sends any replayed or declined receipt.
+  func prepareSignedIn(_ command: PhoneCommand, accountKey: String, allowsSignOut: Bool) -> PhoneInbox.SignedInDecision {
+    let decision = inbox.prepareSignedIn(command, accountKey: accountKey, allowsSignOut: allowsSignOut)
+    if case .handled = decision {
+      saveInbox()
+      sendReceipts()
+    }
+    return decision
+  }
 
-  func isHeld(_ command: PhoneCommand) -> Bool { inbox.waiting.contains(command) }
-
-  func recordReceipt(_ command: PhoneCommand, _ result: Delivery) {
+  /// Persists durable completion of a signed-in command and any cancelled held downloads atomically.
+  func completeSignedIn(_ command: PhoneCommand) {
+    inbox.completeSignedIn(command)
     saveInbox()
-    acknowledge(command, result)
+    sendReceipts()
+  }
+
+  /// Persists durable completion of a held download atomically.
+  func completeHeld(_ command: PhoneCommand) {
+    inbox.completeHeld(command)
+    saveInbox()
+    sendReceipts()
   }
 
   /// The downloads asked for while signed out, now that `accountKey` signed in.
-  func takeWaiting(accountKey: String) -> [PhoneCommand] {
-    let commands = inbox.release(accountKey: accountKey)
-    saveInbox()
-    return commands
+  func downloadsForSignIn(accountKey: String) -> [PhoneCommand] {
+    let downloads = inbox.downloadsForSignIn(accountKey: accountKey)
+    if !downloads.ignored.isEmpty {
+      saveInbox()
+      sendReceipts()
+    }
+    return downloads.pending
   }
 
   private static func savedInbox() -> PhoneInbox {
@@ -348,6 +371,7 @@ extension PhoneLink: WCSessionDelegate {
       guard let self else { return }
       self.refresh()
       self.publishStatus()
+      self.sendReceipts()
       if !sendable.value.isEmpty { self.received(sendable.value) }
       self.wakeWaiters()
     }

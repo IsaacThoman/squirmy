@@ -612,11 +612,7 @@ extension JamPan {
     } ended: { travel, velocity, cancelled in
       guard let release = target() else { return }
       strip.release(travel.x, velocity: velocity.x, cancelled: cancelled, release) { previous in
-        // Another listener may skip while the page still slides. Never skip twice.
-        guard let live = client.live else { return nil }
-        let current = JamSkipEntries(live).target
-        guard current.current == release.current else { return nil }
-        return client.skip(current, previous: previous)
+        client.skip(release, previous: previous)
       }
     }
   }

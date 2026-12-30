@@ -225,6 +225,28 @@ struct JamListPlaybackTests {
     #expect(seeds.last?.trackId == "t\(commandTrackLimit + 9)")
   }
 
+  @Test("releasing the list cancels its shared load even when callers keep their task handles")
+  @MainActor func releasingList() async throws {
+    var owner: JamListPlayback? = JamListPlayback()
+    let selection = JamSelection(tracks: songs(0..<2), context: .liked)
+    let key = JamListPlayback.Request.collection("liked", shuffle: false)
+    let started = AsyncStream.makeStream(of: Void.self)
+    let gate = AsyncStream.makeStream(of: Void.self)
+    let pending = owner?.start(key, load: {
+      started.continuation.finish()
+      for await _ in gate.stream { break }
+      return selection
+    }, completion: { _ in Issue.record("A released list must not start playback") })
+    let task = try #require(pending)
+    for await _ in started.stream {}
+    let duplicate = owner?.start(key, load: { selection }, completion: { _ in Issue.record("Duplicate load") })
+    #expect(duplicate == task)
+    owner = nil
+    #expect(task.isCancelled)
+    gate.continuation.finish()
+    await task.value
+  }
+
   @Test("Externally cancelled tasks clean up immediately and never block subsequent taps")
   @MainActor func externalCancellation() async {
     let starts = JamListPlayback()
