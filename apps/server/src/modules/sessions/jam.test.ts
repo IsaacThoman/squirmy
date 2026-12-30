@@ -33,6 +33,7 @@ import { createAlbum, createArtist, createUser } from '../../test/factories.js'
 import { announceAvailability } from '../acquisition/resolve.js'
 import { createSession } from '../auth/service.js'
 import { albumVersions } from '../catalog/versions.js'
+import { empty as emptySearchResults } from '../search/catalog.js'
 import { createPlaylist, deletePlaylist, getPlaylist, setPlaylistCollaborator, updatePlaylist } from '../userdata/playlists.js'
 import { sessionsModule } from './index.js'
 import { configureSessions, getSnapshot, remotes } from './service.js'
@@ -40,7 +41,7 @@ import { serial } from './store.js'
 
 const hooks = vi.hoisted(() => ({
   onEnvelope: null as ((file: unknown) => Promise<{ kind: 'stream'; body: PassThrough } | null>) | null,
-  onSearch: null as ((signal: AbortSignal | undefined) => Promise<void>) | null,
+  onSearch: null as ((signal: AbortSignal | undefined) => Promise<SearchResponse | null>) | null,
 }))
 
 // Playback should not start an unrelated artist radio lookup against the catalog fixtures.
@@ -64,7 +65,10 @@ vi.mock('../search/routes.js', async (importOriginal) => {
   return {
     ...actual,
     searchMusic: async (...args: Parameters<typeof actual.searchMusic>) => {
-      if (hooks.onSearch) await hooks.onSearch(args[4])
+      if (hooks.onSearch) {
+        const overridden = await hooks.onSearch(args[4])
+        if (overridden) return overridden
+      }
       return actual.searchMusic(...args)
     },
   }
@@ -1711,6 +1715,7 @@ describe('listen together', () => {
           if (signal?.aborted) { resolve(); done(); return }
           signal?.addEventListener('abort', () => { resolve(); done() }, { once: true })
         })
+        return { library: emptySearchResults, catalog: null, catalogStatus: 'ready' }
       }
     })
 
