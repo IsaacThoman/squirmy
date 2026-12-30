@@ -234,6 +234,22 @@ struct GuestArtworkTests {
     #expect(zoom.doubleTap(at: .zero, in: frame) == .fit)
   }
 
+  @Test("double taps on the backdrop keep zoomed artwork within reach in narrow windows")
+  func backdropDoubleTap() {
+    for (size, point) in [
+      (CGSize(width: 320, height: 1366), CGPoint(x: 160, y: 1300)),
+      (CGSize(width: 1024, height: 386), CGPoint(x: 960, y: 180)),
+    ] {
+      let frame = JamArtworkLayout(size: size, top: 24, bottom: 139).frame
+      let zoom = JamArtworkTransform.fit.doubleTap(at: point, in: frame)
+      let art = JamArtworkPose(progress: 1, transform: zoom).picture(in: frame, from: nil, radius: 0)
+      let picture = CGRect(x: art.x, y: art.y, width: art.size, height: art.size)
+      #expect(picture.intersects(CGRect(origin: .zero, size: size)))
+      #expect(zoom == zoom.resting(in: frame))
+      #expect(zoom.doubleTap(at: point, in: frame) == .fit)
+    }
+  }
+
   @Test("moving midpoint preserves the detail underneath and one remaining finger can pan it")
   func handoff() throws {
     let start = JamArtworkTransform(scale: 3, x: 30, y: 60)
