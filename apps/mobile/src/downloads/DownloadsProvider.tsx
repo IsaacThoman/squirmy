@@ -15,8 +15,7 @@ import { useRealtime } from '../data/realtime';
 import { useLibraryStore } from '../library-store/hooks';
 import { playbackRequest, supportedCodecs } from '../player/engine';
 import { useStreamingCache } from '../streamingCache/context';
-import { otherAccountsBytes } from '../account/accounts';
-import { downloadIndex, downloadUsageAsync } from './database';
+import { downloadIndex } from './database';
 import { downloadFiles, downloadNetwork } from './files';
 import { DownloadManager, type CollectionContent, type DownloadSource } from './manager';
 import {
@@ -165,12 +164,7 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
     const { manager: next, network } = created;
     const capBytes = savedLimit(capItem.read());
     if (capBytes !== null) next.setOptions({ capBytes });
-    // Read off the JavaScript thread; until the index is read there are no downloads, and
-    // playback waits for it (`ready`). Start index load in parallel with measuring other accounts' usage.
     let current = true;
-    void downloadUsageAsync().then(usage => {
-      if (current) next.setOptions({ otherBytes: otherAccountsBytes(usage, account) });
-    }, () => undefined);
     void Promise.resolve(next.start())
       .then(() => { if (current) tracks.prime(next.tracks(), { onlyMissing: true }); })
       .catch(error => console.warn('[downloads] couldn’t read the downloads index; downloads stay empty until the next launch', error));

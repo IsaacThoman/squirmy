@@ -588,6 +588,32 @@ describe('StreamingCache', () => {
     expect(cache.summary()).toEqual({ usedBytes: 0, count: 0 });
   });
 
+  it.each(['loading', 'playing'])('cannot restore rows after account deletion while %s', async phase => {
+    const index = new MemoryIndex();
+    const files = new FakeFiles();
+    const seed = row(1);
+    index.put([seed]);
+    files.disk.set(seed.file, seed.bytes);
+    const cache = new StreamingCache({
+      index, files, network: new FakeNetwork(), source: new FakeSource(), downloaded: () => false,
+      settings: { limitBytes: 1_000_000, wifiQuality: 'original', cellularQuality: 'high' },
+    });
+    const started = cache.start();
+    if (phase === 'playing') {
+      await started;
+      cache.setOutlook(outlook('active', 1));
+      expect(cache.summary().count).toBe(1);
+    }
+    cache.dispose();
+    index.remove([seed]);
+    await started;
+    // The player can still have a descriptor request in flight when the account closes.
+    expect(cache.confirm(id(1), 'original', descriptorFor(id(1), 'original'))).toBeNull();
+    cache.dispose();
+    expect(cache.summary().count).toBe(0);
+    expect(await index.load()).toEqual([]);
+  });
+
   it('waits for the queue to settle before fetching', async () => {
     const files = new FakeFiles();
     const index = new MemoryIndex();
@@ -1139,7 +1165,8 @@ describe('StreamingCache with the native engine', () => {
     deferred2.resolve(track(2));
     await settle();
     expect(index.row(2)).toBeUndefined();
-    expect(files.audio()).toEqual([]);
+    // A cancelled summary must not start a cover download either.
+    expect(files.disk.size).toBe(0);
 
     // 3) An adoption paused on track metadata lookup is also cancelled by recheckAll().
     const deferred3 = Promise.withResolvers<TrackSummary>();
@@ -1151,7 +1178,7 @@ describe('StreamingCache with the native engine', () => {
     deferred3.resolve(track(3));
     await settle();
     expect(index.row(3)).toBeUndefined();
-    expect(files.audio()).toEqual([]);
+    expect(files.disk.size).toBe(0);
   });
 
   it('scopes native stream keys by account and clears the native cache on clear() and forgetAccount()', async () => {
