@@ -1084,13 +1084,14 @@ export class SessionClient {
   private playingHere(): SessionHello['playing'] {
     const status = this.player?.engine.getStatus()
     if (!status?.entryId || !this.isActive() || (status.state !== 'playing' && status.state !== 'buffering')) return undefined
-    // A local selection or seek awaiting confirmation can already be playing
-    // ahead of our last server snapshot. Leave it to command replay below.
+    // A selection or seek can be playing ahead of the last server snapshot.
+    // A detach or attach may also have taken effect without its reply, in
+    // which case our revision belongs to a different session.
     const confirmed = this.server?.session
     const pendingPlayback = this.pending.some(item => PLAYBACK_COMMANDS.has(item.command.type))
     return {
       entryId: status.entryId, positionMs: Math.max(0, status.positionMs), at: this.serverNow(),
-      ...(confirmed && !pendingPlayback ? { revision: playheadRevisionOf(confirmed) } : {}),
+      ...(confirmed && !this.move && !pendingPlayback ? { revision: playheadRevisionOf(confirmed) } : {}),
     }
   }
 

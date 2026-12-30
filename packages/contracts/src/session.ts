@@ -819,7 +819,7 @@ export const SessionHello = z.object({
    * What this device's player is playing as it says hello, if anything: `positionMs` in
    * `entryId` at `at` (estimated server time). The optional revision identifies the
    * playhead the device heard, or null if it predates revisions. Omitted by older
-   * clients and while local playback commands await confirmation. Within grace,
+   * clients and while playback or session moves await confirmation. Within grace,
    * a matching playhead lets the server resume from the player's position.
    */
   playing: z.object({
