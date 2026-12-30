@@ -1,4 +1,4 @@
-import type { PlaybackContext, QueueEntry } from '@squirmy/contracts'
+import type { PlaybackContext, QueueEntry, SessionState } from '@squirmy/contracts'
 
 /**
  * What a player shows of the session's context, the same on every app: a short heading
@@ -80,4 +80,26 @@ export function previousFromTitle(context: PlaybackContext | null | undefined): 
 export function isOtherContext(list: Pick<PlaybackContext, 'type' | 'id'> | null | undefined, session: Pick<PlaybackContext, 'type' | 'id'> | null | undefined): boolean {
   if (!list) return false
   return !session || list.type !== session.type || (list.id ?? null) !== (session.id ?? null)
+}
+
+/**
+ * How a collection's page (an album, a playlist, a mix, an artist…) stands in the session, for its
+ * Play button: `playing` shows Pause, `paused` resumes where it was, and `null` starts the
+ * collection. Autoplay's suggestions and a current entry whose music failed are not the
+ * collection playing, though the session keeps its context; a song queued by hand is on the way
+ * back to it, so it still counts.
+ *
+ * `within`: the songs shown, for a page that shows only some of its collection (a playlist being
+ * searched, another list of an artist's songs). Paused on a song that is not among them, Play
+ * starts what is shown rather than resume something else.
+ */
+export function collectionPlayback(
+  list: Pick<PlaybackContext, 'type' | 'id'> | null | undefined,
+  session: { context: Pick<PlaybackContext, 'type' | 'id'> | null | undefined; current: Pick<QueueEntry, 'trackId' | 'autoplay' | 'state'> | null } & Pick<SessionState, 'playing'>,
+  within?: readonly { id: string }[],
+): 'playing' | 'paused' | null {
+  const { current, context, playing } = session
+  if (!list || !current || current.autoplay || current.state === 'failed' || isOtherContext(list, context)) return null
+  if (playing) return 'playing'
+  return within && !within.some(track => track.id === current.trackId) ? null : 'paused'
 }

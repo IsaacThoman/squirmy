@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { contextLabel, isOtherContext, nextFromTitle, playingFromLabel, previousFromTitle, searchContext } from './context.js'
+import { collectionPlayback, contextLabel, isOtherContext, nextFromTitle, playingFromLabel, previousFromTitle, searchContext } from './context.js'
 
 describe('contextLabel', () => {
   it('names the kind of collection over its name', () => {
@@ -63,5 +63,32 @@ describe('isOtherContext', () => {
     expect(isOtherContext(album, { type: 'album', id: 'a' })).toBe(false)
     expect(isOtherContext({ type: 'liked', id: null }, { type: 'liked', id: null })).toBe(false)
     expect(isOtherContext(null, album)).toBe(false)
+  })
+})
+
+describe('collectionPlayback', () => {
+  const album = { type: 'album' as const, id: 'a' }
+  const current = { trackId: 't1', state: 'ready' as const }
+  const session = { context: album, current, playing: true }
+
+  it('follows the collection the session plays from, and no other', () => {
+    expect(collectionPlayback(album, session)).toBe('playing')
+    expect(collectionPlayback(album, { ...session, playing: false })).toBe('paused')
+    expect(collectionPlayback({ type: 'album', id: 'b' }, session)).toBeNull()
+    expect(collectionPlayback(album, { ...session, context: null })).toBeNull()
+    expect(collectionPlayback(album, { ...session, current: null })).toBeNull()
+    expect(collectionPlayback(null, session)).toBeNull()
+  })
+
+  it('starts the collection again once Autoplay carries on, or its song could not be had', () => {
+    expect(collectionPlayback(album, { ...session, current: { ...current, autoplay: true } })).toBeNull()
+    expect(collectionPlayback(album, { ...session, current: { ...current, state: 'failed' } })).toBeNull()
+  })
+
+  it('resumes only a song among those shown, and pauses whichever plays', () => {
+    const paused = { ...session, playing: false }
+    expect(collectionPlayback(album, paused, [{ id: 't1' }])).toBe('paused')
+    expect(collectionPlayback(album, paused, [{ id: 't2' }])).toBeNull()
+    expect(collectionPlayback(album, session, [{ id: 't2' }])).toBe('playing')
   })
 })
