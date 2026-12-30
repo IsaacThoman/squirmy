@@ -443,6 +443,7 @@ final class JamClient: ObservableObject {
   private let memory: JamMemory
   private let taskBag = JamTaskBag()
   private let heartSettleDelay: Duration
+  private let heartCleanupSleep: @Sendable (Duration) async throws -> Void
   private let leaveTimeout: Duration
   private let hydrationBaseBackoff: Duration
   private let hydrationMaxBackoff: Duration
@@ -516,6 +517,9 @@ final class JamClient: ObservableObject {
     memory: JamMemory = JamMemory(),
     session: URLSession? = nil,
     heartSettleDelay: Duration = .seconds(1),
+    heartCleanupSleep: @escaping @Sendable (Duration) async throws -> Void = { delay in
+      try await Task.sleep(for: delay, clock: .continuous)
+    },
     leaveTimeout: Duration = .seconds(2.5),
     hydrationBaseBackoff: Duration = .seconds(3),
     hydrationMaxBackoff: Duration = .seconds(30),
@@ -526,6 +530,7 @@ final class JamClient: ObservableObject {
     self.invitation = invitation
     self.memory = memory
     self.heartSettleDelay = heartSettleDelay
+    self.heartCleanupSleep = heartCleanupSleep
     self.leaveTimeout = leaveTimeout
     self.hydrationBaseBackoff = hydrationBaseBackoff
     self.hydrationMaxBackoff = hydrationMaxBackoff
@@ -1098,9 +1103,10 @@ final class JamClient: ObservableObject {
       return
     }
     let delay = heartSettleDelay
+    let sleep = heartCleanupSleep
     heartCleanupTask = trackTask { [weak self] in
       do {
-        try await Task.sleep(for: delay, clock: .continuous)
+        try await sleep(delay)
       } catch {
         return
       }

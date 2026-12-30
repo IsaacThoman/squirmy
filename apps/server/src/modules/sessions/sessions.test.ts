@@ -639,6 +639,149 @@ describe('sessions', () => {
     expect(hello.restartedFromAnchorAt).toBe(edit === 'seek' ? undefined : started.anchorAt)
   })
 
+  it.each([
+    { name: 'remote seek(23s)', action: 'seek23' as const, expectedMs: 23_100 },
+    { name: 'same-position seek(0)', action: 'seek0' as const, expectedMs: 100 },
+    { name: 'remote seek(23s) then owner setRate', action: 'seekThenOwnerRate' as const, expectedMs: 23_125 },
+    { name: 'remote seek(23s) then guest setRate', action: 'seekThenGuestRate' as const, expectedMs: 23_125 },
+    { name: 'guest jam seek(23s)', action: 'guestSeek23' as const, expectedMs: 23_100 },
+  ])('rejects stale hello.playing.revision on within-grace reconnect after $name', async ({ action, expectedMs }) => {
+    manualTimers()
+    const clock = stoppedClock()
+    const phone = await device('stale-hello-phone')
+    const web = await device('stale-hello-web')
+    await phone.send(playAlbum())
+    const started = await web.state(1)
+    const entryId = started.current!.id
+    const staleRev = started.playbackRevision!
+
+    let guest: ReturnType<typeof remotes.guestFor> | undefined
+    if (action === 'seekThenGuestRate' || action === 'guestSeek23') {
+      expect((await phone.socket.emitWithAck('session:jam', { action: 'start' })).ok).toBe(true)
+      const joined = await remotes.join({ token: remotes.tokenForHost(user.id), name: 'Guest' })
+      guest = remotes.guestFor(joined.guestToken)
+    }
+
+    clock.advance(4_000)
+    if (action === 'seek23' || action === 'seekThenOwnerRate' || action === 'seekThenGuestRate') {
+      await web.send({ type: 'seek', positionMs: 23_000 })
+      if (action === 'seekThenOwnerRate') await web.send({ type: 'setRate', rate: 1.25 })
+      if (action === 'seekThenGuestRate') {
+        expect(await guestCommand(guest!, { commandId: 'guest-rate', command: { type: 'setRate', rate: 1.25 } })).toMatchObject({ ok: true })
+      }
+    } else if (action === 'seek0') {
+      await web.send({ type: 'seek', positionMs: 0 })
+    } else if (action === 'guestSeek23') {
+      expect(await guestCommand(guest!, { commandId: 'guest-seek', command: { type: 'seek', positionMs: 23_000 } })).toMatchObject({ ok: true })
+    }
+
+    clock.advance(100)
+    phone.socket.disconnect()
+    await eventually(() => getSnapshot(user.id), snapshot => expect(snapshot.state).toMatchObject({
+      stalled: true, positionMs: expectedMs,
+    }))
+
+    clock.advance(3_000)
+    const hello = await (await open(phone.deviceId)).hello(true, true, {
+      entryId, positionMs: 7_100, at: clock.now(), revision: staleRev,
+    })
+    expect(hello.playheadChanged).toBe(true)
+    expect(hello.snapshot.state).toMatchObject({
+      activeDeviceId: phone.deviceId, playing: true, stalled: false, positionMs: expectedMs, anchorAt: clock.now(),
+    })
+  })
+
+  it('accepts hello.playing.revision across clean disconnects, repeated owner/guest setRate, server restart, and legacy clients/sessions', async () => {
+    manualTimers()
+    const clock = stoppedClock()
+    const phone = await device('rate-hello-phone')
+    const web = await device('rate-hello-web')
+    await phone.send(playAlbum())
+    const started = await web.state(1)
+    const entryId = started.current!.id
+    const rev1 = started.playbackRevision!
+
+    // Clean reconnect with matching revision + non-playback edit advances without rewind.
+    clock.advance(2_000)
+    await web.send({ type: 'setRepeat', value: 'all' })
+    phone.socket.disconnect()
+    await eventually(() => getSnapshot(user.id), snapshot => expect(snapshot.state.stalled).toBe(true))
+    clock.advance(3_000)
+    const cleanHello = await (await open(phone.deviceId)).hello(true, true, {
+      entryId, positionMs: 5_000, at: clock.now(), revision: rev1,
+    })
+    expect(cleanHello.snapshot.state).toMatchObject({ stalled: false, positionMs: 5_000, repeat: 'all' })
+
+    // A guest and an owner both change speed. Neither changes where the player is.
+    expect((await sockets.at(-1)!.emitWithAck('session:jam', { action: 'start' })).ok).toBe(true)
+    const joined = await remotes.join({ token: remotes.tokenForHost(user.id), name: 'Guest' })
+    const guest = remotes.guestFor(joined.guestToken)
+    await web.send({ type: 'setRate', rate: 1.25 })
+    expect((await getSnapshot(user.id)).state.playheadRevision).toBe(rev1)
+    expect(await guestCommand(guest, { commandId: 'guest-rate', command: { type: 'setRate', rate: 2 } })).toMatchObject({ ok: true })
+    expect((await getSnapshot(user.id)).state).toMatchObject({ rate: 2, playheadRevision: rev1 })
+
+    // A fresh server has no in-memory history of the speed changes.
+    await sessionsModule.stop!()
+    sockets.at(-1)!.disconnect()
+    await eventually(() => web.lastDevices()?.map((item) => item.id), (ids) => expect(ids).toEqual([web.deviceId]))
+    const reloaded = await getSnapshot(user.id)
+    expect(reloaded.state).toMatchObject({ stalled: true, playheadRevision: rev1 })
+    clock.advance(2_000)
+    const afterRestart = await (await open(phone.deviceId)).hello(true, true, {
+      entryId, positionMs: 7_000, at: clock.now(), revision: rev1,
+    })
+    expect(afterRestart.playheadChanged).toBeUndefined()
+    expect(afterRestart.snapshot.state).toMatchObject({ stalled: false, positionMs: 7_000, rate: 2 })
+
+    // Legacy client omitting playing.revision keeps existing advance behavior even after a remote seek.
+    await web.send({ type: 'seek', positionMs: 23_000 })
+    expect((await getSnapshot(user.id)).state.playheadRevision).toBeUndefined()
+    sockets.at(-1)!.disconnect()
+    await eventually(() => getSnapshot(user.id), snapshot => expect(snapshot.state).toMatchObject({ stalled: true, positionMs: 23_000 }))
+    clock.advance(1_000)
+    const legacyClientHello = await (await open(phone.deviceId)).hello(true, true, {
+      entryId, positionMs: 14_000, at: clock.now(),
+    })
+    expect(legacyClientHello.snapshot.state).toMatchObject({ stalled: false, positionMs: 14_000 })
+  })
+
+  it.each(['clean', 'timer', 'seek'] as const)('handles hello.playing.revision: null on a legacy pre-revision session (%s)', async mode => {
+    manualTimers()
+    const clock = stoppedClock()
+    const phone = await device('legacy-null-phone')
+    await phone.send(playAlbum())
+    await phone.state(1)
+    await sessionsModule.stop!()
+    const [row] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+    const raw = row!.state as { state: Record<string, unknown> }
+    const { playbackRevision: _dropped, ...state } = raw.state
+    await db.update(playbackSessions).set({ state: { ...raw, state } }).where(eq(playbackSessions.userId, user.id))
+
+    const started = (await getSnapshot(user.id)).state
+    const entryId = started.current!.id
+    expect(started.playbackRevision).toBeUndefined()
+    const web = await device('legacy-null-web')
+    clock.advance(1_000)
+    if (mode === 'timer') {
+      await web.send({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: 300_000 } })
+      await sessionsModule.stop!()
+      expect((await getSnapshot(user.id)).state.playheadRevision).toBeNull()
+    }
+    if (mode === 'seek') await web.send({ type: 'seek', positionMs: 23_000 })
+    phone.socket.disconnect()
+    await eventually(() => getSnapshot(user.id), snapshot => expect(snapshot.state.stalled).toBe(true))
+    clock.advance(3_000)
+
+    const hello = await (await open(phone.deviceId)).hello(true, true, {
+      entryId, positionMs: 4_000, at: clock.now(), revision: null,
+    })
+    expect(hello.snapshot.state).toMatchObject({
+      stalled: false,
+      positionMs: mode === 'seek' ? 23_000 : 4_000,
+    })
+  })
+
   it('never shows one user the session of another', async () => {
     const other = await newUser()
     const mine = await device('device-a-0008')
@@ -2784,6 +2927,128 @@ describe('sessions', () => {
         playbackRevision: beforeUndoRev,
         lastPlaybackCommandId: 'cmd-before-undo',
       })
+    })
+
+    it('records rateBasePlayback on owner setRate, retains it across non-rotating edits and grace, and clears it on other playback rotations or scope moves', async () => {
+      const clock = stoppedClock()
+      const timers = manualTimers()
+      configureSessions({ deviceGraceMs: 20_000 })
+
+      const phone = await device('phone-rate-base')
+      const web = await device('web-rate-base')
+
+      await phone.send({ type: 'playTracks', tracks: seeds().slice(0, 2), seed: 1 }, 'cmd-play-1')
+      const playRev = (await getSnapshot(user.id)).state.playbackRevision!
+      expect((await getSnapshot(user.id)).state.rateBasePlayback).toBeUndefined()
+
+      // Owner setRate records the immediately preceding revision and owner command id.
+      await phone.send({ type: 'setRate', rate: 1.25 }, 'cmd-rate-1')
+      const rate1 = (await getSnapshot(user.id)).state
+      expect(rate1).toMatchObject({
+        rate: 1.25,
+        lastPlaybackCommandId: 'cmd-rate-1',
+        rateBasePlayback: { revision: playRev, commandId: 'cmd-play-1' },
+      })
+      expect(rate1.playbackRevision).not.toBe(playRev)
+
+      // No-op setRate leaves revision and rateBasePlayback untouched.
+      await phone.send({ type: 'setRate', rate: 1.25 }, 'cmd-rate-noop')
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playbackRevision: rate1.playbackRevision,
+        lastPlaybackCommandId: 'cmd-rate-1',
+        rateBasePlayback: { revision: playRev, commandId: 'cmd-play-1' },
+      })
+
+      // Volume, queue edits, clock freeze and grace deviceLost retain rateBasePlayback.
+      await web.send({ type: 'setVolume', deviceId: web.deviceId, value: 0.5 }, 'cmd-vol')
+      await web.send({ type: 'enqueue', tracks: [seeds()[2]!], placement: 'last' }, 'cmd-enq')
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playbackRevision: rate1.playbackRevision,
+        lastPlaybackCommandId: 'cmd-rate-1',
+        rateBasePlayback: { revision: playRev, commandId: 'cmd-play-1' },
+      })
+
+      clock.advance(1_000)
+      phone.socket.disconnect()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.stalled).toBe(true))
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playbackRevision: rate1.playbackRevision,
+        lastPlaybackCommandId: 'cmd-rate-1',
+        rateBasePlayback: { revision: playRev, commandId: 'cmd-play-1' },
+      })
+
+      clock.advance(20_000)
+      timers.fireAll()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.activeDeviceId).toBeNull())
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playbackRevision: rate1.playbackRevision,
+        lastPlaybackCommandId: 'cmd-rate-1',
+        rateBasePlayback: { revision: playRev, commandId: 'cmd-play-1' },
+      })
+
+      // Repeated owner setRate updates rateBasePlayback to the immediately preceding rate revision.
+      const phone2 = await device(phone.deviceId)
+      await phone2.send({ type: 'setRate', rate: 1.5 }, 'cmd-rate-2')
+      const rate2 = (await getSnapshot(user.id)).state
+      expect(rate2).toMatchObject({
+        rate: 1.5,
+        lastPlaybackCommandId: 'cmd-rate-2',
+        rateBasePlayback: { revision: rate1.playbackRevision, commandId: 'cmd-rate-1' },
+      })
+
+      // Web remote setRate still rotates playbackRevision and overwrites lastPlaybackCommandId.
+      await web.send({ type: 'setRate', rate: 1.75 }, 'cmd-web-rate')
+      const webRate = (await getSnapshot(user.id)).state
+      expect(webRate.playbackRevision).not.toBe(rate2.playbackRevision)
+      expect(webRate).toMatchObject({
+        rate: 1.75,
+        lastPlaybackCommandId: 'cmd-web-rate',
+        rateBasePlayback: { revision: rate2.playbackRevision, commandId: 'cmd-rate-2' },
+      })
+
+      // Other playback rotations clear rateBasePlayback.
+      await web.send({ type: 'seek', positionMs: 23_000 }, 'cmd-web-seek')
+      const afterSeek = (await getSnapshot(user.id)).state
+      expect(afterSeek.lastPlaybackCommandId).toBe('cmd-web-seek')
+      expect(afterSeek.rateBasePlayback).toBeUndefined()
+
+      // Owner setRate after a server-origin rotation (no lastPlaybackCommandId) omits commandId.
+      await phone2.send({ type: 'transfer', deviceId: phone.deviceId, play: true }, 'cmd-xfer')
+      await controlPlayback(user.id, { type: 'pause' })
+      const serverPausedRev = (await getSnapshot(user.id)).state.playbackRevision!
+      expect((await getSnapshot(user.id)).state.lastPlaybackCommandId).toBeUndefined()
+      await phone2.send({ type: 'setRate', rate: 1.25 }, 'cmd-rate-after-server')
+      const rateAfterServer = (await getSnapshot(user.id)).state
+      expect(rateAfterServer).toMatchObject({
+        lastPlaybackCommandId: 'cmd-rate-after-server',
+        rateBasePlayback: { revision: serverPausedRev },
+      })
+      expect(rateAfterServer.rateBasePlayback?.commandId).toBeUndefined()
+
+      // Guest setRate clears both lastPlaybackCommandId and rateBasePlayback.
+      expect(await phone2.socket.emitWithAck('session:jam', { action: 'start' })).toMatchObject({ ok: true })
+      const joined = await remotes.join({ token: remotes.tokenForHost(user.id) })
+      const guest = remotes.guestFor(joined.guestToken)
+      expect(await guestCommand(guest, { commandId: 'guest-rate-1', command: { type: 'setRate', rate: 1 } })).toMatchObject({ ok: true })
+      const afterGuestRate = (await getSnapshot(user.id)).state
+      expect(afterGuestRate.lastPlaybackCommandId).toBeUndefined()
+      expect(afterGuestRate.rateBasePlayback).toBeUndefined()
+      expect(await phone2.socket.emitWithAck('session:jam', { action: 'end' })).toMatchObject({ ok: true })
+
+      // Detach and attach with bringQueue clear rateBasePlayback.
+      await phone2.send({ type: 'play' }, 'cmd-play-before-detach')
+      await phone2.send({ type: 'setRate', rate: 1.5 }, 'cmd-rate-before-detach')
+      expect((await getSnapshot(user.id)).state.rateBasePlayback).toBeDefined()
+      const detached = await phone2.socket.emitWithAck('session:detach', {})
+      if (!detached.ok) throw new Error(`detach refused: ${detached.error}`)
+      expect(detached.snapshot.state.rateBasePlayback).toBeUndefined()
+      expect((await getSnapshot(user.id)).state.rateBasePlayback).toBeUndefined()
+
+      await phone2.send({ type: 'setRate', rate: 1.25 }, 'cmd-own-rate')
+      const attached = await phone2.socket.emitWithAck('session:attach', { bringQueue: true })
+      if (!attached.ok) throw new Error(`attach refused: ${attached.error}`)
+      expect(attached.snapshot.state.rateBasePlayback).toBeUndefined()
+      expect((await getSnapshot(user.id)).state.rateBasePlayback).toBeUndefined()
     })
   })
 
