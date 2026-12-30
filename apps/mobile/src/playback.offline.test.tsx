@@ -28,7 +28,7 @@ function file(trackId: string, url: string): PlaybackDescriptor {
   };
 }
 
-async function player(initial: Partial<SessionState & SessionQueue> = {}, fileAllowed = (_id: string) => true, connecting = false) {
+async function player(initial: Partial<SessionState & SessionQueue> = {}, allowed = (_id: string, _viewer: core.Viewer) => true, connecting = false) {
   // Exercise the real client and resolver before hello, with in-memory audio.
   const { SessionClient } = await vi.importActual<typeof core>('@squirmy/client-core');
   let session!: core.SessionClient;
@@ -58,17 +58,22 @@ async function player(initial: Partial<SessionState & SessionQueue> = {}, fileAl
     // Before hello the cached copy is below the requested streaming quality.
     playback: (id: string, _quality, any) => has(id) && (!connecting || any) ? file(id, 'file:///cache.flac') : null,
   });
-  const viewer: core.Viewer = { role: 'member', canAcquire: false, allowsExplicit: false, blockedArtistIds: ['blocked'] };
+  let viewer: core.Viewer = { role: 'member', canAcquire: false, allowsExplicit: false, blockedArtistIds: ['blocked'] };
+  const fileAllowed = (id: string) => allowed(id, viewer);
   const onDevice = (id: string) => (isDownloaded(id) || has(id)) && fileAllowed(id);
   setOffline(true);
   vi.spyOn(downloads, 'useAvailabilityNow').mockImplementation(function useAvailability() {
     const { offline } = useRealtime();
     return { offline, viewer, fileAllowed, downloaded: isDownloaded, canPlay: track => canPlay(track, { offline, onDevice, viewer }) };
   });
-  const { result } = await act(async () => renderHook(() => ({
+  const { result, rerender } = await act(async () => renderHook(() => ({
     actions: usePlaybackActions(), runtime: useSessionRuntime(),
   }), { wrapper: Playback }));
-  return { engine, actions: result.current.actions, snapshot: result.current.runtime!.snapshot, session, output };
+  const updateViewer = async (change: Partial<core.Viewer>) => {
+    viewer = { ...viewer, ...change };
+    await act(async () => rerender());
+  };
+  return { engine, actions: result.current.actions, snapshot: result.current.runtime!.snapshot, session, output, updateViewer };
 }
 
 it.each([true, false])('restores a download with the current route’s gain before the first volume event (controllable = %s)', async controllable => {
@@ -124,6 +129,21 @@ it('skips blocked, explicit and absent tracks while playing local files', async 
   ]);
   await act(async () => engine.finish());
   expect(engine.loaded?.url).toBe('file:///cache.flac');
+});
+
+it.each(['artist', 'explicit'])('disarms a buffered file when the %s restriction changes before the queue refreshes', async reason => {
+  const next = { ...cached, artists: [{ id: 'next-artist', name: 'Next' }], explicit: reason === 'explicit' };
+  const { actions, engine, updateViewer } = await player({}, (id, viewer) =>
+    id !== next.id || (!core.isTrackBlocked(next, viewer) && !core.explicitBlocked(next, viewer)));
+  await updateViewer({ allowsExplicit: true });
+  await act(async () => actions.playTracks([download, next]));
+  expect(engine.preloaded?.url).toBe('file:///cache.flac');
+  await updateViewer(reason === 'artist' ? { blockedArtistIds: ['next-artist'] } : { allowsExplicit: false });
+  expect(engine.preloaded).toBeNull();
+  expect(engine.loaded?.url).toBe('file:///download.flac');
+  expect(engine.getStatus().state).toBe('playing');
+  await updateViewer({ blockedArtistIds: [], allowsExplicit: true });
+  expect(engine.preloaded?.url).toBe('file:///cache.flac');
 });
 
 it('keeps provider and format preparation when the app comes back online', async () => {

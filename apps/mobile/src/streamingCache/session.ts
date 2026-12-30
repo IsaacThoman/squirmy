@@ -57,8 +57,8 @@ function sameOutlookInputs(previous: Seen, next: Seen): boolean {
 /**
  * Ties the cache to the playback session until the returned function is called: the cache
  * learns what plays next from every session change, and the client forgets where a track
- * plays from when its file arrives or goes, so the next load (and the preload, when it is
- * that track) uses the file.
+ * plays from when its file or block status changes. The next load or preload checks
+ * whether the file can still play.
  */
 export function followSession(cache: StreamingCache, client: SessionClient): () => void {
   let seen: Seen | null = null;

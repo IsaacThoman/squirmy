@@ -150,6 +150,8 @@ export type SessionPlayer = {
    * quality and codecs), with the stream's cache key when the app keeps what the engine streams.
    */
   resolvePlayback: (entry: QueueEntry) => Promise<ResolvedPlayback>
+  /** Local restrictions can change before the queue updates. Call forgetPlayback when they change. */
+  canPreload?: (trackId: string) => boolean
   /** Server root the descriptor's `url` is relative to; see `streamUrl`. */
   baseUrl: string
   /** Initial normalization mode (the user's setting). Defaults to `auto`. */
@@ -896,6 +898,8 @@ export class SessionClient {
       }
       for (const key of [...this.descriptors.keys()]) if (key.startsWith(`${trackId}:`)) this.descriptors.delete(key)
     }
+    // An outgoing account may deliver one last cache notification during teardown.
+    if (this.disposed) return
     const reloadCurrent = Boolean(options?.reloadCurrent && this.isActive())
     if (reloadCurrent) {
       const current = this.local.current
@@ -2203,7 +2207,7 @@ export class SessionClient {
 
   /** Preloads the entry `trackEnded` would start, so the engine can continue without a gap. */
   private preloadNext(): void {
-    const { engine, baseUrl } = this.player!
+    const { engine, baseUrl, canPreload } = this.player!
     const session = this.local
     const current = session.current
     if (!current) return
@@ -2219,9 +2223,12 @@ export class SessionClient {
     // A gapless engine can advance before the replacement resolves, even if it never
     // resolves. A preload promoted to current has already left the engine's next slot.
     const obsolete = changed && this.preloadTarget !== null && this.preloadTarget !== current.id
+    // A restriction can arrive before the queue flag. Keep a usable buffer through
+    // an ordinary refresh, but disarm a forbidden one even if the lookup fails.
+    const restricted = next && canPreload?.(next.trackId) === false
     this.refreshPreload = false
     const token = ++this.preloadToken
-    if (!next || obsolete) {
+    if (!next || obsolete || restricted) {
       // An engine already over the boundary can synchronously report the old
       // preload as playing. Keep its identity until that callback has run.
       engine.preload(null)
@@ -2229,7 +2236,9 @@ export class SessionClient {
     }
     this.preloadTarget = next?.id ?? null
     this.preloadTrackId = next?.trackId ?? null
-    if (!next) return
+    // Retain the target so unblocking this track can retry it. A speculative
+    // lookup could beat the block to the server and arm the old file again.
+    if (!next || restricted) return
     const nextFromManual = peeked!.fromManual
     this.describe(next).then(
       descriptor => {
@@ -2241,11 +2250,13 @@ export class SessionClient {
         })
       },
       error => {
+        if (token !== this.preloadToken || this.preloadTarget !== next.id || !this.isActive()) return
+        // The server may know a restriction the local catalog hasn't seen yet.
+        if (!changed && error instanceof ApiError && error.status === 403) engine.preload(null)
         // A refusal is the server's answer for this entry; asking again on every session
         // change would get the same one. It stays the target, so only a new target or
         // `forgetPlayback` asks again, and the entry's own load reports the refusal.
-        if (isRefusal(error)) return
-        if (token === this.preloadToken && this.preloadTarget === next.id) this.refreshPreload = true
+        if (!isRefusal(error)) this.refreshPreload = true
       },
     )
   }
