@@ -391,6 +391,36 @@ export function classifyChanges(entries, { eventName = 'pull_request' } = {}) {
 }
 
 /**
+ * Selects the Xcode build profile for ephemeral unsigned simulator compiles.
+ * Only `pull_request` runs targeting `dev` use unoptimized Swift without debug
+ * symbols; `dev -> main` promotion PRs, `workflow_dispatch`, PRs targeting
+ * other branches, and unexpected/missing event metadata fall back to normal
+ * optimized Release.
+ *
+ * @param {{ eventName?: string, baseRef?: string }} [options]
+ */
+export function resolveSimulatorCompileProfile({ eventName = '', baseRef = '' } = {}) {
+  const event = typeof eventName === 'string' ? eventName.trim() : '';
+  const base = typeof baseRef === 'string' ? baseRef.trim() : '';
+  if (event === 'pull_request' && base === 'dev') {
+    return {
+      simulator_fast_compile: true,
+      compile_profile: 'dev-pr-fast',
+      reason: 'pull_request-targeting-dev',
+    };
+  }
+  const reason =
+    event === 'pull_request'
+      ? `pull_request-base:${base || 'unknown'}`
+      : `event:${event || 'unknown'}`;
+  return {
+    simulator_fast_compile: false,
+    compile_profile: 'release-optimized',
+    reason,
+  };
+}
+
+/**
  * Builds the `simulator` job matrix and guard boolean. Always returns a
  * non-empty `matrix` array because GitHub Actions validates `matrix.include`
  * even when the job's `if:` evaluates to false.
@@ -406,20 +436,22 @@ export function buildSimulatorMatrix({ ios, tvos }) {
 }
 
 function runCli() {
-  const eventName = process.env.GITHUB_EVENT_NAME || 'pull_request';
+  const rawEventName = process.env.GITHUB_EVENT_NAME || '';
+  const eventName = rawEventName || 'pull_request';
+  const baseRef = process.env.GITHUB_BASE_REF || '';
   let result;
 
   if (eventName !== 'pull_request') {
     result = classifyChanges([], { eventName });
   } else {
     try {
-      const baseRef = process.env.APPLE_CHANGES_BASE || 'HEAD^1';
+      const baseRefGit = process.env.APPLE_CHANGES_BASE || 'HEAD^1';
       const headRef = process.env.APPLE_CHANGES_HEAD || 'HEAD';
       // --no-renames emits both old (D) and new (A) paths without fetching blobs on
       // partial (filter: blob:none) checkouts or hitting diff.renameLimit truncation.
       const raw = execFileSync(
         'git',
-        ['diff', '--name-status', '--no-renames', '-z', baseRef, headRef],
+        ['diff', '--name-status', '--no-renames', '-z', baseRefGit, headRef],
         { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
       );
       const entries = parseNameStatusZ(raw);
@@ -432,6 +464,7 @@ function runCli() {
   }
 
   const { simulator, simulator_matrix } = buildSimulatorMatrix(result);
+  const compileProfile = resolveSimulatorCompileProfile({ eventName: rawEventName, baseRef });
   const outputs = {
     ios: String(result.ios),
     tvos: String(result.tvos),
@@ -439,9 +472,19 @@ function runCli() {
     watch_kit: String(result.watch_kit),
     simulator: String(simulator),
     simulator_matrix,
+    simulator_fast_compile: String(compileProfile.simulator_fast_compile),
   };
 
-  console.log('Apple CI routing decision:', JSON.stringify({ ...result, simulator }));
+  console.log(
+    'Apple CI routing decision:',
+    JSON.stringify({
+      ...result,
+      simulator,
+      simulator_fast_compile: compileProfile.simulator_fast_compile,
+      compile_profile: compileProfile.compile_profile,
+      compile_profile_reason: compileProfile.reason,
+    }),
+  );
 
   if (process.env.GITHUB_OUTPUT) {
     const lines = Object.entries(outputs)

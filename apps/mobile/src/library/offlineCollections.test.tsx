@@ -43,7 +43,8 @@ const cache = {
   isBlocked: (_id: string) => false,
   summary: () => ({ count: cached ? 1 : 0 }),
 };
-const tracks = { prime: vi.fn(), onBlock: () => () => {} };
+const tracks = { prime: vi.fn(), onBlock: () => () => {}, recording: (_id: string): typeof song | undefined => undefined };
+let blockedArtistIds: string[];
 const manager = {
   subscribeFiles: files.subscribe, getFilesVersion: files.getVersion,
   savedTrack: (id: string) => downloaded && id === song.id ? song : undefined,
@@ -58,7 +59,7 @@ vi.mock('expo-router', () => ({}));
 vi.mock('expo-haptics', () => ({}));
 vi.mock('../account/AccountProvider', () => ({
   useSignedInApi: () => ({}), useAccountKey: () => account, useServerUrl: () => 'https://music.example',
-  useAccount: () => ({ state: { status: 'signedIn', server: {}, user: { role: 'member', allowsExplicit: false } } }),
+  useAccount: () => ({ state: { status: 'signedIn', server: {}, user: { role: 'member', allowsExplicit: false, blockedArtistIds } } }),
 }));
 vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => null }) }));
 vi.mock('../data/library', () => ({ useTrackStore: () => tracks }));
@@ -87,6 +88,7 @@ function renderAvailability(client = new QueryClient(), labelOffline: true | 'se
 
 beforeEach(() => {
   account = 'account';
+  blockedArtistIds = [];
   offline = true;
   cached = true;
   downloaded = false;
@@ -400,12 +402,36 @@ it('uses the cached pages before the synced library loads, even for a stream sav
   expect(result.current(unavailable).subtitle).toBe('Unavailable');
 });
 
+it.each([true, false])('checks the queue summary for a stream with no library or saved metadata (offline: %s)', disconnected => {
+  offline = disconnected;
+  cached = disconnected;
+  index = new LibraryIndex();
+  index.loaded = true;
+  vi.spyOn(cache, 'savedTrack').mockReturnValue(undefined);
+  const recording = vi.spyOn(tracks, 'recording').mockReturnValue(song);
+  const { result, rerender } = renderHook(useAvailabilityNow, { wrapper: DownloadsProvider });
+  expect(result.current.fileAllowed(song.id)).toBe(true);
+
+  blockedArtistIds = [song.artists[0]!.id];
+  rerender();
+  expect(result.current.fileAllowed(song.id)).toBe(false);
+  blockedArtistIds = [];
+  rerender();
+  expect(result.current.fileAllowed(song.id)).toBe(true);
+  recording.mockReturnValue({ ...song, explicit: true });
+  expect(result.current.fileAllowed(song.id)).toBe(false);
+  // The library can have fresher metadata than an old queue entry.
+  index.putTrack(song);
+  expect(result.current.fileAllowed(song.id)).toBe(true);
+});
+
 it('keeps a confirmed block on a stream without a summary out of search, counts and the file resolver', () => {
   const client = new QueryClient();
   client.setQueryData(queryKeys.playlist(saved.id), index.playlist(saved.id));
   index.loaded = false;
   vi.spyOn(cache, 'tracks').mockReturnValue([]);
   vi.spyOn(cache, 'savedTrack').mockReturnValue(undefined);
+  vi.spyOn(tracks, 'recording').mockReturnValue(song);
   const blocked = vi.spyOn(cache, 'isBlocked').mockReturnValue(true);
   const entries = [song, missing];
   const { result } = renderHook(() => ({

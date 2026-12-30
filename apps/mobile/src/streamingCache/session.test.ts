@@ -325,6 +325,44 @@ async function mount(initial: Session, cacheOptions?: Parameters<typeof makeCach
 }
 
 describe('followSession', () => {
+  it.each([true, false])('rechecks a preloaded file when a song is blocked (removed first: %s)', async removed => {
+    const original = initialPlaying(seeds(1, 2, 3));
+    const transport = new TestTransport(original);
+    const { cache } = makeCache({ rows: [cachedRow(1), cachedRow(2), cachedRow(3)] });
+    await cache.start();
+    const engine = new FakeEngine();
+    const resolvePlayback = vi.fn(async ({ trackId }: { trackId: string }) => {
+      const file = cache.playback(trackId, 'original');
+      if (!file) throw new Error('Unavailable offline');
+      return file;
+    });
+    const client = new SessionClient({
+      transport, device: { id: PHONE, name: 'Phone', kind: 'ios' },
+      player: { engine, resolvePlayback, baseUrl: 'https://music.test', canPreload: id => !cache.isBlocked(id) },
+      now: () => BASE_NOW,
+    });
+    const stop = followSession(cache, client);
+    cleanups.push(() => { stop(); client.dispose(); cache.dispose(); });
+    client.start();
+    transport.connect();
+    await vi.waitFor(() => expect(engine.preloaded?.url).toBe('file:///cache/seed-2.flac'));
+    if (removed) {
+      transport.apply({ type: 'removeFromQueue', entryId: original.queue[0]!.id }, PHONE);
+      await vi.waitFor(() => expect(engine.preloaded?.url).toBe('file:///cache/seed-3.flac'));
+    }
+    resolvePlayback.mockClear();
+    cache.setBlocked(id(2), true);
+    // Undo can bring back a queue snapshot from before the block.
+    if (removed) transport.pushSession(original);
+    await vi.waitFor(() => expect(engine.preloaded).toBeNull());
+    expect(resolvePlayback).not.toHaveBeenCalled();
+    expect(engine.loaded?.url).toBe('file:///cache/seed-1.flac');
+
+    cache.setBlocked(id(2), false);
+    await vi.waitFor(() => expect(engine.preloaded?.url).toBe('file:///cache/seed-2.flac'));
+    expect(resolvePlayback).toHaveBeenCalledExactlyOnceWith(original.queue[0]);
+  });
+
   it('skips outlook recomputation on irrelevant notifications, including JSON-deserialized server states', async () => {
     const initial = initialPlaying(seeds(1, 2, 3, 4, 5, 6), s =>
       reduceSession(s, { command: { type: 'setSleepTimer', timer: { kind: 'time', durationMs: 600_000 } }, now: BASE_NOW, commandId: 'sleep', deviceId: PHONE }),
