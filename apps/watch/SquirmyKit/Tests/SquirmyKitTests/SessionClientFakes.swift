@@ -352,15 +352,21 @@ final class FakeServer {
 final class FakeTransport: SessionTransport {
   private final class Request {
     var done = false
+    var timer: Cancellable?
+    var failDisconnected: (() -> Void)?
   }
 
   private(set) var connected = false
   var deviceId: String?
   /// Names of the server events pushed to this socket, in order.
   private(set) var pushed: [String] = []
+  /// Names of client requests sent through this socket, in order.
+  private(set) var requestedEvents: [String] = []
   let server: FakeServer
   var disconnectNextCommand = false
+  private var stopped = false
   private var epoch = 0
+  private var pendingRequests: [Request] = []
   private var toServer: [() -> Void] = []
   private var toClient: [() -> Void] = []
   private let connectionListeners = Listeners<Bool>()
@@ -377,6 +383,11 @@ final class FakeTransport: SessionTransport {
   }
 
   func request(_ event: String, _ payload: any Encodable & Sendable, timeoutMs: Double, _ callback: @escaping @MainActor (Result<SocketArguments, TransportError>) -> Void) {
+    requestedEvents.append(event)
+    if stopped {
+      server.clock.after(0) { callback(.failure(.disconnected)) }
+      return
+    }
     if event == "session:command", disconnectNextCommand {
       disconnectNextCommand = false
       callback(.failure(.disconnected))
@@ -384,12 +395,21 @@ final class FakeTransport: SessionTransport {
       return
     }
     let request = Request()
-    let timer = server.clock.after(timeoutMs) {
+    let timer = server.clock.after(timeoutMs) { [weak self] in
       if !request.done {
         request.done = true
+        self?.pendingRequests.removeAll { $0 === request }
         callback(.failure(.timeout))
       }
     }
+    request.timer = timer
+    request.failDisconnected = {
+      guard !request.done else { return }
+      request.done = true
+      timer.cancel()
+      callback(.failure(.disconnected))
+    }
+    pendingRequests.append(request)
     let epoch = self.epoch
     let arguments = try! SocketArguments(payload)
     toServer.append { [unowned self] in
@@ -400,6 +420,7 @@ final class FakeTransport: SessionTransport {
           if request.done { return }
           request.done = true
           timer.cancel()
+          self.pendingRequests.removeAll { $0 === request }
           callback(.success(answer))
         }
       }
@@ -432,6 +453,7 @@ final class FakeTransport: SessionTransport {
   }
 
   func connect() {
+    stopped = false
     connected = true
     if !server.transports.contains(where: { $0 === self }) { server.transports.append(self) }
     connectionListeners.emit(true)
@@ -444,6 +466,28 @@ final class FakeTransport: SessionTransport {
     toClient = []
     server.transports.removeAll { $0 === self }
     connectionListeners.emit(false)
+  }
+
+  /// Mirrors `SocketClient.fail()`: settles waiting requests with `.disconnected` before
+  /// emitting `onConnectionChange(false)`.
+  func dropConnection() {
+    let wasConnected = connected
+    connected = false
+    epoch += 1
+    toServer = []
+    toClient = []
+    server.transports.removeAll { $0 === self }
+    let waiting = pendingRequests
+    pendingRequests = []
+    for request in waiting { request.failDisconnected?() }
+    if wasConnected { connectionListeners.emit(false) }
+  }
+
+  /// Mirrors `SocketClient.stop()`: settles waiting requests with `.disconnected` before
+  /// notifying connection listeners, and rejects further requests while stopped.
+  func stop() {
+    stopped = true
+    dropConnection()
   }
 
   /// Delivers client-to-server messages only.
@@ -743,13 +787,17 @@ final class ClientContext {
 
   init(
     canPlay: Bool, connect: Bool, restore: SavedSession?, server: FakeServer, id: String, onLoadError: Bool, systemVolume: Bool,
-    canBoost: Bool, limiter: Bool, fading: Bool
+    canBoost: Bool, limiter: Bool, fading: Bool, engine sharedEngine: ClockEngine? = nil
   ) {
     self.server = server
     transport = FakeTransport(server)
     let clock = server.clock
-    engine = ClockEngine(now: { [unowned clock] in clock.now() }, fading: fading)
-    engine.durationMs = 200_000
+    if let sharedEngine {
+      engine = sharedEngine
+    } else {
+      engine = ClockEngine(now: { [unowned clock] in clock.now() }, fading: fading)
+      engine.durationMs = 200_000
+    }
     resolver = Resolver(clock: server.clock)
     let log = self.log
     let resolver = self.resolver
@@ -801,11 +849,12 @@ final class ClientContext {
 @MainActor
 func setup(
   canPlay: Bool = true, connect: Bool = true, restore: SavedSession? = nil, server: FakeServer? = nil, id: String = phoneId,
-  onLoadError: Bool = false, systemVolume: Bool = false, canBoost: Bool = false, limiter: Bool = false, fading: Bool = false
+  onLoadError: Bool = false, systemVolume: Bool = false, canBoost: Bool = false, limiter: Bool = false, fading: Bool = false,
+  engine: ClockEngine? = nil
 ) -> ClientContext {
   ClientContext(
     canPlay: canPlay, connect: connect, restore: restore, server: server ?? FakeServer(), id: id, onLoadError: onLoadError,
-    systemVolume: systemVolume, canBoost: canBoost, limiter: limiter, fading: fading
+    systemVolume: systemVolume, canBoost: canBoost, limiter: limiter, fading: fading, engine: engine
   )
 }
 

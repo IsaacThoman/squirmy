@@ -206,6 +206,55 @@ struct SessionClientSyncTests {
     await c.settle()
     #expect(c.server.hellos.map(\.device.name) == ["Phone", "Kitchen", "Kitchen"])
   }
+
+  @Test("keeps in-flight and offline edits across a genuine disconnect that settles requests first")
+  func genuineDisconnectCallbackOrdering() async {
+    let c = setup(canPlay: false)
+    c.server.apply(.playTracks(tracks: seeds(1, 2), seed: 1), webId)
+    await c.settle()
+    let firstId = c.client.dispatch(.setRepeat(.all))
+    // Production SocketClient.fail() settles pending requests with `.disconnected` before `onConnectionChange(false)`.
+    c.transport.dropConnection()
+    #expect(c.snapshot.connection == .offline)
+    #expect(c.client.save().pending.map(\.commandId) == [firstId])
+    let secondId = c.client.dispatch(.enqueue(tracks: seeds(7), placement: .last))
+    #expect(c.client.save().pending.map(\.commandId) == [firstId, secondId])
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.commands.map(\.commandId) == [firstId, secondId])
+    #expect(c.server.session.repeat == .all)
+    #expect(tracks(c.server.session.manual) == [7])
+    #expect(c.client.save().pending.isEmpty)
+  }
+
+  @Test("preserves persisted offline edits across disposal even when late command replies arrive", arguments: ["rejected", "timed out"])
+  func preservesPersistedOfflineEditsAcrossDisposal(result: String) async throws {
+    let c = setup(canPlay: false)
+    c.server.apply(.playTracks(tracks: seeds(1, 2), seed: 1), webId)
+    await c.settle()
+    c.server.rejecting = result == "rejected"
+    let firstId = c.client.dispatch(.enqueue(tracks: seeds(8), placement: .last))
+    if result == "rejected" { c.transport.flushToServer() }
+    c.client.dispose()
+    if result == "timed out" {
+      await c.advance(11_000)
+    } else {
+      await c.settle()
+    }
+    #expect(tracks(c.server.session.manual).isEmpty)
+
+    let saved = try JSONDecoder().decode(SavedSession.self, from: JSONEncoder().encode(c.client.save()))
+    #expect(saved.pending.map(\.commandId) == [firstId])
+
+    c.server.rejecting = false
+    let restored = setup(canPlay: false, connect: false, restore: saved, server: c.server)
+    restored.client.dispatch(.setRepeat(.all))
+    restored.transport.connect()
+    await restored.settle()
+    #expect(tracks(c.server.session.manual) == [8])
+    #expect(c.server.session.repeat == .all)
+    #expect(restored.client.save().pending.isEmpty)
+  }
 }
 
 /// Clients whose server sends queue changes as operations (`FakeServer.sendsOps`).
@@ -288,8 +337,8 @@ struct SessionClientQueueDiffTests {
     sameQueue(c)
   }
 
-  @Test("tries the sync again when it is refused")
-  func syncRefused() async {
+  @Test("retries a refused sync only while still running", arguments: [false, true])
+  func syncRefused(disposed: Bool) async {
     let c = opsSetup()
     c.server.apply(.playTracks(tracks: seeds(1, 2, 3), seed: 1), webId)
     await c.settle()
@@ -299,10 +348,57 @@ struct SessionClientQueueDiffTests {
     c.server.apply(.next, webId)
     c.transport.flush()
     #expect(c.server.syncs == 0)
+    if disposed { c.client.dispose() }
     await c.advance(3000)
     await c.settle()
-    #expect(c.server.syncs == 1)
+    #expect(c.server.syncs == (disposed ? 0 : 1))
+    if !disposed { sameQueue(c) }
+  }
+
+  @Test("does not restart sync polling when disposed before the socket stops")
+  func noSyncPollingAfterDisposeThenSocketStop() async {
+    let c = opsSetup()
+    c.server.apply(.playTracks(tracks: seeds(1, 2, 3), seed: 1), webId)
+    await c.settle()
+    c.server.loseOps = 1
+    c.server.apply(.next, webId)
+    c.server.apply(.next, webId)
+    c.transport.deliverOne()
+    c.transport.deliverOne()
+    let syncsBeforeDispose = c.transport.requestedEvents.filter { $0 == "session:sync" }.count
+    #expect(syncsBeforeDispose == 1)
+
+    // Production AppModel.tearDown calls session.dispose() before socket.stop().
+    c.client.dispose()
+    c.transport.stop()
+    await c.advance(10_000)
+    #expect(c.transport.requestedEvents.filter { $0 == "session:sync" }.count == syncsBeforeDispose)
+  }
+
+  @Test("recovers cleanly from a genuine disconnect while a sync is in flight")
+  func genuineDisconnectDuringInFlightSync() async {
+    let c = opsSetup()
+    c.server.apply(.playTracks(tracks: seeds(1, 2, 3, 4), seed: 1), webId)
+    await c.settle()
+    c.server.loseOps = 1
+    c.server.apply(.next, webId)
+    c.server.apply(.next, webId)
+    c.transport.deliverOne()
+    c.transport.deliverOne()
+    let syncsBeforeDrop = c.transport.requestedEvents.filter { $0 == "session:sync" }.count
+    #expect(syncsBeforeDrop == 1)
+
+    c.transport.dropConnection()
+    await c.advance(10_000)
+    #expect(c.transport.requestedEvents.filter { $0 == "session:sync" }.count == syncsBeforeDrop)
+
+    c.transport.connect()
+    await c.settle()
     sameQueue(c)
+    c.server.apply(.next, webId)
+    await c.settle()
+    sameQueue(c)
+    #expect(c.server.syncs == 0)
   }
 
   @Test("names each command it sends, and says when the server can undo")
