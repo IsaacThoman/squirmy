@@ -243,6 +243,7 @@ await step('transport', async () => {
 
 await step('queue', async () => {
   await transport(page, 'Queue').click()
+  await page.getByRole('button', { name: 'Open in Now Playing' }).click()
   const queue = page.getByRole('dialog', { name: 'Now Playing' })
   const next = queue.getByRole('region', { name: 'Next from: Blue Hour', exact: true })
   const order = () => next.getByRole('button', { name: /^Play / }).evaluateAll(rows => rows.map(row => row.getAttribute('aria-label').slice(5)))
@@ -259,10 +260,12 @@ await step('queue', async () => {
   const after = await until(serverOrder, ids => ids.length === 3)
   check('removing takes it out, here and on the server', removed.join(' / ') === 'Soft Signal / Underwater Light / Stay Until Morning' && after.join() === [soft, light, stay].join())
   await queue.getByRole('button', { name: 'Close Now Playing' }).click()
+  await page.getByRole('button', { name: 'Close queue' }).click()
 })
 
 await step('the Now Playing queue', async () => {
   await transport(page, 'Queue').click()
+  await page.getByRole('button', { name: 'Open in Now Playing' }).click()
   const pane = page.locator('#now-playing-queue')
   await pane.getByRole('button', { name: /^Play / }).first().waitFor()
   // Narrow (the queue in place of the artwork), beside the artwork, and a large screen.
@@ -287,6 +290,7 @@ await step('the Now Playing queue', async () => {
   }
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.getByRole('button', { name: 'Close Now Playing' }).click()
+  await page.getByRole('button', { name: 'Close queue' }).click()
 })
 
 await step('likes', async () => {
@@ -435,6 +439,8 @@ await step('lyrics', async () => {
   if (started !== 'Night Swimming') await tracks.getByText('Night Swimming', { exact: true }).dblclick()
   await page.getByRole('link', { name: 'Night Swimming', exact: true }).waitFor()
   await page.getByRole('button', { name: 'Lyrics', exact: true }).click()
+  await page.getByRole('complementary', { name: 'Lyrics' }).getByRole('button', { name: 'Open in Now Playing' }).click()
+  await page.getByRole('dialog', { name: 'Now Playing' }).waitFor()
   // The lines are one list for Tab, each an option; the one sung now is selected.
   const lines = page.getByRole('listbox', { name: 'Lyrics' })
   await lines.getByRole('option', { name: 'Blue on the water' }).click()
@@ -456,6 +462,7 @@ await step('lyrics', async () => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.getByRole('button', { name: 'Close Now Playing' }).click()
   await page.getByRole('dialog').waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: 'Close lyrics' }).click()
 })
 
 await step('natural end', async () => {

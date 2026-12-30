@@ -19,6 +19,8 @@ type LyricsPaneProps = {
   onRetry?: () => void
   /** A pane that stays mounted between visits only follows playback while it is visible. */
   visible?: boolean
+  /** Smaller lines, for the narrow panel beside the page. */
+  compact?: boolean
 }
 
 /**
@@ -78,18 +80,19 @@ export const LyricsPane = memo(function LyricsPane(props: LyricsPaneProps) {
       status={props.status ?? (props.lyrics ? 'ready' : 'none')}
       onRetry={props.onRetry}
       visible={props.visible}
+      compact={props.compact}
     />
   )
 })
 
-function PlayerLyricsFallback({ lyrics, onSeek, status: given, onRetry: givenRetry, visible }: LyricsPaneProps) {
+function PlayerLyricsFallback({ lyrics, onSeek, status: given, onRetry: givenRetry, visible, compact }: LyricsPaneProps) {
   const player = useContext(PlayerContext)
   const status = given ?? player?.state.lyricsStatus ?? (lyrics ? 'ready' : 'none')
   const onRetry = givenRetry ?? player?.state.retryLyrics
-  return <LyricsPaneContent lyrics={lyrics} onSeek={onSeek} status={status} onRetry={onRetry} visible={visible} />
+  return <LyricsPaneContent lyrics={lyrics} onSeek={onSeek} status={status} onRetry={onRetry} visible={visible} compact={compact} />
 }
 
-function LyricsPaneContent({ lyrics, onSeek, status, onRetry, visible = true }: Omit<LyricsPaneProps, 'status'> & { status: LyricsStatus }) {
+function LyricsPaneContent({ lyrics, onSeek, status, onRetry, visible = true, compact = false }: Omit<LyricsPaneProps, 'status'> & { status: LyricsStatus }) {
   const lines = useMemo(() => syncedLines(lyrics), [lyrics])
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines])
   const [shown, setShown] = useState({ translation: true, romanized: false })
@@ -239,19 +242,20 @@ function LyricsPaneContent({ lyrics, onSeek, status, onRetry, visible = true }: 
                     ? { '--lyric-opacity': look.opacity, '--lyric-blur': `${look.blur}px` } as CSSProperties
                     : { '--lyric-opacity': look.opacity } as CSSProperties}
                   className={cn(
-                    'block max-w-xl cursor-pointer rounded-md py-2 text-left text-2xl font-semibold leading-snug tracking-tight text-balance text-foreground outline-none opacity-(--lyric-opacity) duration-500 ease-out hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring lg:text-3xl lg:leading-snug',
+                    'block max-w-xl cursor-pointer rounded-md py-2 text-left font-semibold leading-snug tracking-tight text-balance text-foreground outline-none opacity-(--lyric-opacity) duration-500 ease-out hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring',
+                    compact ? 'text-xl' : 'text-2xl lg:text-3xl lg:leading-snug',
                     near
                       ? cn('transition-[opacity,filter]', look.blur > 0 && '[filter:blur(var(--lyric-blur))] hover:[filter:none] focus-visible:[filter:none] motion-reduce:[filter:none] [@media(prefers-reduced-transparency:reduce)]:[filter:none]')
                       : 'transition-opacity [content-visibility:auto] [contain-intrinsic-size:auto_3rem]',
                   )}
                 >
                   {index === active && line.words?.length ? <SungWords words={line.words} visible={visible} /> : line.text || LYRIC_GAP}
-                  {shownLyricAlternates(line, shown).map((text, alternate) => <span key={alternate} className="mt-1 block text-lg font-medium leading-snug tracking-normal text-muted-foreground lg:text-xl">{text}</span>)}
+                  {shownLyricAlternates(line, shown).map((text, alternate) => <span key={alternate} className={cn('mt-1 block font-medium leading-snug tracking-normal text-muted-foreground', compact ? 'text-base' : 'text-lg lg:text-xl')}>{text}</span>)}
                 </div>
               })}
             </div>
           )
-          : <p className="max-w-xl whitespace-pre-line text-xl font-medium leading-relaxed">{lyrics.plain}</p>}
+          : <p className={cn('max-w-xl whitespace-pre-line font-medium leading-relaxed', compact ? 'text-base' : 'text-xl')}>{lyrics.plain}</p>}
         <p className="mt-8 text-xs text-muted-foreground">Lyrics from {lyrics.source}</p>
       </div>
     </div>

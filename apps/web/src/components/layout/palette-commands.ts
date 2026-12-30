@@ -86,7 +86,7 @@ export function usePaletteCommands(shell: ShellCommands): PaletteCommand[] {
       ...(state.sleepTimer ? [{ id: 'sleep:off', label: 'Turn off the sleep timer', icon: TimerOff, keywords: ['sleep', 'timer'], run: () => controls.setSleepTimer(null) }] : []),
     ] : []),
     { id: 'queue', label: shell.queueOpen ? 'Hide queue' : 'Show queue', icon: ListMusic, keywords: ['up next'], shortcut: 'Q', run: shell.toggleQueue },
-    { id: 'lyrics', label: shell.lyricsOpen ? 'Hide lyrics' : 'Show lyrics', icon: MessageSquareQuote, keywords: ['words', 'karaoke'], shortcut: 'Y', disabled: none, run: shell.toggleLyrics },
+    { id: 'lyrics', label: shell.lyricsOpen ? 'Hide lyrics' : 'Show lyrics', icon: MessageSquareQuote, keywords: ['words', 'karaoke'], shortcut: 'Y', disabled: none && !shell.lyricsOpen, run: shell.toggleLyrics },
     { id: 'now-playing', label: 'Open Now Playing', icon: Maximize2, keywords: ['full screen', 'player'], disabled: none, run: shell.openNowPlaying },
     ...(shell.togglePopOut ? [{ id: 'pop-out', label: popOutLabel(shell.poppedOut), icon: PictureInPicture2, keywords: ['picture in picture', 'mini player', 'window'], run: shell.togglePopOut }] : []),
     ...(!isExternal && state.canJam && !state.detached && openJam ? [{
