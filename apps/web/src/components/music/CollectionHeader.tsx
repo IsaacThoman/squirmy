@@ -5,6 +5,7 @@ import { IconButton } from '@/components/ui/icon-button'
 import { usePageBackdrop } from '@/components/layout/page-backdrop'
 import { useAppearance } from '@/lib/appearance'
 import { headerTints } from '@/lib/color-themes'
+import { usePageTitle } from '@/lib/document-title'
 import { cn } from '@/lib/utils'
 import { useLibraryFailure } from '@/player/library-context'
 import { Button } from '@/components/ui/button'
@@ -44,6 +45,7 @@ type CollectionHeaderProps = {
 export function CollectionHeader({ kind, title, art, byline, meta, metaAction, details, description, tint, backdrop, actions }: CollectionHeaderProps) {
   const { overrideBackdrop } = useAppearance()
   usePageBackdrop(backdrop)
+  usePageTitle(title)
   const tints = !backdrop && !overrideBackdrop && tint ? headerTints(tint) : null
   // Secondary words are a little nearer the text than muted text: over a strong tint, muted text drops under 4.5:1.
   const secondary = tints ? 'text-tint-muted-foreground' : 'text-muted-foreground'

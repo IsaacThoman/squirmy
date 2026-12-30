@@ -15,7 +15,6 @@ import { UploadsView, type UploadSongs } from '@/components/imports/Uploads'
 import { LoadError } from '@/components/ui/query-state'
 import { loadFailure } from '@/components/ui/load-failure'
 import type { SelectOption } from '@/components/ui/select'
-import { usePageTitle } from '@/lib/document-title'
 import { uploadKey } from '@/lib/imports'
 
 const songsKey = (scope: UploadsScope, item: UploadAlbum) =>
@@ -86,7 +85,6 @@ function UploadsManager({ scope, uploaders, onUploaderChange }: {
 
 /** `/uploads`: the music the user uploaded. */
 export function UploadsPage() {
-  usePageTitle('Your uploads')
   return (
     <>
       <PageHeader title="Your uploads" />

@@ -43,6 +43,7 @@ See [Playback](../server/playback.md) and [Acquisition](../server/acquisition.md
 - **Continue from here**: when the playing song appears in another list, choose **Continue from here** to play that list next without interrupting playback.
 - **Pop-out player**: in Chrome and Edge, click **Pop out player** in the player bar for an always-on-top mini window (unavailable in Safari and Firefox).
 - **Multi-select and drag-and-drop**: select tracks with `Click`, `Ctrl/⌘-click`, `Shift-click`, or `Ctrl/⌘+A` to use the bottom action bar. Drag songs, albums, playlists, or mixes onto a sidebar playlist, **Liked Songs**, the queue, or the player bar (**Drop to play next**).
+- **Browser tab**: shows the song and artist while music plays, and otherwise the page you are on.
 - **Undo**: queue removals, clears, and reordering show **Undo** under the player.
 
 ### Visualizers

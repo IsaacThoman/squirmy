@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { NavLink, useLocation } from 'react-router'
 import { pillClass } from '@/components/ui/tabs'
+import { usePageTitle } from '@/lib/document-title'
 import { cn } from '@/lib/utils'
 
 /** A page's content, padded to the shell's gutter. Pass a max width for pages of forms and tables. */
@@ -9,6 +10,8 @@ export function Page({ children, className }: { children: ReactNode; className?:
 }
 
 type PageHeaderProps = {
+  /** The page's name in the browser tab, when the title alone does not say which page it is. */
+  tabTitle?: string
   title: string
   /** Links between a page's sections, as `HeaderLink`s. */
   nav?: ReactNode
@@ -24,7 +27,8 @@ type PageHeaderProps = {
  * The bar across the top of a page: its title, its sections and its controls. It stays put while
  * the page scrolls under it, and on phones leaves room for the button that opens the sidebar.
  */
-export function PageHeader({ title, nav, navLabel, children, controls = 'end', className }: PageHeaderProps) {
+export function PageHeader({ title, tabTitle, nav, navLabel, children, controls = 'end', className }: PageHeaderProps) {
+  usePageTitle(tabTitle ?? title)
   const hasControls = Boolean(nav || children)
   return (
     <header
@@ -108,7 +112,8 @@ export function HeaderLink({ to, end, count, children }: { to: string; end?: boo
 }
 
 /** A browsing page's title and top action, beside the drawer button on a phone. */
-export function BrowseHeader({ title, children }: { title: string; children?: ReactNode }) {
+export function BrowseHeader({ title, tabTitle, children }: { title: string; tabTitle?: string; children?: ReactNode }) {
+  usePageTitle(tabTitle ?? title)
   return (
     <header data-page-header="" className="flex min-h-12 items-center justify-between gap-2 px-(--gutter) max-md:sticky max-md:top-0 max-md:z-20 max-md:bg-background/90 max-md:pl-13 max-md:backdrop-blur-md md:pt-6">
       <PageTitle className="shrink-0 font-bold md:text-3xl">{title}</PageTitle>

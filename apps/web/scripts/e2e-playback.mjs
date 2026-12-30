@@ -226,12 +226,12 @@ await step('transport', async () => {
   await transport(page, 'Pause').click()
   await page.goBack()
   await page.waitForURL(`**/album/${blueHour.id}`)
-  // page.title() reads the DOM, which can be correct while the tab still names the previous song.
+  // page.title() reads the DOM, which can be correct while the tab still says what it did when the page was left: the song playing then.
   const session = await page.context().newCDPSession(page)
   try {
-    const expected = 'Soft Signal · Mira Vale'
+    const expected = 'Blue Hour · Squirmy'
     const tab = await until(async () => (await session.send('Target.getTargetInfo')).targetInfo.title, title => title === expected)
-    check('Back keeps the paused song in the browser tab', tab === expected && await page.title() === expected, tab)
+    check('with playback paused, Back names the page in the browser tab', tab === expected && await page.title() === expected, tab)
   } finally {
     await session.detach()
   }

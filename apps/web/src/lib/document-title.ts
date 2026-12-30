@@ -1,9 +1,9 @@
 import { useEffect, useSyncExternalStore } from 'react'
 
 /**
- * The browser tab's title. A page that has a name worth more than a paused song gives it with
- * `usePageTitle` (a missing page, one that failed to load), and the player writes the title from
- * it and the current song (`useDocumentTitle`).
+ * The browser tab's title. A page gives its name with `usePageTitle`, which the page headers
+ * (`PageHeader`, `BrowseHeader`, `CollectionHeader`) do for it, and the player writes the title
+ * from it and the current song (`useDocumentTitle`).
  */
 
 let pageTitle: string | null = null
@@ -34,7 +34,7 @@ type Song = { title: string; artistCredit: string }
 
 /**
  * What the tab says: the song while one plays, so the tab finds the music; else the page's own
- * name, so a paused song does not hide it; else the paused song; else Squirmy.
+ * name, so a paused song does not hide it; else (a page still loading) the paused song; else Squirmy.
  */
 export function documentTitle(page: string | null, song: Song | null, playing: boolean): string {
   const songTitle = song && `${song.title} · ${song.artistCredit}`

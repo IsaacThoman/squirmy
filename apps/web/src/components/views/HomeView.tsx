@@ -60,7 +60,7 @@ export function HomeView({ sections, empty, canAddMusic, canFindMusic = false, s
   const recent = sections?.find(section => section.kind === 'items' && !homeSectionTitled(section))
   return (
     <>
-      <BrowseHeader title="Listen now">
+      <BrowseHeader title="Listen now" tabTitle="Home">
         {recent?.kind === 'items' && recent.items.length > RECENT_LIMIT && (
           <Button variant="ghost" size="sm" aria-expanded={expanded} aria-controls="recent-items" className="-mr-2 text-xs text-muted-foreground" onClick={toggleRecents}>
             {expanded ? <>Show fewer<ChevronUp /></> : <>All recents<ChevronDown /></>}

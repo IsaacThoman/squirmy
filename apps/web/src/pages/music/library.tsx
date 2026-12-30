@@ -15,7 +15,6 @@ import {
   defaultSort, isLibraryFilter, isLibrarySort, matches, pinTarget, readLibraryLayout, sortFor, sortsFor, writeLibraryLayout,
   type LibraryFilterName,
 } from '@/components/views/library-state'
-import { usePageTitle } from '@/lib/document-title'
 import { plural } from '@/lib/format'
 import { useUrlDraft } from '@/lib/use-url-draft'
 import { useLibraryCommands } from '@/player/library-context'
@@ -356,7 +355,6 @@ export function CollectionPage() {
  * or more search on the server, as the Library does; one filters what is loaded.
  */
 function ServerMusic({ filter }: { filter: ServerFilter }) {
-  usePageTitle('On this server')
   const user = useCurrentUser()
   const controls = usePlayerControls()
   const { playAlbum, playLoaded } = usePlayCollections()

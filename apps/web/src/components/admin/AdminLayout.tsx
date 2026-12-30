@@ -35,6 +35,8 @@ const desktopSections: Section[] = [
 
 const supervisedSections = [...sections, ...desktopSections]
 
+const inSection = (pathname: string, to: string) => pathname === to || pathname.startsWith(`${to}/`)
+
 type Counts = Record<string, number | undefined>
 
 /**
@@ -42,10 +44,13 @@ type Counts = Record<string, number | undefined>
  * `supervised` is true when the desktop app runs the server, which adds its host sections.
  */
 export function AdminLayout({ counts, version, supervised = false }: { counts?: Counts; version?: string; supervised?: boolean }) {
+  const { pathname } = useLocation()
+  const shown = supervised ? supervisedSections : sections
+  const section = shown.find(({ to }) => inSection(pathname, to))
   return (
     <div className="flex min-h-full flex-col">
-      <PageHeader title="Admin" controls="fill">
-        <AdminNav key={supervised ? 'desktop' : 'server'} sections={supervised ? supervisedSections : sections} counts={counts} />
+      <PageHeader title="Admin" tabTitle={section && `${section.label} · Admin`} controls="fill">
+        <AdminNav key={supervised ? 'desktop' : 'server'} sections={shown} counts={counts} />
       </PageHeader>
       <Page className="max-w-6xl flex-1"><Outlet /></Page>
       {version && <p className="mx-auto w-full max-w-6xl px-(--gutter) pb-6 text-xs text-muted-foreground">Squirmy {version}</p>}
@@ -66,7 +71,7 @@ function AdminNav({ sections, counts }: { sections: Section[]; counts?: Counts }
   const navigate = useNavigate()
   const area = useRef<HTMLElement>(null)
   const ruler = useRef<HTMLDivElement>(null)
-  const current = sections.findIndex(section => pathname === section.to || pathname.startsWith(`${section.to}/`))
+  const current = sections.findIndex(section => inSection(pathname, section.to))
   const [shown, setShown] = useState<number[]>(everySection)
 
   useLayoutEffect(() => {

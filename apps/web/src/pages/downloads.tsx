@@ -1,9 +1,11 @@
 import { useSearchParams } from 'react-router'
 import { Page, PageTitle } from '@/components/layout/Page'
+import { usePageTitle } from '@/lib/document-title'
 import { useUrlDraft } from '@/lib/use-url-draft'
 import { DownloadsPanel } from '@/offline/DownloadsPanel'
 
 export function DownloadsPage() {
+  usePageTitle('Downloads')
   const [params, setParams] = useSearchParams()
   const [query, setDraft] = useUrlDraft(params.get('q') ?? '')
   const onQueryChange = (value: string) => {
