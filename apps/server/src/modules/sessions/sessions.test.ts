@@ -2735,8 +2735,9 @@ describe('sessions', () => {
       // Queue undo does not change playback, so it preserves lastPlaybackCommandId.
       await reclaimer.send({ type: 'playTracks', tracks: seeds().slice(0, 2), seed: 1 }, 'cmd-before-undo')
       const beforeUndoRev = (await getSnapshot(user.id)).state.playbackRevision!
-      await reclaimer.send({ type: 'enqueue', tracks: [seeds()[2]!], where: 'next' }, 'cmd-enq-undo')
-      await reclaimer.send({ type: 'undo', commandId: 'cmd-enq-undo' }, 'cmd-undo-1')
+      const enqueue = await reclaimer.send({ type: 'enqueue', tracks: [seeds()[2]!], placement: 'next' }, 'cmd-enq-undo')
+      expect(enqueue).toMatchObject({ ok: true })
+      expect(await reclaimer.send({ type: 'undo', commandId: 'cmd-enq-undo' }, 'cmd-undo-1')).toMatchObject({ ok: true })
       expect((await getSnapshot(user.id)).state).toMatchObject({
         playbackRevision: beforeUndoRev,
         lastPlaybackCommandId: 'cmd-before-undo',
