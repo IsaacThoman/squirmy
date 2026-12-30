@@ -95,7 +95,9 @@ function downloadedCollection(row: CollectionRow, count: number): DownloadCollec
   return [{ route, detail, artwork: row.artworks[0] }];
 }
 
-function sortByAlbumOrder(tracks: readonly TrackSummary[]): TrackSummary[] {
+function sortByAlbumOrder(tracks: TrackSummary[], albumId: string): TrackSummary[] {
+  // Shared recordings can carry positions from a different release. Keep the collection's order then.
+  if (tracks.some(track => track.album?.id !== albumId)) return tracks;
   return tracks.slice().sort((a, b) => (a.disc ?? Infinity) - (b.disc ?? Infinity) || (a.position ?? Infinity) - (b.position ?? Infinity));
 }
 
@@ -270,9 +272,11 @@ export function useCarPlayBrowse({
       const count = row.trackIds.filter(availability.downloaded).length;
       return count ? [{ row, count }] : [];
     });
-    const downloadedPlaylistIds = new Set<string>();
+    const playableDownloads = new Set<string>();
     for (const { row } of collections) {
-      if (row.playlist && row.trackIds.some(id => playableIds.has(id) && availability.downloaded(id))) downloadedPlaylistIds.add(row.playlist.id);
+      if ((row.album || row.playlist) && row.trackIds.some(id => playableIds.has(id) && availability.downloaded(id))) {
+        playableDownloads.add(row.id);
+      }
     }
     const sortedCollections = collections
       .flatMap(({ row, count }) => downloadedCollection(row, count))
@@ -285,7 +289,7 @@ export function useCarPlayBrowse({
       downloadedTracks,
       sortedDownloadedTracks,
       sortedCollections,
-      downloadedPlaylistIds,
+      playableDownloads,
     };
   }, [availability, cache, currentTrack, downloads, manager, observing, offline]);
 
@@ -300,6 +304,10 @@ export function useCarPlayBrowse({
     }
     return undefined;
   }, [client, home.data, store, currentTrack]);
+
+  const savedAlbum = useCallback((id: string) =>
+    (store?.index.loaded ? store.index.album(id) : undefined) ?? peekSavedPage<AlbumDetail>(client, queryKeys.album(id)),
+  [client, store, currentTrack]);
 
   const savedPlaylist = useCallback((id: string) =>
     (store?.index.loaded ? store.index.playlist(id) : undefined) ?? peekSavedPage<PlaylistDetail>(client, queryKeys.playlist(id)),
@@ -330,10 +338,19 @@ export function useCarPlayBrowse({
     canOpen: destination => {
       if (!offline) return true;
       switch (destination.type) {
-        case 'album': return local.keptAlbumIds.has(destination.id);
+        case 'album': {
+          const downloaded = local.playableDownloads.has(albumCollectionId(destination.id));
+          if (destination.downloaded) return downloaded;
+          const album = savedAlbum(destination.id);
+          if (album?.discs.some(disc => disc.tracks.length)) return album.discs.some(disc => disc.tracks.some(base.canPlay));
+          return downloaded || local.keptAlbumIds.has(destination.id);
+        }
         case 'artist': return local.keptArtistIds.has(destination.id);
-        case 'playlist': return local.downloadedPlaylistIds.has(destination.id)
-          || !!savedPlaylist(destination.id)?.items.some(item => base.canPlay(item.track));
+        case 'playlist': {
+          const downloaded = local.playableDownloads.has(playlistCollectionId(destination.id));
+          if (destination.downloaded) return downloaded;
+          return savedPlaylist(destination.id)?.items.some(item => base.canPlay(item.track)) ?? downloaded;
+        }
         case 'mix': return !!savedMix(destination)?.tracks.some(base.canPlay);
         case 'liked': return destination.downloaded
           ? !!manager?.collectionTracks(likedId).some(base.canPlay)
@@ -341,7 +358,7 @@ export function useCarPlayBrowse({
         case 'downloaded-songs': return true;
       }
     },
-  }), [base, likedSongs, local, manager, offline, savedMix, savedPlaylist]);
+  }), [base, likedSongs, local, manager, offline, savedAlbum, savedMix, savedPlaylist]);
 
   const { paging, reconcile } = usePaging(account, limits.generation, observing);
   const signedOut = enabled && (state.status === 'signIn' || state.status === 'connect');
@@ -405,17 +422,16 @@ export function useCarPlayBrowse({
       case 'album': {
         const query = albums.query;
         if (!initial && online && !fromDownloads && isNotFound(query.error)) return queryMessage(header, offline, query.error, albums.checkAgain);
-        const saved = store?.index.loaded ? store.index.album(target.id) : undefined;
         const album = fromDownloads ? undefined
           : (!initial && online && !query.isPlaceholderData ? query.data : undefined)
-            ?? saved ?? peekSavedPage<AlbumDetail>(client, queryKeys.album(target.id));
+            ?? savedAlbum(target.id);
         const id = albumCollectionId(target.id);
         const localAlbum = manager?.collectionRow(id)?.album;
         const downloadedAlbum = kept(id);
         const albumTracks = album?.discs.flatMap(disc => disc.tracks);
-        const songs = fromDownloads ? sortByAlbumOrder(downloadedAlbum.filter(isDownloaded))
+        const songs = fromDownloads ? sortByAlbumOrder(downloadedAlbum.filter(isDownloaded), target.id)
           : albumTracks?.length ? albumTracks.map(currentTrack)
-            : sortByAlbumOrder(downloadedAlbum.length ? downloadedAlbum : local.keptTracks.filter(track => track.album?.id === target.id));
+            : sortByAlbumOrder(downloadedAlbum.length ? downloadedAlbum : local.keptTracks.filter(track => track.album?.id === target.id), target.id);
         if (!songs.length) {
           if (fromDownloads) return removed();
           if (initial && online) prefetch('album', target.id);
