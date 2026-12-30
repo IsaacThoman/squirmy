@@ -806,39 +806,47 @@ struct HTTPPerformanceTests {
     switchedP2.respond(500)
     await #expect(throws: APIError.self) { try await switchedTask.value }
 
-    // Caller cancellation or store.clear() while async keepPartial is running must still throw CancellationError.
+    // Hold keepPartial until the test cancels the caller or clears the store.
+    // Finishing a stream before its iterator starts waiting also releases it.
     let cancelPredicateHttp = HTTPFixture()
     defer { cancelPredicateHttp.close() }
     let predicateEntered = Mutex(false)
+    let cancelGate = AsyncStream<Void>.makeStream()
     let cancelPredicateTask = Task {
       try await cancelPredicateHttp.cache.likedSongsForPlayback { _ in
         predicateEntered.withLock { $0 = true }
-        try? await Task.sleep(for: .milliseconds(50))
+        var iterator = cancelGate.stream.makeAsyncIterator()
+        _ = await iterator.next()
         return true
       }
     }
+    defer { cancelPredicateTask.cancel(); cancelGate.continuation.finish() }
     (try await cancelPredicateHttp.request(0)).respond(200, try JSONEncoder().encode(Page(items: playablePage, nextCursor: "page1")))
     (try await cancelPredicateHttp.request(1)).respond(500)
     try await waitUntil { predicateEntered.withLock { $0 } }
     cancelPredicateTask.cancel()
+    cancelGate.continuation.finish()
     await #expect(throws: CancellationError.self) { try await cancelPredicateTask.value }
 
     let clearPredicateHttp = HTTPFixture()
     defer { clearPredicateHttp.close() }
     let clearPredicateCache = clearPredicateHttp.cache
     let clearPredicateEntered = Mutex(false)
+    let clearGate = AsyncStream<Void>.makeStream()
     let clearPredicateTask = Task {
       try await clearPredicateCache.likedSongsForPlayback { _ in
         clearPredicateEntered.withLock { $0 = true }
-        try? await Task.sleep(for: .milliseconds(50))
+        var iterator = clearGate.stream.makeAsyncIterator()
+        _ = await iterator.next()
         return true
       }
     }
-    defer { clearPredicateTask.cancel() }
+    defer { clearPredicateTask.cancel(); clearGate.continuation.finish() }
     (try await clearPredicateHttp.request(0)).respond(200, try JSONEncoder().encode(Page(items: playablePage, nextCursor: "page1")))
     (try await clearPredicateHttp.request(1)).respond(500)
     try await waitUntil { clearPredicateEntered.withLock { $0 } }
     await clearPredicateCache.store.clear()
+    clearGate.continuation.finish()
     await #expect(throws: CancellationError.self) { try await clearPredicateTask.value }
   }
 
