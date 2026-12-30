@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { type AnySessionCommand, createInitialSession, reduceSession, type Session } from './reducer.js'
 import { bringSession, forkSession, leftBehind } from './scope.js'
 import { sleepFade, sleepRemainingMs, sleepTimerAccessibilityLabel, sleepTimerChoiceId, sleepTimerChoices, sleepTimerLabel } from './sleep.js'
+import { parseSessionCommand } from './validate.js'
 
 const track = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const seed = (n: number, extra: Partial<QueueSeed> = {}): QueueSeed => ({ trackId: track(n), albumId: null, durationMs: 200_000, ...extra })
@@ -31,6 +32,38 @@ describe('sleep timer in the reducer', () => {
     session = run(session, { type: 'setSleepTimer', timer: null }, 8000)
     expect(session).not.toHaveProperty('sleepTimer')
     expect(run(session, { type: 'setSleepTimer', timer: null }, 9000)).toBe(session)
+  })
+
+  it('keeps the chosen preset and the original end when an offline timer arrives late', () => {
+    const timer = { kind: 'time', durationMs: 15 * MINUTE, endsAt: 15 * MINUTE } as const
+    const session = run(playing(), { type: 'setSleepTimer', timer }, 13_600)
+    expect(session.sleepTimer).toEqual(timer)
+    expect(run(session, { type: 'setSleepTimer', timer }, 15_000)).toBe(session)
+    expect(sleepTimerChoiceId(session.sleepTimer)).toBe('15')
+    expect(sleepRemainingMs(session, 13_600)).toBe(15 * MINUTE - 13_600)
+    // A fast clock cannot extend a request beyond its selected duration.
+    const fast = run(playing(), { type: 'setSleepTimer', timer: { ...timer, endsAt: 60 * MINUTE } }, 1_000)
+    expect(fast.sleepTimer).toEqual({ ...timer, endsAt: 15 * MINUTE + 1_000 })
+  })
+
+  it('expires a late request once on the playing device and ignores one from a disconnected remote', () => {
+    const request = { type: 'setSleepTimer', timer: { kind: 'time', durationMs: MINUTE, endsAt: MINUTE } } as const
+    const active = run(playing(), { type: 'setSleepTimer', timer: { kind: 'track' } }, 500)
+    expect(run(active, request, MINUTE, 'remote')).toBe(active)
+    const stopped = run(active, request, MINUTE + 500)
+    expect(stopped).toMatchObject({ playing: false, positionMs: MINUTE + 500 })
+    expect(stopped.sleepTimer).toBeUndefined()
+    const resumed = run(stopped, { type: 'play' }, MINUTE + 900)
+    expect(run(resumed, { type: 'endSleepTimer' }, 2 * MINUTE)).toBe(resumed)
+  })
+
+  it('drops invalid timer deadlines when restoring commands', () => {
+    const session = playing()
+    for (const endsAt of [NaN, Infinity, -1]) {
+      const request = { type: 'setSleepTimer', timer: { kind: 'time', durationMs: MINUTE, endsAt } } as const
+      expect(parseSessionCommand(request)).toBeNull()
+      expect(run(session, request, 0)).toBe(session)
+    }
   })
 
   it('refuses lengths it does not take', () => {
