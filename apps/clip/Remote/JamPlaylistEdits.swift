@@ -343,8 +343,9 @@ final class JamPlaylistEdits: ObservableObject {
       writing = true
       deferredRefresh = nil
       let revision = await host.write(move)
-      writing = false
+      // After stop(), a new worker may already own the in-flight move.
       guard !Task.isCancelled else { return }
+      writing = false
       guard host.allowed() else { return stop() }
       let concurrent = deferredRefresh
       deferredRefresh = nil
@@ -390,8 +391,8 @@ final class JamPlaylistEdits: ObservableObject {
       attempts += 1
       writing = true
       let latest = await host.read()
-      writing = false
       guard !Task.isCancelled else { return false }
+      writing = false
       guard host.allowed() else { stop(); return false }
       let newer = deferredRefresh
       deferredRefresh = nil

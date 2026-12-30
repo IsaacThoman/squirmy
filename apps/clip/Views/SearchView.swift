@@ -333,7 +333,7 @@ struct JamSearch: View {
   private func load(_ request: Request) async {
     let search = request.query
     guard !Task.isCancelled, self.request == request, search == catalog else { return }
-    var answer = page ?? JamSearchPage(query: search, revision: client.libraryRevision)
+    let initial = JamSearchPage(query: search, revision: client.libraryRevision)
     do {
       if request.debounce && page == nil { try await Task.sleep(for: .milliseconds(150)) }
       let deadline = ContinuousClock.now + .seconds(120)
@@ -343,7 +343,9 @@ struct JamSearch: View {
                                                  offset: request.offset, limit: search.limit, wait: waiting)
         try Task.checkCancellation()
         guard self.request == request, search == catalog else { return }
-        answer.received(result, at: request.offset)
+        // Another task may have refreshed earlier rows during the network read.
+        var answer = page ?? initial
+        answer.received(result, at: request.offset, libraryRevision: client.libraryRevision)
         page = answer
         if result.status == .ready, answer.revision == client.libraryRevision {
           answers.store(answer, for: search, revision: answer.revision)
@@ -356,6 +358,7 @@ struct JamSearch: View {
       } while waiting
     } catch {
       guard !Task.isCancelled, self.request == request, search == catalog else { return }
+      var answer = page ?? initial
       answer.failed(at: request.offset)
       page = answer
     }

@@ -116,6 +116,12 @@ final class JamListPlayback {
   private var loads: [Request: (token: UInt64, task: Task<Void, Never>)] = [:]
   private var nextToken: UInt64 = 0
 
+  // One task per active load, even when several taps share it. Superseded
+  // loads are already cancelled and removed from this dictionary.
+  deinit {
+    for entry in loads.values { entry.task.cancel() }
+  }
+
   func cancel() {
     cancelAll()
   }
