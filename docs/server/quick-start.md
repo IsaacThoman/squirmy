@@ -135,4 +135,4 @@ docker compose down -v
 - Put Squirmy behind HTTPS (or deploy on Coolify): [HTTPS and reverse proxies](./reverse-proxy.md)
 - Access your server remotely without port forwarding: [Remote access](./relay.md)
 - Tune settings and environment variables: [Configuration](./configuration.md)
-- Connect clients: [iOS](../use/ios.md), [Android](../use/android.md), or [Subsonic](./subsonic.md)
+- Connect clients: [Desktop app](../use/desktop.md), [iOS](../use/ios.md#getting-the-app) (by invitation), [Android](../use/android.md#installing) (APK download), or [Subsonic](./subsonic.md). Any phone can also use the [web app](../use/web.md#signing-in-and-installing-as-an-app).

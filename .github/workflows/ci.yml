@@ -1080,6 +1080,22 @@ jobs:
       prebuilt_app_artifact: server-app-dist
     secrets: inherit
 
+  android:
+    name: Android
+    if: >-
+      ${{ !failure() && !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.release.result == 'success' &&
+      needs.release.outputs.version != '' }}
+    needs: release
+    permissions:
+      contents: write
+    uses: ./.github/workflows/android.yml
+    with:
+      version: ${{ needs.release.outputs.version }}
+    secrets: inherit
+
   testflight:
     name: TestFlight (${{ matrix.name }})
     if: >-

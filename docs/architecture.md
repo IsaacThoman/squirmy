@@ -931,3 +931,31 @@ To enable CarPlay in TestFlight builds, add the Apple-approved CarPlay Audio and
 To include the Listen Together App Clip in TestFlight, [register the Clip and associate the domains](./server/playback.md#ios-app-clip), then set `SQUIRMY_IOS_APP_CLIP_DOMAINS` in the `testflight` environment to the comma-separated hostnames (such as a shared static launch bridge like `jam.squirmy.fm`, or direct server hostnames). Leaving it unset keeps the phone build independent of an operator’s domains. The tvOS build always omits the Clip.
 
 Release builds leave the Apple Watch app out (`SQUIRMY_IOS_WATCH=0`) until the `SQUIRMY_IOS_WATCH` variable is `1` in the `testflight` environment. Before setting it, register the watch app's identifiers, `com.isaacthoman.squirmy.watchkitapp` and `com.isaacthoman.squirmy.watchkitapp.widgets`, with **App Groups** on (the group `group.com.isaacthoman.squirmy.watch`, while the widgets are on), unless the API key may manage identifiers so automatic signing registers them. The watch app is part of the iOS build and upload; App Store Connect shows it with the iOS build, and there is no separate watchOS platform to add. Automatic signing on CI can name a profile for a watch target that it never saves (`Build input file cannot be found: …/<uuid>.mobileprovision`); the upload script then downloads those profiles from App Store Connect with the same API key, archives once more, and logs the profiles on disk by name and app ID.
+
+### Android releases
+
+After semantic-release publishes a version on `main`, `android.yml` builds the Android app from the release tag, signs it and attaches `Squirmy-<version>-Android.apk` to the GitHub release. The APK holds the `arm64-v8a` and `armeabi-v7a` libraries, which covers phones and tablets but not x86 emulators. If a job fails, rerun it from the release's CI run.
+
+The version code is `major × 1000000 + minor × 1000 + patch` (`0.99.1` is `99001`), so it rises with every release. Minor and patch numbers must stay below 1000.
+
+Gradle signs release builds with the public debug key from Expo's template. `apps/mobile/scripts/sign-android-apk.sh` replaces that signature in a separate step, the only one that sees the release key. It then checks the certificate, package name and version, and refuses a debug key. Pull requests that change the native Android build run the same steps with a key made for that run, and upload nothing.
+
+Without a signing key, releases skip the Android app and show a warning on the run. To turn it on, once:
+
+1. Create the key on your own computer. `keytool` comes with Java and asks for a new password:
+
+   ```sh
+   keytool -genkeypair -storetype PKCS12 -keystore squirmy-release.p12 -alias squirmy \
+     -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Squirmy"
+   ```
+
+2. Store `squirmy-release.p12` and its password somewhere safe outside the repository, with a backup. Android only installs an update signed by the same key. If the key is lost, everyone has to uninstall the app, and lose their downloads, before installing a new one.
+3. In the repository's **Settings → Environments**, create `android-release` and limit its deployment branches to `main`.
+4. Add both secrets to that environment. The second command asks for the password:
+
+   ```sh
+   base64 < squirmy-release.p12 | gh secret set ANDROID_SIGNING_KEYSTORE_BASE64 --env android-release
+   gh secret set ANDROID_SIGNING_KEYSTORE_PASSWORD --env android-release
+   ```
+
+Google requires apps installed outside Google Play to come from a [verified developer](https://developer.android.com/developer-verification) on certified devices in Brazil, Indonesia, Singapore and Thailand since September 30, 2026, and plans to extend this worldwide in 2027. Register `com.isaacthoman.squirmy` and the release certificate there. The signing step prints the certificate's SHA-256 fingerprint.

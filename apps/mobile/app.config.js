@@ -142,10 +142,14 @@ module.exports = ({ config }) => {
   if (!development) {
     return {
       ...config,
-      version: process.env.SQUIRMY_IOS_VERSION ?? config.version,
+      version: process.env.SQUIRMY_ANDROID_VERSION ?? process.env.SQUIRMY_IOS_VERSION ?? config.version,
       ios: {
         ...ios,
         buildNumber: process.env.SQUIRMY_IOS_BUILD_NUMBER ?? ios.buildNumber,
+      },
+      android: {
+        ...config.android,
+        versionCode: Number(process.env.SQUIRMY_ANDROID_VERSION_CODE ?? config.android.versionCode),
       },
       plugins,
     };

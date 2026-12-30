@@ -1,0 +1,178 @@
+# Builds the Android app as one APK.
+#
+# ci.yml calls this for each release. The APK is signed with the release key and attached to the
+# GitHub release. Pull requests that change the native Android build run the same steps with a key
+# made for that run, and publish nothing.
+#
+# Required `android-release` GitHub Environment secrets (docs/architecture.md, "Android releases"):
+#   - ANDROID_SIGNING_KEYSTORE_BASE64    Base64-encoded PKCS#12 keystore whose key is named `squirmy`
+#   - ANDROID_SIGNING_KEYSTORE_PASSWORD  Password for that keystore
+#
+# With neither secret, a release skips Android with a warning. With only one, the job fails.
+
+name: Android app
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: 'Release version (e.g. 1.2.3)'
+        required: true
+        type: string
+  pull_request:
+    # Only what changes the native Android build. TypeScript is covered by the checks in ci.yml.
+    paths:
+      - 'apps/mobile/modules/*/android/**'
+      - 'apps/mobile/app.config.js'
+      - 'apps/mobile/app.json'
+      - 'apps/mobile/package.json'
+      - 'apps/mobile/scripts/android-version.mjs'
+      - 'apps/mobile/scripts/sign-android-apk.sh'
+      - 'patches/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  signing:
+    name: Check signing key
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: ${{ inputs.version != '' && 'android-release' || '' }}
+    outputs:
+      build: ${{ steps.key.outputs.build }}
+    steps:
+      - name: Look for the release key
+        id: key
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          KEYSTORE: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$RELEASE_VERSION" || ( -n "$KEYSTORE" && -n "$PASSWORD" ) ]]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          elif [[ -z "$KEYSTORE" && -z "$PASSWORD" ]]; then
+            message="No Android app in v$RELEASE_VERSION: the android-release environment has no signing key. See \"Android releases\" in docs/architecture.md."
+            echo "::warning title=Android app not released::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::The android-release environment needs both ANDROID_SIGNING_KEYSTORE_BASE64 and ANDROID_SIGNING_KEYSTORE_PASSWORD."
+            exit 1
+          fi
+
+  build:
+    name: Build APK
+    needs: signing
+    if: ${{ !failure() && !cancelled() && needs.signing.outputs.build == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: ${{ inputs.version != '' && 'android-release' || '' }}
+    env:
+      # Pull requests build a version that can never be mistaken for a release.
+      RELEASE_VERSION: ${{ inputs.version || '0.0.1' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.version != '' && format('v{0}', inputs.version) || '' }}
+          persist-credentials: false
+
+      - name: Set Android app version
+        run: |
+          set -euo pipefail
+          code=$(node apps/mobile/scripts/android-version.mjs "$RELEASE_VERSION")
+          {
+            echo "SQUIRMY_ANDROID_VERSION=$RELEASE_VERSION"
+            echo "SQUIRMY_ANDROID_VERSION_CODE=$code"
+            echo "JAVA_HOME=$JAVA_HOME_17_X64"
+          } >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+
+      - name: Set up Node.js and install dependencies
+        uses: ./.github/actions/setup-node
+        with:
+          skip-electron-download: 'true'
+
+      - name: Build shared packages
+        run: npm run build:packages
+
+      - name: Generate the native Android project
+        working-directory: apps/mobile
+        run: npx expo prebuild --platform android --clean
+
+      # Phones only: x86 would add two more copies of every native library.
+      - name: Build the app
+        working-directory: apps/mobile/android
+        run: |
+          ./gradlew :app:assembleRelease --no-daemon \
+            -PreactNativeArchitectures=arm64-v8a,armeabi-v7a \
+            "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g"
+
+      - name: Sign with a key made for this run
+        if: inputs.version == ''
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/throwaway.p12"
+          trap 'rm -f "$key"' EXIT
+          ANDROID_SIGNING_KEYSTORE_PASSWORD=$(openssl rand -hex 24)
+          export ANDROID_SIGNING_KEYSTORE_PASSWORD
+          keytool -genkeypair -storetype PKCS12 -keystore "$key" -alias squirmy \
+            -keyalg RSA -keysize 2048 -validity 1 -dname 'CN=Squirmy pull request' \
+            -storepass:env ANDROID_SIGNING_KEYSTORE_PASSWORD
+          ANDROID_SIGNING_KEYSTORE_BASE64=$(base64 < "$key")
+          export ANDROID_SIGNING_KEYSTORE_BASE64
+          bash apps/mobile/scripts/sign-android-apk.sh \
+            apps/mobile/android/app/build/outputs/apk/release/app-release.apk \
+            "$RUNNER_TEMP/Squirmy-$RELEASE_VERSION-Android.apk"
+          stat --format '::notice::The APK builds and signs: %s bytes' "$RUNNER_TEMP/Squirmy-$RELEASE_VERSION-Android.apk"
+
+      # The release key appears in this step alone, after everything that runs dependency code.
+      - name: Sign with the release key
+        if: inputs.version != ''
+        env:
+          ANDROID_SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+          ANDROID_SIGNING_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          bash apps/mobile/scripts/sign-android-apk.sh \
+            apps/mobile/android/app/build/outputs/apk/release/app-release.apk \
+            "$RUNNER_TEMP/Squirmy-$RELEASE_VERSION-Android.apk" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the signed APK for publishing
+        if: inputs.version != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: android-apk
+          path: ${{ runner.temp }}/Squirmy-${{ inputs.version }}-Android.apk
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  publish:
+    name: Publish
+    needs: build
+    if: ${{ !failure() && !cancelled() && inputs.version != '' && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download the signed APK
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: android-apk
+          path: release
+
+      - name: Attach the APK to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: gh release upload "v$RELEASE_VERSION" "release/Squirmy-$RELEASE_VERSION-Android.apk" --clobber --repo "$GITHUB_REPOSITORY"

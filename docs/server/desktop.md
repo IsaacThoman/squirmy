@@ -149,4 +149,4 @@ To configure an import inbox folder, use **Admin → Server settings** ([Adding 
 ## Next steps
 
 - Stream away from home without port forwarding: [Remote access](./relay.md)
-- Connect computers, phones, and TVs: [Desktop app](../use/desktop.md), [iOS](../use/ios.md), [Apple TV](../use/apple-tv.md), or [Subsonic](./subsonic.md)
+- Connect computers, phones, and TVs: [Desktop app](../use/desktop.md), [iOS](../use/ios.md#getting-the-app) (by invitation), [Android](../use/android.md#installing) (APK download), [Apple TV](../use/apple-tv.md), or [Subsonic](./subsonic.md)

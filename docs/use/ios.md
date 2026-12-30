@@ -8,7 +8,10 @@ Use the Squirmy iOS app to stream and download music from your server, stay in s
 
 ## Getting the app
 
-Open your TestFlight invitation on an iPhone or iPad and install **Squirmy** once a build is available.
+The app is available by invitation through Apple's TestFlight. It isn't on the App Store, and there is no public link to join. Having an account on a Squirmy server doesn't include an invitation.
+
+- **With an invitation**: open it on your iPhone or iPad, install **TestFlight** if asked, then install **Squirmy**.
+- **Without one**: open your server's address in Safari and choose **Add to Home Screen** to use the [web app](./web.md), or build the app from source.
 
 - Requires **iOS 26** or **iPadOS 26** or later.
 - On iPad, the app uses top tabs, shows side-by-side Lyrics and Queue panes in Now Playing, and identifies itself as **This iPad** across devices.
