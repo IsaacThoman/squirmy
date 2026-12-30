@@ -897,6 +897,24 @@ struct SessionClientEngineTests {
     #expect(c.engine.status.positionMs == 6000)
   }
 
+  @Test("keeps playing after a catalog merge updates the same queue entry offline")
+  func keepsPlayingAfterCatalogMerge() async {
+    let c = await playingHere()
+    let entry = c.snapshot.session.current!.id
+    c.transport.disconnect()
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.server.apply(.updateTracks(tracks: [.init(trackId: track(1), id: track(99), durationMs: 200_000)], albums: []))
+    await c.advance(5000)
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.current?.id == entry)
+    #expect(trackOf(c.server.session.current) == 99)
+    #expect(c.server.session.activeDeviceId == phoneId)
+    #expect(c.server.session.playing)
+    #expect(c.engine.status.state == .playing)
+  }
+
   @Test("a lost Next reply is not another device replacing the queue", arguments: [false, true])
   func keepsPendingNextAfterRelease(ended: Bool) async {
     let c = await playingHere(4)

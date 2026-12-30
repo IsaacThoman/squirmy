@@ -597,7 +597,8 @@ public final class SessionClient {
     bestRtt = .infinity
     addClockSample(sentAt: sentAt, serverTime: reply.serverTime, receivedAt: scheduler.now())
     epoch += 1
-    let previousEntry = greeted && isActive() ? server?.session.current : nil
+    // Catalog merges can change the recording ID without replacing the queue entry.
+    let previousEntryId = greeted && isActive() ? server?.session.current?.id : nil
     let wasPlayingHere = isActive() && engineIsPlaying()
     let wasDetached = detached
     adopt(reply)
@@ -633,8 +634,7 @@ public final class SessionClient {
     prune()
     // After a change of session there is nothing to take back.
     if !moved && active == nil {
-      if !awaitingPlayback, let previousEntry, let current = reply.snapshot.state.current,
-         previousEntry.id != current.id || previousEntry.trackId != current.trackId {
+      if !awaitingPlayback, let previousEntryId, let current = reply.snapshot.state.current, previousEntryId != current.id {
         discardReplacedPlayback(wasPlaying: wasPlayingHere)
       } else {
         reclaim(wasPlaying: wasPlayingHere)
