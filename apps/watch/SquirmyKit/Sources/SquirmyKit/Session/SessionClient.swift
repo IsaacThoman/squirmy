@@ -1418,6 +1418,11 @@ public final class SessionClient {
       // At the end of the queue the stopped entry stays current. Ignore a second callback
       // until playback has actually resumed, even if another song has since been queued.
       guard isActive(), local.playing, entryId == local.current?.id else { return }
+      if let nextEntryId = player?.engine.status.entryId, nextEntryId != entryId {
+        // The new slot still has the gain from preload. Reapply the current level even
+        // if it matches the one we last sent to the previous slot.
+        gain = nil
+      }
       let start = pending.count
       enqueue(.trackEnded(entryId: entryId), endCommandId(entryId))
       // The enqueued command keeps its ID for retries. Play can restart this same entry.

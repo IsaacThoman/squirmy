@@ -749,6 +749,30 @@ struct SessionClientSleepTimerTests {
     #expect(c.server.session.sleepTimer == nil)
   }
 
+  @Test("a preloaded final song starts at the current queue fade level")
+  func gaplessQueueFade() async {
+    let c = setup(systemVolume: true)
+    await c.settle()
+    let last = QueueSeed(trackId: track(2), albumId: nil, durationMs: 5_000)
+    c.client.dispatch(.playTracks(tracks: seeds(1) + [last], seed: 1))
+    await c.settle()
+    #expect(c.engine.preloaded?.gain == 1)
+    c.client.dispatch(.setSleepTimer(.queue))
+    await c.settle()
+    await c.advance(200_000)
+    #expect(close(c.engine.loaded?.gain, 0.5))
+
+    c.engine.finish()
+    // Check before the next fade tick can mask an abrupt jump in volume.
+    #expect(close(c.engine.loaded?.gain, 0.5))
+    await c.settle()
+    #expect(trackOf(c.snapshot.session.current) == 2)
+    await c.advance(2_500)
+    #expect(roughly(c.engine.loaded?.gain, 0.25))
+    await c.advance(2_500)
+    #expect(c.engine.loaded?.gain == 0)
+  }
+
   @Test("hands an engine that fades everything the fade on its own, leaving it out of the gains")
   func fadingEngine() async {
     let c = await playingHere(fading: true)

@@ -1030,6 +1030,36 @@ struct SessionClientEngineTests {
     await c.settle()
   }
 
+  @Test("gapless playback keeps volume and normalization changes made after preload", arguments: [true, false])
+  func gaplessGain(systemVolume: Bool) async throws {
+    let c = setup(systemVolume: systemVolume)
+    await c.settle()
+    c.client.dispatch(.playTracks(tracks: seeds(1, 2, 3), seed: 1))
+    await c.settle()
+    let first = try #require(c.snapshot.session.current)
+    #expect(c.engine.preloaded?.gain == 1)
+    if systemVolume {
+      c.client.setNormalization(.track)
+    } else {
+      c.client.dispatch(.setVolume(deviceId: phoneId, value: 0.5))
+    }
+    await c.settle()
+    let expected = systemVolume ? normalizedGain : 0.5
+    #expect(close(c.engine.loaded?.gain, expected))
+    let updates = c.calls("setGain").count
+    c.engine.finish()
+    #expect(close(c.engine.loaded?.gain, expected))
+    c.engine.repeatEnd(first.id)
+    c.engine.buffer()
+    c.engine.resume()
+    await c.settle()
+    #expect(trackOf(c.snapshot.session.current) == 2)
+    #expect(c.calls("setGain").count == updates + 1)
+    #expect(c.loads.count == 1)
+    #expect(c.seeks.isEmpty)
+    #expect(c.server.commands.filter { $0.command.type == "trackEnded" }.count == 1)
+  }
+
   @Test("reports on status changes and every 10 seconds, only while active")
   func reports() async {
     let c = await playingHere()
