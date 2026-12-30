@@ -32,7 +32,7 @@ import { signalReport } from '../signal.js'
 import { clearRepeating, clearTimer, setRepeating, setTimer } from '../timers.js'
 import { withoutJam } from './jam.js'
 import { applyQueueOps } from './queue-ops.js'
-import { createInitialSession, joinSession, peekNextEntry, positionAt, PREVIOUS_RESTART_MS, reduceParsedSession, type Session, splitSession, withoutSleepTimer } from './core.js'
+import { createInitialSession, joinSession, peekNextEntry, playheadRevisionOf, positionAt, PREVIOUS_RESTART_MS, reduceParsedSession, type Session, splitSession, withoutSleepTimer } from './core.js'
 import { sleepFade } from './sleep.js'
 import type { SessionTransport } from './transport.js'
 import { isValidSessionQueueOps, parseSessionCommand } from './validate.js'
@@ -1084,7 +1084,14 @@ export class SessionClient {
   private playingHere(): SessionHello['playing'] {
     const status = this.player?.engine.getStatus()
     if (!status?.entryId || !this.isActive() || (status.state !== 'playing' && status.state !== 'buffering')) return undefined
-    return { entryId: status.entryId, positionMs: Math.max(0, status.positionMs), at: this.serverNow() }
+    // A local selection or seek awaiting confirmation can already be playing
+    // ahead of our last server snapshot. Leave it to command replay below.
+    const confirmed = this.server?.session
+    const pendingPlayback = this.pending.some(item => PLAYBACK_COMMANDS.has(item.command.type))
+    return {
+      entryId: status.entryId, positionMs: Math.max(0, status.positionMs), at: this.serverNow(),
+      ...(confirmed && !pendingPlayback ? { revision: playheadRevisionOf(confirmed) } : {}),
+    }
   }
 
   private onHello(reply: SessionHelloAck, sentAt: number, attempt: number): void {
@@ -1159,7 +1166,9 @@ export class SessionClient {
         this.replayPause(lastPlayback, current, status.positionMs, previous, reply)
       } else if (!lastPlayback?.pausedEntry && (reclaimed || (wasPlayingHere && lastPlayback))) this.sendEnginePosition()
     }
-    this.recompute({ allowRetime: true })
+    // A remote restart can have the same position as the previous anchor.
+    // Treating it as a clock adjustment would immediately report our stale position.
+    this.recompute({ allowRetime: moved || !!lastPlayback || !reply.playheadChanged })
     this.flush()
     this.notifyCommandSettled()
     if (!moved && active === this.device.id && !lastPlayback && this.isActive()) {

@@ -244,6 +244,12 @@ export const SessionState = z.object({
    * queue-only edits. Absent before any playback change or timed sleep timer.
    */
   playbackRevision: PlaybackRevision.optional(),
+  /**
+   * The playback revision that last established this playhead, when different from
+   * playbackRevision. Speed changes and a legacy session's first timed countdown
+   * preserve it. Null denotes a playhead predating revisions.
+   */
+  playheadRevision: PlaybackRevision.nullable().optional(),
   /** A transfer to the issuing device that established this playback revision. */
   lastTransferCommandId: z.string().min(1).max(64).optional(),
   /** The owner controller command that established this playback revision. Absent for guest, server-origin, or scope-transition edits. */
@@ -811,11 +817,17 @@ export const SessionHello = z.object({
   detached: z.boolean(),
   /**
    * What this device's player is playing as it says hello, if anything: `positionMs` in
-   * `entryId` at `at` (estimated server time). An active device back within the grace
-   * period resumes from it when its music played on, and from where the server stopped
-   * its clock when this is absent (an app that was relaunched, or a player that stopped).
+   * `entryId` at `at` (estimated server time). The optional revision identifies the
+   * playhead the device heard, or null if it predates revisions. Omitted by older
+   * clients and while local playback commands await confirmation. Within grace,
+   * a matching playhead lets the server resume from the player's position.
    */
-  playing: z.object({ entryId: z.string(), positionMs: z.number().nonnegative(), at: z.number() }).optional(),
+  playing: z.object({
+    entryId: z.string(),
+    positionMs: z.number().nonnegative(),
+    at: z.number(),
+    revision: PlaybackRevision.nullable().optional(),
+  }).optional(),
 })
 export type SessionHello = z.infer<typeof SessionHello>
 
@@ -839,6 +851,8 @@ export const SessionHelloAck = z.object({
   supportsPausedCommand: z.boolean().optional(),
   /** When this hello restarted a frozen clock, its anchor time before the output went away. */
   restartedFromAnchorAt: z.number().optional(),
+  /** The position in hello.playing belongs to an earlier playhead, even if the entry is the same. */
+  playheadChanged: z.boolean().optional(),
   /**
    * Set when the hello said `detached: true` and the device is in the shared session all
    * the same. `expired`: its own session was found and was past the seven days.
