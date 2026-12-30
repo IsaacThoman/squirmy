@@ -72,7 +72,9 @@ it('plays only the newly sorted Songs when Play is pressed again before the firs
   fireEvent.click(screen.getByRole('button', { name: 'Songs' }));
   const play = screen.getByRole('button', { name: 'Play' });
   fireEvent.click(play);
+  expect(play.textContent).toBe('Loading…');
   fireEvent.click(screen.getByRole('button', { name: 'Artist' }));
+  expect(play.textContent).toBe('Play');
   fireEvent.click(play);
   await act(async () => pending.resolve({ items: [{ id: 'old' }], nextCursor: null }));
   expect(api.catalog.tracks.mock.calls.map(([request]) => request.sort)).toEqual(['recent', 'artist']);
