@@ -61,6 +61,15 @@ describe('sleep timer revision contract', () => {
     expect(SessionState.safeParse({ ...baseState, sleepTimerRevision: 'x'.repeat(65) }).success).toBe(false)
   })
 
+  it('accepts old snapshots and validates the command that armed the active timer', () => {
+    const state = { ...baseState, sleepTimer: { kind: 'track' }, sleepTimerRevision: 'rev-1' }
+    expect(SessionState.parse(state).sleepTimerCommandId).toBeUndefined()
+    expect(SessionState.parse({ ...state, sleepTimerCommandId: 'arm' }).sleepTimerCommandId).toBe('arm')
+    for (const sleepTimerCommandId of ['', 'x'.repeat(65), null]) {
+      expect(SessionState.safeParse({ ...state, sleepTimerCommandId }).success).toBe(false)
+    }
+  })
+
   it('validates optional string or explicit null ifSleepTimerRevision on CommandEnvelope', () => {
     const base = { commandId: 'cmd-1', command: { type: 'pause' as const } }
     expect(CommandEnvelope.parse(base).ifSleepTimerRevision).toBeUndefined()
