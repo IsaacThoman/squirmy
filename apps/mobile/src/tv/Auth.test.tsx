@@ -11,10 +11,12 @@ const mocks = vi.hoisted(() => ({
   back: new Set<() => boolean>(),
   focus: vi.fn(),
   lastUsername: vi.fn(() => ''),
+  rememberUsername: vi.fn(),
   discovery: vi.fn(),
   findServer: vi.fn(),
   signIn: vi.fn(),
   signInWithCode: vi.fn(),
+  cancelLogin: vi.fn(),
   addAccount: vi.fn(),
   switchTo: vi.fn(),
   cancelAdd: vi.fn(),
@@ -33,8 +35,18 @@ vi.mock('react-native', () => {
       },
     },
     TVEventControl: { enableTVMenuKey: vi.fn(), disableTVMenuKey: mocks.disableTVMenuKey },
-    TextInput: ({ placeholder, value, onChangeText }: { placeholder: string; value: string; onChangeText: (value: string) => void }) =>
-      createElement('input', { placeholder, value, onChange: event => onChangeText(event.currentTarget.value) }),
+    TextInput: ({ placeholder, value, editable, onChangeText, onSubmitEditing }: {
+      placeholder: string; value: string; editable?: boolean; onChangeText?: (value: string) => void;
+      onSubmitEditing?: () => void;
+    }) => createElement('input', {
+      placeholder, value, disabled: editable === false, onChange: event => onChangeText?.(event.currentTarget.value),
+      onKeyDown: event => {
+        if (event.key !== 'Enter') return;
+        onSubmitEditing?.();
+        // A final native text update can arrive before React disables the keyboard.
+        onChangeText?.('late edit');
+      },
+    }),
   };
 });
 vi.mock('./Focusable', () => ({
@@ -61,7 +73,7 @@ vi.mock('expo-image', () => ({ Image: () => null }));
 vi.mock('../../modules/tv-discovery', () => ({ tvDiscovery: mocks.discovery }));
 vi.mock('./usePairing', () => ({ usePairing: () => ({}) }));
 vi.mock('../account/approval', () => ({ useApprovalSocket: vi.fn() }));
-vi.mock('../account/storage', () => ({ lastUsername: mocks.lastUsername, rememberUsername: vi.fn() }));
+vi.mock('../account/storage', () => ({ lastUsername: mocks.lastUsername, rememberUsername: mocks.rememberUsername }));
 vi.mock('../account/server', async importOriginal => ({
   ...await importOriginal<typeof import('../account/server')>(), findServer: mocks.findServer,
 }));
@@ -70,6 +82,7 @@ vi.mock('../account/AccountProvider', () => ({
 }));
 
 const server = { name: 'Home', url: 'https://music.example', passwordLogin: true };
+let login = new AbortController();
 const account = {
   state: { status: 'signIn', server, notice: 'Your session ended.', user: { username: 'sam' } },
   unsaved: true,
@@ -82,6 +95,12 @@ const account = {
   switchTo: mocks.switchTo,
   signIn: mocks.signIn,
   signInWithCode: mocks.signInWithCode,
+  get loginSignal() { return login.signal; },
+  cancelLogin: () => {
+    mocks.cancelLogin();
+    login.abort();
+    login = new AbortController();
+  },
 };
 
 function show(Screen: typeof TvSignInScreen, status = 'signIn') {
@@ -203,6 +222,70 @@ describe('TV authentication', () => {
     expect(screen.getByPlaceholderText('Password').getAttribute('value')).toBe('');
     enter('Username', 'al');
     expect(screen.queryByText(/don’t match/)).toBeNull();
+  });
+
+  it.each(['Username', 'Password', 'Code'])('keeps a pending sign-in cancellable after a late %s edit', async field => {
+    const request = Promise.withResolvers<void>();
+    if (field === 'Code') {
+      mocks.signIn.mockResolvedValueOnce({ twoFactor: 'challenge' });
+      mocks.signInWithCode.mockReturnValueOnce(request.promise);
+    } else mocks.signIn.mockReturnValueOnce(request.promise);
+    show(TvSignInScreen);
+    submitPassword();
+    if (field === 'Code') {
+      await screen.findByText('Enter your code');
+      enter('Code', '123456');
+      fireEvent.click(screen.getByText('Verify'));
+    }
+    const submit = field === 'Code' ? 'Verify' : 'Sign In';
+    await waitFor(() => expect(screen.queryByText(submit)).toBeNull());
+    const input = screen.getByPlaceholderText<HTMLInputElement>(field);
+    const submitted = input.value;
+    enter(field, 'late input');
+    expect(input.value).toBe(submitted);
+    expect(input.disabled).toBe(true);
+    menu();
+    expect(mocks.cancelLogin).toHaveBeenCalledOnce();
+    await act(async () => { request.resolve(); });
+    expect(screen.getByText(field === 'Code' ? 'Sign In' : 'Use Password')).toBeDefined();
+  });
+
+  it('keeps the submitted value and cancellation when the keyboard sends a final edit with Submit', async () => {
+    const request = Promise.withResolvers<void>();
+    mocks.signIn.mockReturnValueOnce(request.promise);
+    show(TvSignInScreen);
+    fireEvent.click(screen.getByText('Use Password'));
+    enter('Username', 'alex');
+    enter('Password', 'submitted');
+    const field = screen.getByPlaceholderText<HTMLInputElement>('Password');
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => expect(mocks.signIn).toHaveBeenCalledExactlyOnceWith('alex', 'submitted'));
+    expect(field.value).toBe('submitted');
+    expect(field.disabled).toBe(true);
+    menu();
+    expect(mocks.cancelLogin).toHaveBeenCalledOnce();
+    await act(async () => request.resolve());
+    expect(mocks.rememberUsername).not.toHaveBeenCalled();
+  });
+
+  it.each(['success', 'invalid_challenge'])('ignores a late %s after backing out of code verification', async outcome => {
+    const request = Promise.withResolvers<void>();
+    mocks.signIn.mockResolvedValueOnce({ twoFactor: 'challenge' });
+    mocks.signInWithCode.mockReturnValueOnce(request.promise);
+    show(TvSignInScreen);
+    submitPassword();
+    await screen.findByText('Enter your code');
+    enter('Code', '123456');
+    fireEvent.click(screen.getByText('Verify'));
+    await waitFor(() => expect(mocks.signInWithCode).toHaveBeenCalledOnce());
+    menu();
+    enter('Password', 'new password');
+    await act(async () => {
+      if (outcome === 'success') request.resolve();
+      else request.reject(new ApiError(401, 'invalid_challenge', ''));
+    });
+    expect(screen.getByPlaceholderText<HTMLInputElement>('Password').value).toBe('new password');
+    expect(mocks.rememberUsername).not.toHaveBeenCalled();
   });
 
   it.each(['address', 'server'])('keeps focus on the %s as earlier Bonjour results arrive', target => {

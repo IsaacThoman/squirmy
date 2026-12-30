@@ -1,7 +1,7 @@
 import { ARTIST_BLOCKED_LABEL, isArtistBlocked, searchContext, searchFilters, type SearchFilter, type SearchItem } from '@squirmy/client-core';
 import type { AlbumSummary, ArtistSummary, MixSummary, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useFocusEffect, useIsFocused } from 'expo-router';
+import { useFocusEffect, useIsFocused, useRouter } from 'expo-router';
 import { memo, useCallback, useMemo, useRef, useState, type ComponentRef, type RefObject } from 'react';
 import { ActivityIndicator, FlatList, StyleSheet, Text, TextInput, TVFocusGuideView, useWindowDimensions, View } from 'react-native';
 import { nativeTVSearch } from '../../../modules/tv-search';
@@ -363,15 +363,14 @@ function PlaylistResult({ playlist, stale, onViewed }: { playlist: PlaylistSumma
 function MixResult({ mix, stale, onViewed }: { mix: MixSummary; stale: boolean; onViewed: ResultProps['onViewed'] }) {
   const link = useLink();
   const menuFor = useCollectionMenu();
-  const { open } = useNavigate();
+  const router = useRouter();
   const dim = useCollectionDim();
   const item = dim(mixCollection(mix, link));
-  const songId = mix.presetSlug ? `preset~${mix.presetSlug}` : mix.seed?.type === 'artist' && mix.trackCount === 0 ? `similar~artist~${mix.seed.id}` : `mix~${mix.id}`;
   return <ResultCard artwork={mix.artworks[0]} icon="waveform" color="#4A4850" title={mix.name} subtitle={item.subtitle}
     dim={item.dim} width={cardWidth} menu={menuFor(item)} onPress={() => {
       if (stale) return;
       onViewed({ type: 'mix', mix });
-      open('songs', songId);
+      router.push(item.href);
     }} />;
 }
 
