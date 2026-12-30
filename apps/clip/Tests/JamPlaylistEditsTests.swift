@@ -248,6 +248,46 @@ struct JamPlaylistEditsTests {
     }
   }
 
+  @Test("A cancelled save finishing during the next edit cannot hide a peer reorder", arguments: [false, true])
+  func cancelledSave(duringRead: Bool) async throws {
+    let edits = JamPlaylistEdits()
+    let room = try Room(items("abcd"))
+    let peerOrder = try items("bcda")
+    edits.begin(room.rows, revision: 0)
+
+    // Hold the old worker in either the move request or the follow-up order check.
+    let resume: CheckedContinuation<Void, Never> = await withCheckedContinuation { waiting in
+      func hold() async {
+        await withCheckedContinuation { waiting.resume(returning: $0) }
+      }
+      let old = JamPlaylistEdits.Host(allowed: { true }, write: { _ in
+        if duringRead { edits.refresh(room.rows, revision: 1) } else { await hold() }
+        return 1
+      }, read: {
+        await hold()
+        return nil
+      })
+      edits.drop("a", after: "d", host: old)
+    }
+    let cancelled = try #require(edits.worker)
+    edits.stop()
+    edits.begin(room.rows, revision: 2)
+    let host = JamPlaylistEdits.Host(allowed: { true }, write: { move in
+      resume.resume()
+      await cancelled.value
+      #expect(move.apply(to: &room.rows))
+      // A peer moves D after C before our acknowledgement returns.
+      room.rows = peerOrder
+      edits.refresh(peerOrder, revision: 3)
+      return 3
+    }, read: room.host.read)
+    #expect(edits.drop("a", after: "c", host: host))
+    edits.done()
+    await edits.worker?.value
+    #expect(room.reads == 1)
+    #expect(edits.draft == nil)
+  }
+
   @Test("Re-entering reorder during a restore read stops later undo moves")
   func restarted() async throws {
     let room = try Room(items("abcd"))
