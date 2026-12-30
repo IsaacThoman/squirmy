@@ -298,6 +298,7 @@ function helloAck(record: SessionRecord, deviceId: string): SessionHelloAck {
     supportsPlaybackRevision: true,
     supportsLastPlaybackCommandId: true,
     supportsSleepTimerRevision: true,
+    supportsPausedCommand: true,
     ...(signal ? { signal } : {}),
   }
 }
@@ -1473,7 +1474,7 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     ack({ ok: false, error: 'invalid_command' })
     return Promise.resolve()
   }
-  const { commandId, ifActiveEntryId, ifPlayback, ifSleepTimerRevision } = envelope.data
+  const { commandId, ifActiveEntryId, ifPlayback, ifSleepTimerRevision, paused } = envelope.data
   return serial(userId, async () => {
     const device = deviceId ? connectedDevice(userId, deviceId) : undefined
     if (!device) return ack({ ok: false, error: 'hello_required' })
@@ -1504,8 +1505,12 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     if (ifSleepTimerRevision !== undefined && (session.sleepTimerRevision ?? null) !== ifSleepTimerRevision) {
       return ack({ ok: false, error: 'sleep_timer_changed' })
     }
+    if (paused) {
+      if (!device.canPlay) return ack({ ok: false, error: 'cannot_play' })
+      if (session.activeDeviceId !== null && session.activeDeviceId !== device.id) return ack({ ok: false, error: 'output_changed' })
+    }
     if ('playHere' in requested && requested.playHere && !device.canPlay) return ack({ ok: false, error: 'cannot_play' })
-    await applyCommand(record, device.id, device.canPlay, commandId, requested, userId, ack)
+    await applyCommand(record, device.id, device.canPlay, commandId, requested, userId, ack, paused === true)
   }).catch(error => {
     report(error)
     ack({ ok: false, error: 'internal_error' })
@@ -1550,10 +1555,38 @@ export function guestCommand(guest: Guest, request: JamCommandRequest): Promise<
   })
 }
 
+/**
+ * Composes an allowed paused-replay command with `pause` before a single commit. Strips
+ * `playHere` and withholds `deviceId` when the output is released so it stays released with
+ * no intermediate playing state or active claim.
+ */
+function reducePaused(
+  session: Session,
+  command: SessionCommand,
+  now: number,
+  commandId: string,
+  deviceId: string | undefined,
+): Session {
+  let baseCommand: SessionCommand = command
+  if ('playHere' in command && command.playHere) {
+    const { playHere: _playHere, ...rest } = command
+    baseCommand = rest
+  }
+  const selected = reduceParsedSession(session, {
+    command: baseCommand,
+    now,
+    commandId,
+    deviceId: session.activeDeviceId === null ? undefined : deviceId,
+    activeDeviceAway: false,
+  })
+  return reduceParsedSession(selected, { command: { type: 'pause' }, now, commandId })
+}
+
 /** Host devices and guests share validation, undo, acquisition, playback and broadcast ordering. */
 async function applyCommand(
   record: SessionRecord, deviceId: string | undefined, canPlay: boolean, commandId: string,
   requested: SessionCommand, participantId: string, acknowledge?: (reply: CommandAck) => void,
+  paused = false,
 ): Promise<CommandAck> {
   // Optimistic socket clients need the acknowledgement before the corresponding state.
   const ack = (reply: CommandAck) => {
@@ -1568,7 +1601,9 @@ async function applyCommand(
   const activeDeviceAway = active !== null && active !== deviceId && !connectedDevice(userId, active)
   const next = command.type === 'undo'
     ? await undo(record, command.commandId, now, commandId)
-    : reduceParsedSession(record.session, { command, now, commandId, deviceId: canPlay ? deviceId : undefined, activeDeviceAway })
+    : paused
+      ? reducePaused(record.session, command, now, commandId, canPlay ? deviceId : undefined)
+      : reduceParsedSession(record.session, { command, now, commandId, deviceId: canPlay ? deviceId : undefined, activeDeviceAway })
   if (typeof next === 'string') return ack({ ok: false, error: next })
   rememberCommand(record, commandId)
   // A car's unsolicited Play must leave a remote device and its pending work alone.
