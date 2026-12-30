@@ -2,7 +2,10 @@ import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import { Readable } from 'node:stream'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 import {
+  API_PREFIX,
   ConnectInfo,
+  HostBackupDownload,
+  HostBackupDownloadRequest,
   HostBackupEntry,
   HostBackupList,
   HostConfig,
@@ -26,13 +29,19 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { renderSVG } from 'uqr'
 import { z } from 'zod'
 import { getConfig, type Config } from '../../config.js'
+import { requireUser } from '../../lib/auth.js'
 import { AppError, badRequest, forbidden } from '../../lib/errors.js'
+import { reauthenticate } from '../auth/reauth.js'
+import { limiter } from '../auth/routes.js'
+import { deleteBackup, downloadToken, isDownloadToken, listBackups, openBackup, startBackup } from './backup/create.js'
+import { recentLogs } from './logs.js'
 
 const DEFAULT_TIMEOUT_MS = 30_000
 const LONG_TIMEOUT_MS = 300_000
 const GO_ZERO_TIME = '0001-01-01T00:00:00Z'
 
 const BackupNameParams = z.object({ name: z.string() })
+const DownloadQuery = z.object({ token: z.string().max(200).optional() })
 
 type SupervisorFetchOptions = {
   method?: string
@@ -517,27 +526,58 @@ export function registerHostRoutes(app: FastifyInstance) {
     return normalizeHostStatus(statusRaw, isLoopbackIp(request.ip))
   })
 
-  app.get('/admin/host/backups', async (): Promise<HostBackupList> => {
+  async function supervisorBackups(): Promise<HostBackupList> {
     const raw = await supervisorJson<Record<string, unknown>>('/api/backups')
     const items = Array.isArray(raw.items) ? raw.items.map(normalizeBackupEntry) : []
-    return HostBackupList.parse({ items })
+    return HostBackupList.parse({ items, creating: false, error: null, includesSecret: true })
+  }
+
+  // Backups: the desktop app makes its own; any other server makes them itself (backup/create.ts).
+  app.get('/admin/host/backups', async (): Promise<HostBackupList> => (isSupervised() ? supervisorBackups() : listBackups()))
+
+  app.post('/admin/host/backups', async (): Promise<HostBackupList> => {
+    if (!isSupervised()) {
+      startBackup()
+      return listBackups()
+    }
+    await supervisorFetch('/api/backup', { method: 'POST', timeoutMs: LONG_TIMEOUT_MS })
+    return supervisorBackups()
   })
 
-  app.post('/admin/host/backups', async (): Promise<HostBackupEntry> => {
-    const raw = await supervisorJson<Record<string, unknown>>('/api/backup', { method: 'POST', timeoutMs: LONG_TIMEOUT_MS })
-    return normalizeBackupEntry(raw.entry ?? raw)
+  // An archive holds the key, every password hash and every saved credential, so a borrowed
+  // session alone may not take one.
+  app.post('/admin/host/backups/:name/download', {
+    preHandler: limiter(app, 'backup-download-user', 10, request => requireUser(request).id),
+  }, async (request): Promise<HostBackupDownload> => {
+    const { name } = BackupNameParams.parse(request.params)
+    const safeName = validateBackupName(name)
+    const user = await reauthenticate(request, HostBackupDownloadRequest.parse(request.body ?? {}).currentPassword)
+    return { url: `${API_PREFIX}/admin/host/backups/${encodeURIComponent(safeName)}?token=${downloadToken(user.id, safeName)}` }
   })
 
   app.get('/admin/host/backups/:name', async (request, reply) => {
     const { name } = BackupNameParams.parse(request.params)
     const safeName = validateBackupName(name)
+    if (!isDownloadToken(DownloadQuery.parse(request.query).token ?? '', requireUser(request).id, safeName)) {
+      throw forbidden('Confirm your password to download a backup.', 'reauth_required')
+    }
+    if (!isSupervised()) {
+      const { size, stream } = await openBackup(safeName)
+      return reply
+        .header('content-type', 'application/gzip')
+        .header('content-length', size)
+        .header('content-disposition', `attachment; filename="${safeName}"`)
+        .header('cache-control', 'no-store')
+        .send(stream)
+    }
     return streamSupervisorDownload(reply, `/api/backups/${encodeURIComponent(safeName)}`, safeName)
   })
 
   app.delete('/admin/host/backups/:name', async (request): Promise<Ok> => {
     const { name } = BackupNameParams.parse(request.params)
     const safeName = validateBackupName(name)
-    await supervisorFetch(`/api/backups/${encodeURIComponent(safeName)}`, { method: 'DELETE' })
+    if (isSupervised()) await supervisorFetch(`/api/backups/${encodeURIComponent(safeName)}`, { method: 'DELETE' })
+    else await deleteBackup(safeName)
     return { ok: true }
   })
 
@@ -579,6 +619,10 @@ export function registerHostRoutes(app: FastifyInstance) {
 
   app.get('/admin/host/logs', async (request): Promise<HostLogList> => {
     const query = HostLogsQuery.parse(request.query)
+    if (!isSupervised()) {
+      const { source = 'all', limit = 500 } = query
+      return { items: source === 'all' || source === 'server' ? recentLogs(limit) : [] }
+    }
     const params = new URLSearchParams()
     if (query.source) params.set('source', query.source)
     if (query.limit !== undefined) params.set('limit', String(query.limit))

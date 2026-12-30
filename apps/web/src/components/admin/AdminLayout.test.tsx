@@ -51,13 +51,13 @@ describe('admin navigation', () => {
   it('links every section while they fit', () => {
     renderAdmin('/admin/library')
     const nav = screen.getByRole('navigation', { name: 'Admin sections' })
-    expect(within(nav).getAllByRole('link')).toHaveLength(14)
+    expect(within(nav).getAllByRole('link')).toHaveLength(16)
     expect(within(nav).getByRole('link', { name: 'Connect & remote' })).toHaveAttribute('href', '/admin/connect')
     expect(within(nav).queryByRole('link', { name: 'Host & runtime' })).toBeNull()
     expect(within(nav).queryByRole('button', { name: /More/ })).toBeNull()
   })
 
-  it('adds the host sections when the desktop app runs the server', () => {
+  it('adds the host section when the desktop app runs the server', () => {
     renderAdmin('/admin/backups', true)
     const nav = screen.getByRole('navigation', { name: 'Admin sections' })
     expect(within(nav).getAllByRole('link').slice(-3).map(link => link.textContent)).toEqual(['Host & runtime', 'Backups', 'Logs'])
@@ -72,7 +72,7 @@ describe('admin navigation', () => {
     expect(links.map(link => link.textContent)).toEqual(['Library', 'Uploads', 'Review queue3, 3 open'])
     await userEvent.click(within(nav).getByRole('button', { name: 'More' }))
     const menu = await screen.findByRole('menu')
-    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Organize', 'Duplicates & quality', 'File health', 'Search index', 'Providers', 'Users', 'Sharing', 'Connect & remote', 'Server settings', 'Integrations', 'Jobs'])
+    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Organize', 'Duplicates & quality', 'File health', 'Search index', 'Providers', 'Users', 'Sharing', 'Connect & remote', 'Server settings', 'Integrations', 'Jobs', 'Backups', 'Logs'])
     await userEvent.click(within(menu).getByRole('menuitem', { name: 'Integrations' }))
     expect(screen.getByTestId('where')).toHaveTextContent('/admin/integrations')
     // The current section always shows in the row.

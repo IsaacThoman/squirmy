@@ -6,6 +6,7 @@ import { runMigrations } from './database/migrate.js'
 import { jobs, startJobs, stopJobs } from './jobs/index.js'
 import { watchSupervisor } from './lib/supervisor.js'
 import { getVersion } from './lib/version.js'
+import { captureLogs } from './modules/admin/logs.js'
 import { modules } from './modules/index.js'
 import { startRealtime } from './realtime/index.js'
 
@@ -13,6 +14,8 @@ const config = getConfig()
 const role = config.SQUIRMY_ROLE
 const serveApi = role !== 'worker'
 const runWorker = role !== 'api'
+// The desktop app keeps the logs of the server it runs itself.
+if (serveApi && !config.SQUIRMY_SUPERVISOR_URL) captureLogs()
 // Worked out now, so no request waits for it.
 const version = getVersion()
 

@@ -17,6 +17,7 @@ import { conditionalGet } from './lib/conditional.js'
 import { AppError, forbidden } from './lib/errors.js'
 import { loggerOptions } from './lib/log.js'
 import { headerAddress, trustFunction } from './lib/proxy.js'
+import { capturedOutput } from './modules/admin/logs.js'
 import { modules } from './modules/index.js'
 import { authenticateApiToken, authenticateToken } from './modules/auth/service.js'
 import { allowedApiToken } from './modules/auth/scopes.js'
@@ -38,7 +39,7 @@ export async function buildApp(options: { logStream?: { write(line: string): voi
   const config = getConfig()
   const trust = trustFunction(config.TRUST_PROXY)
   const app = Fastify({
-    logger: loggerOptions(options.logStream ? 'info' : config.LOG_LEVEL, options.logStream),
+    logger: loggerOptions(options.logStream ? 'info' : config.LOG_LEVEL, options.logStream ?? capturedOutput()),
     trustProxy: trust,
     // Uploads stream to disk; this only bounds JSON bodies.
     bodyLimit: 4 * 1024 * 1024,

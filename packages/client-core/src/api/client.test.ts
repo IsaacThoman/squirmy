@@ -1,6 +1,6 @@
 import type { TrackSummary } from '@squirmy/contracts'
 import { describe, expect, it, vi } from 'vitest'
-import { ApiError, artworkUrl, createApiClient, createUnvalidatedApiClient, type FetchLike, type FormDataLike, hostBackupDownloadUrl, hostDiagnosticsUrl, providerSettingErrors, streamUrl, type XhrLike } from './client.js'
+import { ApiError, artworkUrl, createApiClient, createUnvalidatedApiClient, type FetchLike, type FormDataLike, hostDiagnosticsUrl, providerSettingErrors, streamUrl, type XhrLike } from './client.js'
 import { apiRoutes } from './routes.js'
 
 const id = '00000000-0000-4000-8000-000000000001'
@@ -394,9 +394,7 @@ describe('streamUrl and host download URLs', () => {
     expect(streamUrl('https://music.test', { url: 'https://cdn.test/f' })).toBe('https://cdn.test/f')
   })
 
-  it('builds host backup and diagnostics download URLs', () => {
-    expect(hostBackupDownloadUrl('https://music.test/', 'squirmy-backup-1.tar.gz')).toBe('https://music.test/api/v1/admin/host/backups/squirmy-backup-1.tar.gz')
-    expect(hostBackupDownloadUrl('', 'backup 1.tar.gz')).toBe('/api/v1/admin/host/backups/backup%201.tar.gz')
+  it('builds the diagnostics download URL', () => {
     expect(hostDiagnosticsUrl('https://music.test/')).toBe('https://music.test/api/v1/admin/host/diagnostics')
     expect(hostDiagnosticsUrl('')).toBe('/api/v1/admin/host/diagnostics')
   })

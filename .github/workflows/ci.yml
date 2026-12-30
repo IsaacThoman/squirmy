@@ -530,6 +530,9 @@ jobs:
           docker inspect --format '{{json .State.Health}}' squirmy
           exit 1
 
+      - name: Back up, wipe and restore
+        run: .github/scripts/backup-round-trip.sh squirmy postgres squirmy-ci squirmy:ci http://127.0.0.1:4747
+
       # A source build such as Coolify's passes the commit it was built from.
       # Reuse the local BuildKit cache populated moments ago without another GHA cache round trip.
       - name: Build the image with the source commit

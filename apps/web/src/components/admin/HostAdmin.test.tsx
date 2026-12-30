@@ -1,5 +1,5 @@
 import { ApiError } from '@squirmy/client-core'
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -200,13 +200,12 @@ describe('BackupsAdmin', () => {
     renderWithApp(<BackupsAdmin />, '/admin/backups', services)
 
     expect(await screen.findByText('squirmy-backup-2026-11-20.tar.gz')).toBeInTheDocument()
-    const downloadLink = screen.getByRole('link', { name: 'Download' })
-    expect(downloadLink).toHaveAttribute('href', '/api/v1/admin/host/backups/squirmy-backup-2026-11-20.tar.gz')
 
     await userEvent.click(screen.getByRole('button', { name: 'Create backup' }))
     expect(api.admin.hostCreateBackup).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText(/^Created backup squirmy-backup-2026-12-08/)).toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await userEvent.click(screen.getAllByRole('button', { name: 'Delete' })[1]!)
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('squirmy-backup-2026-11-20.tar.gz')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Delete backup' }))
@@ -227,6 +226,49 @@ describe('BackupsAdmin', () => {
     expect(dialog).toHaveTextContent('Restoring temporarily stops Squirmy')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Restore backup' }))
     expect(api.admin.hostRestoreBackup).toHaveBeenCalledWith(archive)
+  })
+})
+
+describe('BackupsAdmin in Docker', () => {
+  const unsupervised = { status: { supervised: false } }
+
+  it('downloads only after the password, and says how to restore', async () => {
+    const { services, api } = fakeServices(unsupervised)
+    const clicked = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { hrefs.push(this.getAttribute('href')!) })
+    const hrefs: string[] = []
+    api.admin.hostBackupDownload.mockRejectedValueOnce(new ApiError(403, 'invalid_credentials', 'The current password is wrong'))
+    renderWithApp(<BackupsAdmin />, '/admin/backups', services)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Download' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('button', { name: 'Download' })).toBeDisabled()
+    await userEvent.type(within(dialog).getByLabelText('Your password'), 'hunter2 hunter2{Enter}')
+    expect(await within(dialog).findByRole('alert')).toBeInTheDocument()
+    expect(hrefs).toEqual([])
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Download' }))
+    await waitFor(() => expect(hrefs).toEqual(['/api/v1/admin/host/backups/squirmy-backup-2026-11-20.tar.gz?token=1.test']))
+    expect(api.admin.hostBackupDownload).toHaveBeenLastCalledWith('squirmy-backup-2026-11-20.tar.gz', { currentPassword: 'hunter2 hunter2' })
+    clicked.mockRestore()
+
+    expect(screen.getByText(/restore\.js --replace < squirmy-backup-2026-11-20\.tar\.gz/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Restore backup' })).toBeNull()
+    expect(api.admin.hostStatus).not.toHaveBeenCalled()
+  })
+
+  it('shows a failed backup and that a key set by hand is left out', async () => {
+    const { services, api } = fakeServices(unsupervised)
+    api.admin.hostBackups.mockResolvedValue({ items: [], creating: false, error: 'pg_dump failed: no space left', includesSecret: false })
+    renderWithApp(<BackupsAdmin />, '/admin/backups', services)
+    expect(await screen.findByText(/The last backup failed. pg_dump failed: no space left/)).toBeInTheDocument()
+    expect(screen.getByText(/SQUIRMY_SECRET is set on this server and is not in the archive/)).toBeInTheDocument()
+  })
+
+  it('keeps Create backup busy while the server makes one', async () => {
+    const { services, api } = fakeServices(unsupervised)
+    api.admin.hostBackups.mockResolvedValue({ items: [], creating: true, error: null, includesSecret: true })
+    renderWithApp(<BackupsAdmin />, '/admin/backups', services)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create backup' })).toBeDisabled())
   })
 })
 
@@ -257,6 +299,15 @@ describe('LogsAdmin', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Relay' }))
     expect(api.admin.hostLogs).toHaveBeenLastCalledWith({ source: 'relay', limit: 500 })
+  })
+
+  it('shows only the server’s own lines without the desktop app', async () => {
+    const { services, api } = fakeServices({ status: { supervised: false } })
+    api.admin.hostLogs.mockResolvedValue({ items: [{ timestamp: '2026-12-01T10:00:00Z', source: 'server', line: '[squirmy] running as all' }] })
+    renderWithApp(<LogsAdmin />, '/admin/logs', services)
+    expect(await screen.findByText('[squirmy] running as all')).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Log source' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Download diagnostics' })).toBeNull()
   })
 
   it('offers filter chips for managed provider adapter:* log sources with a distinct color', async () => {

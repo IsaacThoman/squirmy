@@ -138,8 +138,22 @@ export type HostBackupEntry = z.infer<typeof HostBackupEntry>
 
 export const HostBackupList = z.object({
   items: z.array(HostBackupEntry),
+  /** A backup is being made. It joins `items` when it is done. */
+  creating: z.boolean(),
+  /** Why the last backup failed, until the next one starts. */
+  error: z.string().nullable(),
+  /** False when `SQUIRMY_SECRET` is set by hand: archives then have no copy of the key. */
+  includesSecret: z.boolean(),
 })
 export type HostBackupList = z.infer<typeof HostBackupList>
+
+/** `POST /admin/host/backups/:name/download`. The password, or for an account without one a recent sign-in. */
+export const HostBackupDownloadRequest = z.object({ currentPassword: z.string().min(1).max(200).optional() })
+export type HostBackupDownloadRequest = z.infer<typeof HostBackupDownloadRequest>
+
+/** A path the same session can download the archive from for five minutes. */
+export const HostBackupDownload = z.object({ url: z.string() })
+export type HostBackupDownload = z.infer<typeof HostBackupDownload>
 
 export const HostUpdateCheckResult = z.object({
   currentVersion: z.string(),

@@ -2,18 +2,17 @@ import { hostDiagnosticsUrl } from '@squirmy/client-core'
 import { queryKeys } from '@squirmy/contracts/runtime'
 import type { HostLogSource } from '@squirmy/contracts'
 import { useQuery } from '@tanstack/react-query'
-import { Download, RefreshCw, ScrollText } from 'lucide-react'
+import { Download, RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useApi } from '@/api/services'
 import { useSetupStatus } from '@/auth/session'
 import { Button } from '@/components/ui/button'
-import { EmptyState, Skeleton } from '@/components/ui/feedback'
+import { Skeleton } from '@/components/ui/feedback'
 import { loadFailure } from '@/components/ui/load-failure'
 import { Switch } from '@/components/ui/switch'
 import { pillClass } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 import { AdminHeader } from './AdminLayout'
-import { cardClass } from './Panel'
 
 type LogFilter = HostLogSource | 'providers' | `adapter:${string}`
 
@@ -60,7 +59,6 @@ export function LogsAdmin() {
   const logs = useQuery({
     queryKey: [...queryKeys.admin(), 'host', 'logs', querySource],
     queryFn: () => api.admin.hostLogs({ source: querySource, limit: 500 }),
-    enabled: supervised === true,
     refetchInterval: autoRefresh ? LOGS_POLL_MS : false,
   })
 
@@ -96,27 +94,15 @@ export function LogsAdmin() {
     logBoxRef.current.scrollTop = logBoxRef.current.scrollHeight
   }, [items, autoScroll])
 
-  if (setup.data && !supervised) {
-    return (
-      <div>
-        <AdminHeader title="Logs & diagnostics" description="Inspect desktop supervisor, server, database, and relay logs." />
-        <EmptyState
-          className={cardClass}
-          icon={<ScrollText />}
-          title="Desktop tray app only"
-          description="Live supervisor and embedded database logs are available when running the Squirmy desktop tray app."
-        />
-      </div>
-    )
-  }
-
   const failure = loadFailure(logs, 'Logs did not load')
 
   return (
     <div>
       <AdminHeader
-        title="Logs & diagnostics"
-        description="Inspect recent output from the desktop tray supervisor, Squirmy server, embedded Postgres, relay client, and managed providers."
+        title={supervised ? 'Logs & diagnostics' : 'Logs'}
+        description={supervised
+          ? 'Inspect recent output from the desktop tray supervisor, Squirmy server, embedded Postgres, relay client, and managed providers.'
+          : 'What the server printed since it last started, up to the newest 500 entries, with credentials removed.'}
       >
         <div className="flex flex-wrap items-center gap-2">
           <label className="inline-flex h-8 items-center gap-2 rounded-md border bg-background px-2.5 text-xs font-medium text-foreground">
@@ -132,18 +118,20 @@ export function LogsAdmin() {
             <RefreshCw />
             Refresh
           </Button>
-          <Button asChild size="sm" variant="outline">
-            <a href={hostDiagnosticsUrl('')} download>
-              <Download />
-              Download diagnostics
-            </a>
-          </Button>
+          {supervised && (
+            <Button asChild size="sm" variant="outline">
+              <a href={hostDiagnosticsUrl('')} download>
+                <Download />
+                Download diagnostics
+              </a>
+            </Button>
+          )}
         </div>
       </AdminHeader>
 
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div role="group" aria-label="Log source" className="flex flex-wrap items-center gap-1">
+          {supervised && <div role="group" aria-label="Log source" className="flex flex-wrap items-center gap-1">
             {filterOptions.map(option => (
               <button
                 key={option.value}
@@ -156,7 +144,7 @@ export function LogsAdmin() {
                 {option.label}
               </button>
             ))}
-          </div>
+          </div>}
 
           <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none">
             <input
@@ -183,12 +171,14 @@ export function LogsAdmin() {
             ) : (
               <ul className="space-y-1">
                 {items.map((entry, index) => (
-                  <li key={`${entry.timestamp}-${entry.source}-${index}`} className="flex items-start gap-2">
+                  <li key={`${entry.timestamp}-${entry.source}-${index}`} className="flex flex-col items-start sm:flex-row sm:gap-2">
                     <span className="shrink-0 tabular text-muted-foreground/75">{entry.timestamp}</span>
-                    <span className={cn('shrink-0 font-semibold', sourceColor(entry.source))}>
-                      [{entry.source}]
-                    </span>
-                    <span className="min-w-0 flex-1 whitespace-pre-wrap break-all text-foreground">{entry.line}</span>
+                    {supervised && (
+                      <span className={cn('shrink-0 font-semibold', sourceColor(entry.source))}>
+                        [{entry.source}]
+                      </span>
+                    )}
+                    <span className="min-w-0 whitespace-pre-wrap sm:flex-1 break-all text-foreground">{entry.line}</span>
                   </li>
                 ))}
               </ul>

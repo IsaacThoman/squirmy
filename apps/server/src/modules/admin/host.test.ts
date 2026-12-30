@@ -1,10 +1,10 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import multipart from '@fastify/multipart'
+import rateLimit from '@fastify/rate-limit'
 import {
   API_PREFIX,
   ConnectInfo,
-  HostBackupEntry,
   HostBackupList,
   HostConfig,
   HostLogList,
@@ -20,6 +20,7 @@ import { ZodError } from 'zod'
 import { getConfig, resetConfig } from '../../config.js'
 import { requireAdmin } from '../../lib/auth.js'
 import { AppError } from '../../lib/errors.js'
+import { downloadToken } from './backup/create.js'
 import { discoverLanIpv4, isLoopbackIp, registerHostRoutes, validateBackupName } from './host.js'
 
 const SUPERVISOR_TOKEN = 'test-tray-control-token-abcdef123456'
@@ -53,6 +54,7 @@ async function createTestHostApp(role: 'admin' | 'member' = 'admin'): Promise<Fa
     }
     return reply.code(500).send({ error: { code: 'internal_error', message: (error as Error).message } })
   })
+  await app.register(rateLimit, { global: false })
   await app.register(multipart, { limits: { fileSize: 64 * 1024 * 1024 } })
   app.decorateRequest('user', null)
   app.decorateRequest('authSessionId', null)
@@ -353,6 +355,7 @@ describe('admin host supervisor proxy', () => {
       PORT: '4747',
       HOST: '0.0.0.0',
       SQUIRMY_LAN_DISCOVERY: 'false',
+      SQUIRMY_SECRET: 'test-secret-test-secret-test-secret',
       PUBLIC_URL: '',
       SQUIRMY_SUPERVISOR_URL: '',
       SQUIRMY_SUPERVISOR_TOKEN: '',
@@ -411,9 +414,8 @@ describe('admin host supervisor proxy', () => {
         { method: 'GET' as const, url: `${API_PREFIX}/admin/host/config` },
         { method: 'PATCH' as const, url: `${API_PREFIX}/admin/host/config`, payload: { bindLan: false } },
         { method: 'POST' as const, url: `${API_PREFIX}/admin/host/restart` },
-        { method: 'GET' as const, url: `${API_PREFIX}/admin/host/backups` },
-        { method: 'DELETE' as const, url: `${API_PREFIX}/admin/host/backups/squirmy-backup-20261208-010000.tar.gz` },
-        { method: 'GET' as const, url: `${API_PREFIX}/admin/host/logs` },
+        { method: 'POST' as const, url: `${API_PREFIX}/admin/host/restore` },
+        { method: 'GET' as const, url: `${API_PREFIX}/admin/host/diagnostics` },
       ]) {
         const res = await app.inject(req)
         expect(res.statusCode).toBe(409)
@@ -520,9 +522,13 @@ describe('admin host supervisor proxy', () => {
       expect(HostBackupList.parse(backupsRes.json()).items).toHaveLength(1)
 
       const createBackupRes = await app.inject({ method: 'POST', url: `${API_PREFIX}/admin/host/backups` })
-      expect(HostBackupEntry.parse(createBackupRes.json()).name).toBe('squirmy-backup-20261208-020000.tar.gz')
+      expect(HostBackupList.parse(createBackupRes.json()).creating).toBe(false)
+      expect(recorded.some(call => call.method === 'POST' && call.url === '/api/backup')).toBe(true)
 
-      const dlRes = await app.inject({ method: 'GET', url: `${API_PREFIX}/admin/host/backups/squirmy-backup-20261208-010000.tar.gz` })
+      const saved = 'squirmy-backup-20261208-010000.tar.gz'
+      expect((await app.inject({ method: 'GET', url: `${API_PREFIX}/admin/host/backups/${saved}` })).json().error.code).toBe('reauth_required')
+      const token = downloadToken('00000000-0000-4000-8000-000000000001', saved)
+      const dlRes = await app.inject({ method: 'GET', url: `${API_PREFIX}/admin/host/backups/${saved}?token=${token}` })
       expect(dlRes.statusCode).toBe(200)
       expect(dlRes.headers['content-type']).toBe('application/gzip')
       expect(dlRes.headers['content-disposition']).toContain('squirmy-backup-20261208-010000.tar.gz')

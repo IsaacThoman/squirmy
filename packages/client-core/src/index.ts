@@ -21,7 +21,6 @@ export {
   ApiError,
   artworkUrl,
   createUnvalidatedApiClient,
-  hostBackupDownloadUrl,
   hostDiagnosticsUrl,
   providerSettingErrors,
   publicArtworkUrl,

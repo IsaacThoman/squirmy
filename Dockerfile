@@ -56,8 +56,10 @@ RUN --mount=type=cache,id=npm-deps-${TARGETARCH},target=/root/.npm,sharing=locke
  && node scripts/prune-node-modules.mjs apps/server
 
 FROM node:24-trixie-slim AS runtime
+# The PostgreSQL tools make and restore backups. They read servers up to their own version, so
+# they follow the postgres image in compose.yaml.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg libchromaprint-tools tini \
+ && apt-get install -y --no-install-recommends ffmpeg libchromaprint-tools postgresql-client-17 tini \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /data /music && chown node:node /data
 WORKDIR /app

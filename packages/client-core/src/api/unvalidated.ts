@@ -72,7 +72,8 @@ import type {
   HistoryPage,
   HomeQuery,
   HomeResponse,
-  HostBackupEntry,
+  HostBackupDownload,
+  HostBackupDownloadRequest,
   HostBackupList,
   HostConfig,
   HostLogList,
@@ -576,7 +577,10 @@ export function buildApiClient(options: Omit<ApiClientOptions, 'validate'>, hook
       hostRelayReconnect: () => send<Ok>('admin.hostRelayReconnect', 'POST', '/admin/host/relay/reconnect'),
       hostRelayRotateKey: () => send<HostStatus>('admin.hostRelayRotateKey', 'POST', '/admin/host/relay/rotate-key'),
       hostBackups: () => get<HostBackupList>('admin.hostBackups', '/admin/host/backups'),
-      hostCreateBackup: () => send<HostBackupEntry>('admin.hostCreateBackup', 'POST', '/admin/host/backups'),
+      hostCreateBackup: () => send<HostBackupList>('admin.hostCreateBackup', 'POST', '/admin/host/backups'),
+      /** Where to download an archive from, once the admin confirmed who they are. */
+      hostBackupDownload: (name: string, body: HostBackupDownloadRequest = {}) =>
+        send<HostBackupDownload>('admin.hostBackupDownload', 'POST', `/admin/host/backups/${id(name)}/download`, body),
       hostDeleteBackup: (name: string) => send<Ok>('admin.hostDeleteBackup', 'DELETE', `/admin/host/backups/${id(name)}`),
       hostRestoreBackup: (file: UploadFile | BlobLike, uploadOptions?: UploadOptions) =>
         upload<Ok>('admin.hostRestoreBackup', '/admin/host/restore', [toUploadFile(file, 'backup.tar.gz')], uploadOptions),
@@ -978,11 +982,6 @@ export function visualizerEnvelopeUrl(
 export function streamUrl(baseUrl: string, descriptor: Pick<PlaybackDescriptor, 'url'>): string {
   if (/^[a-z][a-z0-9+.-]*:/i.test(descriptor.url)) return descriptor.url
   return `${trimSlash(baseUrl)}${descriptor.url.startsWith('/') ? '' : '/'}${descriptor.url}`
-}
-
-/** Browser download URL for a saved desktop supervisor backup archive. */
-export function hostBackupDownloadUrl(baseUrl: string, name: string): string {
-  return `${trimSlash(baseUrl)}${API_PREFIX}/admin/host/backups/${encodeURIComponent(name)}`
 }
 
 /** Browser download URL for a desktop supervisor diagnostics bundle. */

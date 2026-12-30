@@ -104,7 +104,7 @@ Keep `pg.pass` with its matching `pgdata/` directory. If Squirmy cannot read the
 
 ## Backups and moving to or from Docker
 
-Open **Admin → Backups** to create, download, delete, and restore `.tar.gz` archives containing `metadata.json`, `db.dump` (`pg_dump --format=custom --no-owner --no-privileges`), `secret.key`, `assets/`, and `adapters.json` when managed providers are configured (derived caches and music files are excluded).
+Open **Admin → Backups** to create, download (after your password), delete, and restore `.tar.gz` archives containing `metadata.json`, `db.dump` (`pg_dump --format=custom --no-owner --no-privileges`), `secret.key`, `assets/`, and `adapters.json` when managed providers are configured (derived caches and music files are excluded).
 
 Backups require an available database. Before stopping the server for a restore, Squirmy checks the archive checksum, requires a database dump and verifies the files against the backup metadata. If validation fails, use another backup or transfer the archive again.
 
@@ -114,8 +114,8 @@ Backups require an available database. Before stopping the server for a restore,
 
 Because desktop archives use standard `pg_dump` custom format and the same `secret.key` / `assets/` layout, you can migrate freely between desktop and Docker:
 
-- **Desktop → Docker:** download a backup `.tar.gz`, unpack it (`tar xzf squirmy-backup-*.tar.gz`), and restore `db.dump`, `secret.key`, and `assets/` following [Back up and restore](./backup.md). Update `library_roots` if the music path changes inside the container.
-- **Docker → Desktop:** take a `pg_dump -Fc --no-owner --no-privileges` dump plus `secret.key` and `assets/` ([Back up and restore](./backup.md)), pack them into a `.tar.gz` with a `metadata.json` file containing `{"formatVersion":1}`, restore via **Admin → Backups**, and update `library_roots` if the music path changed.
+- **Desktop → Docker:** download a backup `.tar.gz` and [restore it with the command](./backup.md#restore-or-move-to-another-machine). Providers the desktop app runs for you are not part of it: add them again. Update `library_roots` if the music path changes inside the container.
+- **Docker → Desktop:** download a backup from **Admin → Backups** there, restore it in **Admin → Backups** here, and update `library_roots` if the music path changed.
 
 ## Updates
 

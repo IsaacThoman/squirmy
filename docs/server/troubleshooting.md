@@ -8,13 +8,13 @@ Diagnose and fix common Squirmy issues. Start with server logs, health endpoints
 
 ## First checks: logs, health, and jobs
 
-**Logs:** Stream server output with:
+**Logs:** **Admin → Logs** shows what the server printed since it last started, with credentials removed. For a server that does not start, or for older output, use:
 
 ```sh
 docker compose logs -f app
 ```
 
-For more detail, set `LOG_LEVEL: debug` under `app.environment` in `compose.yaml` and run `docker compose up -d`. Valid levels: `fatal`, `error`, `warn`, `info` *(default)*, `debug`, `trace`, and `silent`. *(Desktop app users can view logs and export a redacted diagnostics archive in **Admin → Logs**.)*
+For more detail, set `LOG_LEVEL: debug` under `app.environment` in `compose.yaml` and run `docker compose up -d`. Valid levels: `fatal`, `error`, `warn`, `info` *(default)*, `debug`, `trace`, and `silent`. *(In the desktop app, **Admin → Logs** also exports a redacted diagnostics archive.)*
 
 **Health and version checks:**
 - `curl http://localhost:4747/health` — answers as soon as the Node process is running.
@@ -34,7 +34,7 @@ Check `docker compose ps` and `docker compose logs app`:
 
 - **`DATABASE_URL is required`** or connection refused: `postgres` is not healthy or `DATABASE_URL` is wrong. Check `docker compose logs postgres`.
 - **Password authentication failed** after changing `POSTGRES_PASSWORD`: that variable only sets the password when `squirmy_db` is first created. Revert to the original password or update it in PostgreSQL with `ALTER USER squirmy PASSWORD '…'`.
-- **`[squirmy] failed to start`** with a migration error: restore your pre-upgrade dump ([Back up and restore](./backup.md)) and report the error.
+- **`[squirmy] failed to start`** with a migration error: restore your pre-upgrade backup ([Back up and restore](./backup.md)) and report the error.
 - **`PUBLIC_URL` error**: must be a full URL (`https://music.example.com`) or empty/unset.
 - **`CLIENT_IP_HEADER` error**: requires `TRUST_PROXY` to be enabled ([HTTPS and reverse proxies](./reverse-proxy.md)).
 

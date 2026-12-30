@@ -24,22 +24,18 @@ const sections: Section[] = [
   { to: '/admin/settings', label: 'Server settings' },
   { to: '/admin/integrations', label: 'Integrations' },
   { to: '/admin/jobs', label: 'Jobs' },
-]
-
-/** Only a server run by the desktop app has a host to manage, so these show under it alone. */
-const desktopSections: Section[] = [
-  { to: '/admin/host', label: 'Host & runtime' },
   { to: '/admin/backups', label: 'Backups' },
   { to: '/admin/logs', label: 'Logs' },
 ]
 
-const supervisedSections = [...sections, ...desktopSections]
+/** Only a server run by the desktop app has a host to manage, so this shows under it alone. */
+const supervisedSections = [...sections.slice(0, -2), { to: '/admin/host', label: 'Host & runtime' }, ...sections.slice(-2)]
 
 type Counts = Record<string, number | undefined>
 
 /**
  * `counts` puts a small number beside a section, keyed by its path: open reviews, say. `version` is the server's.
- * `supervised` is true when the desktop app runs the server, which adds its host sections.
+ * `supervised` is true when the desktop app runs the server, which adds its host section.
  */
 export function AdminLayout({ counts, version, supervised = false }: { counts?: Counts; version?: string; supervised?: boolean }) {
   return (
