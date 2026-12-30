@@ -41,7 +41,7 @@ import { serial } from './store.js'
 
 const hooks = vi.hoisted(() => ({
   onEnvelope: null as ((file: unknown) => Promise<{ kind: 'stream'; body: PassThrough } | null>) | null,
-  onSearch: null as ((signal: AbortSignal | undefined) => Promise<SearchResponse | null>) | null,
+  onSearch: null as ((signal: AbortSignal | undefined) => Promise<SearchResponse>) | null,
 }))
 
 // Playback should not start an unrelated artist radio lookup against the catalog fixtures.
@@ -65,10 +65,7 @@ vi.mock('../search/routes.js', async (importOriginal) => {
   return {
     ...actual,
     searchMusic: async (...args: Parameters<typeof actual.searchMusic>) => {
-      if (hooks.onSearch) {
-        const overridden = await hooks.onSearch(args[4])
-        if (overridden) return overridden
-      }
+      if (hooks.onSearch) return hooks.onSearch(args[4])
       return actual.searchMusic(...args)
     },
   }
@@ -1704,30 +1701,30 @@ describe('listen together', () => {
     const { token } = await start()
     const { guestToken: key } = body(await join(token), JamJoined)
 
-    let receivedSignal: AbortSignal | undefined
-    let entered!: () => void
-    const started = new Promise<void>(resolve => { entered = resolve })
-    const aborted = new Promise<void>(resolve => {
-      hooks.onSearch = async (signal) => {
-        receivedSignal = signal
-        entered()
-        await new Promise<void>(done => {
-          if (signal?.aborted) { resolve(); done(); return }
-          signal?.addEventListener('abort', () => { resolve(); done() }, { once: true })
-        })
-        return { library: emptySearchResults, catalog: null, catalogStatus: 'ready' }
+    let entered!: (signal: AbortSignal | undefined) => void
+    const started = new Promise<AbortSignal | undefined>(resolve => { entered = resolve })
+    let onAbort!: () => void
+    const aborted = new Promise<void>(resolve => { onAbort = resolve })
+    hooks.onSearch = async (signal) => {
+      entered(signal)
+      if (signal && !signal.aborted) {
+        signal.addEventListener('abort', onAbort, { once: true })
+        await aborted
       }
-    })
+      return { library: emptySearchResults, catalog: null, catalogStatus: 'ready' }
+    }
 
     const controller = new AbortController()
     const request = liveFetch(`${url}/api/v1/jam/search?q=One&catalog=false`, {
       headers: headers(key), signal: controller.signal,
     })
-    await started
-    expect(receivedSignal).toBeDefined()
-    expect(receivedSignal?.aborted).toBe(false)
+    const receivedSignal = await started
+    const initiallyAborted = receivedSignal?.aborted
+    // Close the live request even if the route failed to pass a signal.
     controller.abort()
     await expect(request).rejects.toMatchObject({ name: 'AbortError' })
+    expect(receivedSignal).toBeDefined()
+    expect(initiallyAborted).toBe(false)
     await aborted
     expect(receivedSignal?.aborted).toBe(true)
   })
