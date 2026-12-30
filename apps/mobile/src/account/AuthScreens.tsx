@@ -172,7 +172,7 @@ function Connect() {
   const plex = kind === 'plex';
   const setupUrl = problem?.problem === 'needsSetup' ? problem.url : undefined;
   const picker = <ServerPicker value={kind} onChange={next => { cancel(); setKind(next); }} />;
-  return <AuthPage title={titles.connect} onCancel={cancelAdd ?? undefined}
+  return <AuthPage title={titles.connect} onCancel={cancelAdd ?? undefined} onBack={lookup.isPending ? cancel : cancelAdd ?? undefined}
     message={kind === 'subsonic' ? 'Enter the address of your OpenSubsonic or Subsonic server, including Navidrome.'
       : kind === 'plex' ? 'Link your Plex account to find your servers, or enter your Plex Media Server address to use a token.'
       : kind !== 'squirmy' ? `Enter the address of the ${protocolNames[kind]} server that hosts your music.`
@@ -271,8 +271,7 @@ function PlexLink({ onBack, addresses }: { onBack: () => void; addresses?: PlexS
   const message = busy ? 'Connecting…' : libraries ? 'Choose a music library.'
     : servers.length ? 'Choose a server address. HTTPS keeps the connection private.'
     : code ? 'Enter this code at plex.tv/link to approve Squirmy, then return here.' : 'Requesting a code from Plex…';
-  return <AuthPage onCancel={cancelAdd ?? undefined} title="Link with Plex" message={error || message}>
-    <SystemBack enabled onBack={back} />
+  return <AuthPage onCancel={cancelAdd ?? undefined} onBack={back} title="Link with Plex" message={error || message}>
     {libraries ? <AuthSection>
       {libraries.libraries.map(lib => <AuthLink key={lib.id} title={lib.name} onPress={() => void libraries.select(lib.id)} />)}
     </AuthSection> : servers.length ? <AuthSection>
@@ -313,7 +312,7 @@ function QuickConnect({ onBack, onChoice }: { onBack: () => void; onChoice: (cho
     }, fail);
     return () => { controller.abort(); clearTimeout(timer); };
   }, [quickConnect, onChoice]);
-  return <AuthPage onCancel={account.cancelAdd ?? undefined} title="Quick Connect" message={error || (code
+  return <AuthPage onCancel={account.cancelAdd ?? undefined} onBack={onBack} title="Quick Connect" message={error || (code
     ? 'Open Quick Connect in Jellyfin on a device where you’re signed in. Enter this code to approve sign-in.'
     : 'Requesting a code from Jellyfin…')}>
     {Boolean(code && !error) && <AuthSection><AuthCode code={code} /></AuthSection>}
@@ -321,8 +320,8 @@ function QuickConnect({ onBack, onChoice }: { onBack: () => void; onChoice: (cho
   </AuthPage>;
 }
 
-function LibraryPicker({ choice, server, changeServer, onCancel }: {
-  choice: LibraryChoice; server: Server | null; changeServer: () => void; onCancel?: () => void;
+function LibraryPicker({ choice, server, changeServer, onCancel, onBack }: {
+  choice: LibraryChoice; server: Server | null; changeServer: () => void; onCancel?: () => void; onBack?: () => void;
 }) {
   const selected = useRef(false);
   // A swipe can dismiss the entire Add Account sheet without a Back or Cancel press.
@@ -334,7 +333,7 @@ function LibraryPicker({ choice, server, changeServer, onCancel }: {
     if (id === undefined) void choice.select();
     else void choice.select(id);
   };
-  return <AuthPage title="Music Library" message={server ? `Choose the library to browse on ${server.name}.` : 'Choose a music library.'} onCancel={onCancel}>
+  return <AuthPage title="Music Library" message={server ? `Choose the library to browse on ${server.name}.` : 'Choose a music library.'} onCancel={onCancel} onBack={onBack}>
     <AuthSection>
       {server?.protocol === 'subsonic' && <AuthLink title="All Music Folders" icon="music.note.list" onPress={() => select()} />}
       {choice.libraries.map(library => <AuthLink key={library.id} title={library.name} icon="music.note.list" onPress={() => select(library.id)} />)}
@@ -348,7 +347,7 @@ type Mode = 'signIn' | 'signUp';
 function Credentials({ step }: { step?: Extract<Step, { username: string }> }) {
   const navigation = useContext(AuthNavigation);
   const [expired, setExpired] = useState<ApiError | null>(null);
-  const { state, unsaved, signIn, signInWithCode, signInWithSso, signInWithPasskey, signUp, addAccount, cancelAdd } = useAccount();
+  const { state, unsaved, signIn, signInWithCode, signInWithSso, signInWithPasskey, signUp, addAccount, loginSignal, cancelLogin, cancelAdd } = useAccount();
   const onCancel = cancelAdd ?? undefined;
   const sso = useMutation({
     mutationFn: signInWithSso,
@@ -389,13 +388,20 @@ function Credentials({ step }: { step?: Extract<Step, { username: string }> }) {
     return () => clearTimeout(timer);
   }, [wrongPassword]);
   const attempt = useMutation({
+    // Android reuses the form. Resetting the mutation doesn't stop its callbacks.
+    // The iOS stack handles its own pops and unmounts even on a successful Add Account.
+    onMutate: () => navigation ? undefined : loginSignal,
     mutationFn: async () => {
       if (challenge) return signInWithCode(challenge, code);
       if (state.status === 'signIn' && state.server.protocol === 'plex') return signIn('', password.trim());
       if (apiKey) return signIn('', password.trim(), true);
       return mode === 'signIn' ? signIn(username, password) : signUp(username, password);
     },
-    onSuccess: result => {
+    onSuccess: (result, _, submitted) => {
+      if (submitted?.aborted) {
+        result?.choose?.cancel();
+        return;
+      }
       if (result?.choose) {
         clearPassword();
         if (navigation) navigation.push({ name: 'library', choice: result.choose, plex: false });
@@ -412,7 +418,8 @@ function Credentials({ step }: { step?: Extract<Step, { username: string }> }) {
       if (!apiKey && !(state.status === 'signIn' && state.server.protocol)) rememberUsername(serverUrl, username.trim());
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     },
-    onError: error => {
+    onError: (error, _, submitted) => {
+      if (submitted?.aborted) return;
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       if (error instanceof ApiError && error.code === 'invalid_code') clearCode();
       // The step is gone (too slow, or too many wrong codes): back to the password.
@@ -468,13 +475,24 @@ function Credentials({ step }: { step?: Extract<Step, { username: string }> }) {
     }
   };
 
-  if (choice) return <LibraryPicker choice={choice} server={server} onCancel={onCancel} changeServer={() => { choice.cancel(); changeServer(); }} />;
-  if (quick) return <QuickConnect onBack={() => setQuick(false)} onChoice={setChoice} />;
+  if (choice) return <LibraryPicker choice={choice} server={server} onCancel={onCancel}
+    onBack={() => { cancelLogin(); choice.cancel(); setChoice(null); }} changeServer={() => { choice.cancel(); changeServer(); }} />;
+  if (quick) return <QuickConnect onBack={() => { cancelLogin(); setQuick(false); }} onChoice={setChoice} />;
+  const backToSignIn = () => {
+    cancelLogin();
+    attempt.reset();
+    clearPassword();
+    clearCode();
+    setChallenge(null);
+    setApiKey(false);
+    setMode('signIn');
+  };
+  const back = passkey.isPending ? undefined : registering || apiKey ? backToSignIn : changeServer;
   if (challenge) {
     const submitCode = () => {
       if (code.trim() && !attempt.isPending) attempt.mutate();
     };
-    return <AuthPage onCancel={onCancel} title={titles.code} message={`Open your authenticator app and enter the code it shows for ${server.name}.`}>
+    return <AuthPage onCancel={onCancel} onBack={backToSignIn} title={titles.code} message={`Open your authenticator app and enter the code it shows for ${server.name}.`}>
       <AuthServer server={server} onChange={changeServer} />
       <AuthSection footer={error ?? 'You can also enter a recovery code.'} tone={error ? 'error' : 'note'}>
         <AuthField key="code" ref={codeField} kind="code" placeholder="Authentication code" value={code}
@@ -482,12 +500,7 @@ function Credentials({ step }: { step?: Extract<Step, { username: string }> }) {
       </AuthSection>
       <AuthSubmit title="Verify" busyTitle="Verifying…" busy={attempt.isPending} disabled={!code.trim()} onPress={submitCode} />
       {!ios && <AuthSection>
-        <AuthLink title={titles.backToSignIn} icon="chevron.backward" onPress={() => {
-          attempt.reset();
-          setChallenge(null);
-          clearCode();
-          clearPassword();
-        }} />
+        <AuthLink title={titles.backToSignIn} icon="chevron.backward" onPress={backToSignIn} />
       </AuthSection>}
     </AuthPage>;
   }
@@ -505,7 +518,7 @@ function Credentials({ step }: { step?: Extract<Step, { username: string }> }) {
   const unsavedNote = unsaved && <AuthSection><AuthNote text={unsavedSignIn} /></AuthSection>;
 
   if (passwordsOff) {
-    return <AuthPage onCancel={onCancel} title={titles.signIn} message={error ?? notice ?? (ssoButton || passkeyButton ? `Sign in to listen to ${server.name}.` : `Sign in to ${server.name} in your browser.`)}>
+    return <AuthPage onCancel={onCancel} onBack={back} title={titles.signIn} message={error ?? notice ?? (ssoButton || passkeyButton ? `Sign in to listen to ${server.name}.` : `Sign in to ${server.name} in your browser.`)}>
       <AuthServer server={server} onChange={changeServer} />
       {unsavedNote}
       {(passkeyButton || ssoButton) && <AuthActions>{passkeyButton}{ssoButton}</AuthActions>}
@@ -514,7 +527,7 @@ function Credentials({ step }: { step?: Extract<Step, { username: string }> }) {
 
   // Leave alternatives visible above the keyboard until the person chooses to type.
   const autoFocus = ios && !passkeyButton && !ssoButton && !canSignUp && server.protocol !== 'jellyfin' && server.protocol !== 'subsonic';
-  return <AuthPage onCancel={onCancel} title={registering ? titles.register : titles.signIn}
+  return <AuthPage onCancel={onCancel} onBack={back} title={registering ? titles.register : titles.signIn}
     message={registering
       ? server.newAccounts === 'approval'
         ? `Create an account on ${server.name}. An admin approves new accounts before they can listen.`
@@ -550,10 +563,11 @@ function Credentials({ step }: { step?: Extract<Step, { username: string }> }) {
     </AuthSection>}
     {server.protocol === 'subsonic' && <AuthSection>
       <AuthLink title={apiKey ? 'Use Username and Password' : 'Use an API Key'} icon="key" onPress={() => {
+        if (!navigation && apiKey) return backToSignIn();
         if (attempt.isPending) return;
         clearPassword();
         attempt.reset();
-        if (!navigation) setApiKey(!apiKey);
+        if (!navigation) setApiKey(true);
         else if (apiKey) navigation.pop();
         else navigation.push({ name: 'apiKey', username });
       }} />
@@ -561,13 +575,14 @@ function Credentials({ step }: { step?: Extract<Step, { username: string }> }) {
     {canSignUp && <AuthSection>
       <AuthLink title={registering ? titles.haveAccount : titles.registerLink}
         icon={registering ? 'person.crop.circle' : 'person.crop.circle.badge.plus'} onPress={() => {
+          if (!navigation && registering) return backToSignIn();
           if (attempt.isPending || sso.isPending || passkey.isPending) return;
           attempt.reset();
           passkey.reset();
           sso.reset();
           // A password typed to sign in is not one chosen for a new account.
           clearPassword();
-          if (!navigation) setMode(registering ? 'signIn' : 'signUp');
+          if (!navigation) setMode('signUp');
           else if (registering) navigation.pop();
           else navigation.push({ name: 'register', username });
         }} />

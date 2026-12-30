@@ -1,13 +1,13 @@
 import {
   AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artworkUrl, createInitialSession, isOtherContext, isTrackBlocked, playableIfUnblocked, queuedCount, randomSeed, refreshFetchedTracks, SessionClient, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
   LocalSessionTransport, sleepTimerChoices, sleepTimerLabel, splitSession,
-  type JamResult, type PlaybackNotice, type PlayerEngine, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice,
+  type CommandTracker, type JamResult, type PlaybackNotice, type PlayerEngine, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice,
 } from '@squirmy/client-core';
 import { createSocketTransport } from '@squirmy/client-core/socket';
 import { COMMAND_TRACK_LIMIT, queryKeys, QUEUE_LIMIT } from '@squirmy/contracts/runtime';
 import type {
   ClientDevice, DeviceInfo, JamInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, QueueMoveList, QueueSeed, SessionCommand, SleepTimer, SleepTimerRequest,
-  TrackSummary,
+  RepeatMode, TrackSummary,
 } from '@squirmy/contracts';
 import * as Network from 'expo-network';
 import { useQueryClient } from '@tanstack/react-query';
@@ -16,6 +16,7 @@ import {
 } from 'react';
 import { AppState, Platform } from 'react-native';
 import { useAccount, useAccountKey, useServerUrl, useSignedInApi, type Api } from './account/AccountProvider';
+import { PhoneSceneActive } from './phoneScene';
 import { cancelPendingPlay } from './library/pending';
 import { clientDevice } from './account/storage';
 import { atmosCapable, audioFormatsKey } from './audioFormats';
@@ -42,7 +43,7 @@ import {
   qualityFor, type PlaybackNetwork,
 } from './player/session';
 import { watchLoading, type LoadingPhase, type LoadingWatch } from './player/loading';
-import { backgroundHoldState, canCarPlayPlay } from './player/backgroundHold';
+import { backgroundHoldState, CarPlayResume } from './player/backgroundHold';
 import { createNoticeReporter } from './player/playbackNotices';
 import { PendingSeek } from './player/pendingSeek';
 import { nextClock, type Clock, type ClockReading } from './player/clock';
@@ -147,7 +148,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
     if (Platform.OS === 'android' && auth.status !== 'restoring' && !account) NativeAudio?.forgetMediaSession?.();
   }, [account, auth.status]);
   const serverUrl = useServerUrl();
-  const { socket, offline, setPlayingHere } = useRealtime();
+  const { socket, offline, setPlayingHere, holdOpen } = useRealtime();
   const tracks = useTrackStore();
   const downloads = useDownloadManager();
   const cache = useStreamingCache();
@@ -170,7 +171,11 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const adaptiveQuality = settings?.adaptiveQuality ?? true;
   // The format order picks which copy of an album plays, so a change resolves what is loaded again.
   const audioFormats = audioFormatsKey(settings?.audioFormats);
-  const [runtime, setRuntime] = useState<Runtime | null>(null);
+  // Cleanup runs after the new profile commits. Until its player opens, expose the
+  // idle snapshot and inert controls, never the previous session's player.
+  const [opened, setRuntime] = useState<(Runtime & { account: string; socket: typeof socket }) | null>(null);
+  const runtime = opened && opened.account === account && opened.socket === socket && opened.api.external === external
+    ? opened : null;
   const runtimeRef = useRef<Runtime | null>(null);
   runtimeRef.current = runtime;
   const stream = useRef({ qualityWifi, qualityCellular, adaptiveQuality, network: networkRef.current, audioFormats });
@@ -184,7 +189,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const next = mapType(type);
       if (next === networkRef.current) return;
       networkRef.current = next;
-      stream.current.network = next;
+      // The runtime compares against the previous settings object to detect a return to Wi-Fi.
+      stream.current = { ...stream.current, network: next };
       runtimeRef.current?.updateStreamQuality();
     };
     let active = true;
@@ -209,18 +215,38 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   // Only under CI's launch smoke test: starts the engine without a server.
   useEffect(runLaunchCheck, []);
 
-  // Tell iOS's remote command center about CarPlay as soon as an account is signed in,
-  // without waiting behind the realtime socket or native engine startup.
+  // Listen before enabling idle Play. This listener also bridges runtime replacements:
+  // a car can request Play before the socket, device identity or engine is ready.
+  const resume = useRef<CarPlayResume | null>(null);
   useEffect(() => {
-    if (!account) return;
-    const sync = () => { void NowPlaying?.setCarPlayConnected(getCarPlayState().connected); };
+    if (!account || !NowPlaying) return;
+    const request = new CarPlayResume(holdOpen, () => live.current.offline);
+    resume.current = request;
+    const idlePlay = NowPlaying.addListener('onIdlePlay', () => {
+      if (resume.current === request && live.current.account === account && getCarPlayState().connected) request.request();
+    });
+    let generation = getCarPlayState().generation;
+    const sync = () => {
+      const car = getCarPlayState();
+      if (!car.connected || generation !== car.generation) request.cancel();
+      generation = car.generation;
+      void NowPlaying?.setCarPlayConnected(car.connected);
+    };
     const stop = subscribeCarPlay(sync);
     sync();
     return () => {
       stop();
       void NowPlaying?.setCarPlayConnected(false);
+      idlePlay.remove();
+      request.cancel();
+      resume.current = null;
     };
-  }, [account]);
+  }, [account, holdOpen]);
+  const refreshCover = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    resume.current?.check();
+    if (!offline) refreshCover.current?.();
+  }, [offline]);
 
   // Pre-warm device identity and native engine startup in parallel while restoring or
   // waiting for the realtime socket, reusing the same promises once playback starts.
@@ -248,8 +274,13 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
     const closed = () => cancelled || live.current.account !== account;
     let teardown: (() => void) | undefined;
     // The engine starts off the JavaScript thread while the device id is read.
-    void warmRuntime().then(([device]) => {
+    void warmRuntime().then(async ([device]) => {
       if (closed()) return;
+      // Expo starts volume observation asynchronously. A local file can load before its first event.
+      if (SystemVolume?.refreshAvailability) {
+        await SystemVolume.refreshAvailability().catch(() => undefined);
+        if (closed()) return;
+      }
       const send = (command: SessionCommand) => client.dispatch(command);
       const engine = createPlayerEngine({
         onInterrupted: entryId => {
@@ -325,6 +356,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
             live.current.cache?.forget(trackIds);
             live.current.downloads?.recheck(trackIds);
           },
+          canPreload: id => playable.current?.fileAllowed(id) ?? false,
           resolvePlayback: async entry => {
             const connecting = client.getSnapshot().connection !== 'online';
             // Downloads and the streaming cache read their indexes off the JavaScript thread at
@@ -367,8 +399,6 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       // Seeks from the app and the lock screen alike: one made while the server fetches the song waits for it.
       const seeks = new PendingSeek(client);
 
-      // The lock screen shows the loaded entry; its summary may arrive after it starts.
-      let waitingForItem = false;
       // The entry and summary on the lock screen, to notice when that summary is replaced.
       let shown: { entryId: string; track: TrackSummary } | null = null;
       const trackOf = (entryId: string) => {
@@ -376,12 +406,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         const entry = findEntry({ ...session, ...queue }, entryId);
         return (entry && tracks.peek(entry.trackId, entry.albumId)) ?? (shown?.entryId === entryId ? shown.track : undefined);
       };
-      // CarPlay and the phone's player share metadata and remote commands. A car can ask
-      // for Play on connection even when this phone has yet to load an entry.
-      const ownsTransport = () => {
-        const { session } = client.getSnapshot();
-        return !getCarPlayState().connected || !session.activeDeviceId || session.activeDeviceId === device.id;
-      };
+      const carPlayResume = resume.current;
       const privateCovers = external && engine.androidNowPlaying ? new AndroidArtwork(() => nowPlaying.refresh()) : null;
       const coverUri = (track: TrackSummary): string | undefined => {
         const art = track.album?.artwork;
@@ -402,6 +427,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
 
       // A lock-screen or headset command supersedes a song still being looked up.
       const transport = (command: SessionCommand) => {
+        carPlayResume?.cancel();
         cancelPendingPlay(api);
         return send(command);
       };
@@ -409,27 +435,31 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         const { session, queue } = client.getSnapshot();
         const entry = findEntry({ ...session, ...queue }, entryId);
         const track = entry && tracks.get(entry.trackId, entry.albumId);
-        waitingForItem = !track;
         shown = track ? { entryId, track } : null;
         if (!track) return null;
         return describe(entry, track);
       }, {
+        snapshot: () => client.getSnapshot(),
+        carPlayConnected: () => getCarPlayState().connected,
+        onHide: () => {
+          shown = null;
+          privateCovers?.clear();
+        },
         onPlay: () => {
           const snapshot = client.getSnapshot();
           if (engine.androidNowPlaying) {
             if (snapshot.isActiveDevice || !snapshot.session.activeDeviceId) transport({ type: 'play', playHere: true });
             return;
           }
-          if (!getCarPlayState().connected) return transport({ type: 'play' });
-          // Resuming this phone (or an unowned session) can wake a parked or reconnecting socket.
-          if (canCarPlayPlay(snapshot, live.current.offline)) {
-            transport({ type: 'play', playHere: true });
-          }
+          if (getCarPlayState().connected) return carPlayResume?.request();
+          if (snapshot.isActiveDevice || !snapshot.session.activeDeviceId) transport({ type: 'play' });
         },
-        onPause: () => { if (ownsTransport()) transport({ type: 'pause' }); },
-        onNext: () => { if (ownsTransport()) transport({ type: 'next' }); },
-        onPrevious: () => { if (ownsTransport()) transport({ type: 'previous' }); },
-        onSeek: positionMs => { if (ownsTransport()) seeks.seek(positionMs); },
+        onPause: () => transport({ type: 'pause' }),
+        onNext: () => transport({ type: 'next' }),
+        onPrevious: () => transport({ type: 'previous' }),
+        onSeek: positionMs => seeks.seek(positionMs),
+        onShuffle: value => send({ type: 'setShuffle', value, seed: randomSeed() }),
+        onRepeat: value => send({ type: 'setRepeat', value }),
         favoriteFor: entryId => favoriteState(trackOf(entryId), likesRef.current),
         // The in-app heart's path: shown at once, sent (or queued offline), set back with a
         // failure on the heart if the server refuses. The app may be in the background; it still runs.
@@ -438,40 +468,10 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           if (track) live.current.setLiked('track', track.id, saved, track.title);
         },
       });
-      // The system's CarPlay template reads this from the same metadata as the lock screen.
-      let queuePosition = '';
-      const refreshQueuePosition = () => {
-        if (!getCarPlayState().connected || !shown) {
-          queuePosition = '';
-          return;
-        }
-        const { session, queue } = client.getSnapshot();
-        if (session.current?.id !== shown.entryId) return;
-        const index = queue.playedInCycle.length;
-        const count = index + queue.manual.length + queue.queue.length + 1;
-        const key = `${shown.entryId}:${index}:${count}`;
-        if (key === queuePosition) return;
-        queuePosition = key;
-        void NowPlaying?.setQueuePosition(index, count);
-      };
-      const followCarPlay = () => {
-        const { connected } = getCarPlayState();
-        if (!connected && queuePosition) void NowPlaying?.setQueuePosition(null, null);
-        refreshQueuePosition();
-      };
-      const stopCarPlay = subscribeCarPlay(followCarPlay);
-      followCarPlay();
-      const stopQueueMetadata = client.subscribe(refreshQueuePosition);
-      const stopQueueEngine = engine.subscribe(event => {
-        if (event.type !== 'status') return;
-        if (!event.status.entryId) queuePosition = '';
-        refreshQueuePosition();
-      });
       onLikes.current = nowPlaying.refreshFavorite;
       const stopWaiting = tracks.subscribe(() => {
-        if (waitingForItem) {
+        if (nowPlaying.waitingForItem) {
           nowPlaying.refresh();
-          refreshQueuePosition();
           return;
         }
         if (!shown) return;
@@ -487,7 +487,10 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       // preparing -> ready -> resolvePlayback -> load and retry gaps so iOS does not
       // deactivate AVAudioSession or suspend the backgrounded app (e.g. in CarPlay).
       let holdingAudioSession = false;
-      let holdingBackgroundTime = false;
+      let holdingBackgroundTime: string | null = null;
+      const expiration = NowPlaying?.addListener('onBackgroundTimeExpired', ({ entryId }) => {
+        if (holdingBackgroundTime === entryId) holdingBackgroundTime = null;
+      });
       const holdWhilePlaying = () => {
         const hold = backgroundHoldState(client.getSnapshot(), engine.getStatus());
         if (hold.audioSession !== holdingAudioSession) {
@@ -495,11 +498,15 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           engine.holdAudioSession(hold.audioSession);
         }
         nowPlaying.hold(hold.entryId);
-        if (hold.backgroundTime !== holdingBackgroundTime) {
-          holdingBackgroundTime = hold.backgroundTime;
-          void NowPlaying?.holdBackgroundTime(hold.backgroundTime);
+        const loadingEntry = hold.backgroundTime ? hold.entryId : null;
+        if (loadingEntry !== holdingBackgroundTime) {
+          holdingBackgroundTime = loadingEntry;
+          void NowPlaying?.holdBackgroundTime(loadingEntry);
         }
       };
+      const stopCarPlay = subscribeCarPlay(holdWhilePlaying);
+      // Retry a missed cover even when reconnecting did not replace the track summary.
+      refreshCover.current = () => { if (shown) nowPlaying.refresh(); };
       const stopHolding = client.subscribe(holdWhilePlaying);
       const stopHoldingEngine = engine.subscribe(holdWhilePlaying);
 
@@ -657,19 +664,21 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         subscribeEngine: listener => engine.subscribe(() => listener()),
       }) : undefined;
       client.start();
+      const stopResume = carPlayResume?.follow(client);
       if (saved && !live.current.offline) refreshCurrent();
       const stopRecent = android && followRecentSession(android, account, client, tracks, describe);
       followPlaying();
       holdWhilePlaying();
       setRuntime({
-        client, api, device, engine, loading, seeks, isOffline: () => live.current.offline, hasLocalFile, updateStreamQuality,
+        account, socket, client, api, device, engine, loading, seeks, isOffline: () => live.current.offline, hasLocalFile, updateStreamQuality,
         boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
         crossfade: engine.crossfade === true,
       });
       teardown = () => {
         // Saved for the account as it leaves (sign-out or a switch keeps what it saved), so
         // opening it again offline finds the queue as it was.
-        if (saveTimer !== undefined || external) save();
+        const leaving = client.getSnapshot();
+        if (saveTimer !== undefined || external || (leaving.isActiveDevice && leaving.session.playing)) save();
         stopFlushing();
         stopFollowing();
         stopFollowingEngine();
@@ -684,10 +693,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           holdingAudioSession = false;
           engine.holdAudioSession(false);
         }
-        if (holdingBackgroundTime) {
-          holdingBackgroundTime = false;
-          void NowPlaying?.holdBackgroundTime(false);
-        }
+        expiration?.remove();
+        if (holdingBackgroundTime) void NowPlaying?.holdBackgroundTime(null);
         stopAudioSession();
         stopOutput();
         onOffline.current = null;
@@ -699,8 +706,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         stopVolume();
         stopWaiting();
         stopCarPlay();
-        stopQueueMetadata();
-        stopQueueEngine();
+        refreshCover.current = null;
+        stopResume?.();
         stopRecent?.();
         stopVisualizer?.();
         android?.detachMediaSession();
@@ -715,7 +722,18 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       teardown?.();
       setRuntime(null);
     };
-  }, [account, external, queryClient, serverUrl, setPlayingHere, socket, warmRuntime]);
+  }, [account, external, holdOpen, queryClient, serverUrl, setPlayingHere, socket, warmRuntime]);
+
+  // Artist blocks and explicit settings can change without a download or queue update.
+  // DownloadsProvider keeps the viewer stable until its playback permissions change.
+  const viewer = availability?.viewer;
+  const previousViewer = useRef(viewer);
+  useEffect(() => {
+    if (viewer !== previousViewer.current) {
+      previousViewer.current = viewer;
+      runtime?.client.forgetPlayback();
+    }
+  }, [runtime, viewer]);
 
   // Where a track plays from changed: resolve entries again.
   useEffect(() => {
@@ -856,6 +874,7 @@ function createActions(runtime: Runtime | null, availability: AvailabilityRef) {
       runtime?.client.attach(options) ?? Promise.resolve({ ok: false, error: 'offline' }),
     toggleShuffle: () => send({ type: 'setShuffle', value: !session().shuffle, seed: randomSeed() }),
     cycleRepeat: () => send({ type: 'setRepeat', value: nextRepeat(session().repeat) }),
+    setRepeat: (value: RepeatMode) => send({ type: 'setRepeat', value }),
     toggleAutoplay: () => send({ type: 'setAutoplay', value: !session().autoplay }),
     /** Sets the session's sleep timer, which stops whichever device plays; null turns it off. */
     setSleepTimer: (timer: SleepTimerRequest | null) => send({ type: 'setSleepTimer', timer }),
@@ -1127,9 +1146,9 @@ export function useSessionSelection<T>(select: (snapshot: SessionClientSnapshot)
 
 /**
  * The session client for a request from outside the app (Siri, Shortcuts, a widget's button):
- * null until it runs. `settled` resolves true once every command made has reached the server
- * and, for `playback`, once the music sounds here or another device was told to play; false
- * if that took longer than `timeoutMs`.
+ * null until it runs. Online, `settled` waits for command acknowledgments. A playback
+ * request also needs the engine to start here or a playing session on another device.
+ * With `requireLocal`, only this device counts and a file can start before reconnect.
  */
 export function useSessionRuntime() {
   const runtime = useContext(RuntimeContext);
@@ -1139,35 +1158,55 @@ export function useSessionRuntime() {
     subscribe: (listener: () => void) => runtime.client.subscribe(listener),
     positionMs: () => runtime.seeks.position(),
     serverNow: () => runtime.client.serverNow(),
-    settled: (wait: 'command' | 'playback', timeoutMs: number) => settled(runtime, wait, timeoutMs),
+    trackCommands: () => runtime.client.trackCommands(),
+    settled: (wait: 'command' | 'playback', timeoutMs: number, options?: SettleOptions) => settled(runtime, wait, timeoutMs, options),
   }, [runtime]);
 }
 
 export type SettleRuntime = {
-  client: Pick<SessionClient, 'getSnapshot' | 'subscribe' | 'save'> & Partial<Pick<SessionClient, 'hasUnackedCommands' | 'onCommandSettled'>>;
+  client: Pick<SessionClient, 'getSnapshot' | 'subscribe' | 'save'>
+    & Partial<Pick<SessionClient, 'hasUnackedCommands' | 'onCommandSettled' | 'isDisposed' | 'isLoadingEntry'>>;
   engine: Pick<PlayerEngine, 'getStatus' | 'subscribe'>;
   loading: { subscribe: (listener: () => void) => () => void };
   isOffline: () => boolean;
 };
 
-export function settled(runtime: SettleRuntime, wait: 'command' | 'playback', timeoutMs: number): Promise<boolean> {
+export type SettleOptions = { requireLocal?: boolean; signal?: AbortSignal; commands?: CommandTracker };
+
+export function settled(
+  runtime: SettleRuntime,
+  wait: 'command' | 'playback',
+  timeoutMs: number,
+  { requireLocal, signal, commands }: SettleOptions = {},
+): Promise<boolean> {
   let sawErrorEntryId: string | null = null;
   const evaluate = (): 'wait' | 'done' | 'abort' => {
+    const commandStatus = commands?.status();
+    if (signal?.aborted || runtime.client.isDisposed?.() || commandStatus === 'failed' || commandStatus === 'idle') return 'abort';
     const { connection, session, isActiveDevice } = runtime.client.getSnapshot();
     const offline = runtime.isOffline();
-    if (offline && !isActiveDevice) return 'abort';
-    const offlineLocal = offline && isActiveDevice;
-    const hasUnacked = runtime.client.hasUnackedCommands
-      ? runtime.client.hasUnackedCommands()
-      : runtime.client.save().pending.some(pending => pending.ackVersion === null);
-    if (!offlineLocal && (connection !== 'online' || hasUnacked)) {
-      return 'wait';
+    if ((offline || requireLocal) && !isActiveDevice) return 'abort';
+    // An explicit local play can start from a file before the first socket hello.
+    const offlineLocal = isActiveDevice && (offline || (requireLocal && connection !== 'online'));
+    if (commandStatus === 'pending') {
+      if (!offlineLocal) return 'wait';
+    } else if (commandStatus === undefined) {
+      const hasUnacked = runtime.client.hasUnackedCommands
+        ? runtime.client.hasUnackedCommands()
+        : runtime.client.save().pending.some(pending => pending.ackVersion === null);
+      if (!offlineLocal && (connection !== 'online' || hasUnacked)) {
+        return 'wait';
+      }
     }
-    // Nothing to start (paused or empty), or another device plays it.
-    if (wait === 'command' || !session.playing || !isActiveDevice || !session.current) return 'done';
-    if (sawErrorEntryId !== null && sawErrorEntryId === session.current.id) return 'done';
+    if (wait === 'command') return 'done';
+    if (!session.playing || !session.current || session.current.state === 'failed' || session.current.blocked) return 'abort';
+    if (!isActiveDevice) return session.activeDeviceId ? 'done' : 'abort';
+    if (sawErrorEntryId === session.current.id) return 'abort';
     if (session.current.state !== 'ready' || session.stalled) return 'wait';
     const status = runtime.engine.getStatus();
+    if (status.entryId === session.current.id && status.state === 'error' && !runtime.client.isLoadingEntry?.(session.current.id)) {
+      return 'abort';
+    }
     return status.entryId === session.current.id && status.state === 'playing' ? 'done' : 'wait';
   };
   return new Promise(resolve => {
@@ -1185,7 +1224,9 @@ export function settled(runtime: SettleRuntime, wait: 'command' | 'playback', ti
       else if (outcome === 'abort') finish(false);
     };
     const timer = setTimeout(() => finish(false), timeoutMs);
+    signal?.addEventListener('abort', check);
     stops.push(
+      () => signal?.removeEventListener('abort', check),
       () => clearTimeout(timer),
       runtime.client.subscribe(check),
       ...(runtime.client.onCommandSettled ? [runtime.client.onCommandSettled(check)] : []),
@@ -1275,7 +1316,9 @@ const getAppActive = () => appActive;
 
 /** Whether the app is on screen (not in the background or the app switcher). */
 export function useAppActive(): boolean {
-  return useSyncExternalStore(subscribeAppActive, getAppActive, getAppActive);
+  const phone = useContext(PhoneSceneActive);
+  const app = useSyncExternalStore(subscribeAppActive, getAppActive, getAppActive);
+  return phone ?? app;
 }
 
 /**

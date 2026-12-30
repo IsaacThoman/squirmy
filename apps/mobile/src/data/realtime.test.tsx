@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { TrackStore } from '@squirmy/client-core';
 import { queryKeys, type EntityChange } from '@squirmy/contracts';
 import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
-import { act, useEffect } from 'react';
+import { act, useEffect, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCarPlayState, publishCarPlayState } from '../carplay/state';
@@ -96,6 +96,44 @@ describe('RealtimeProvider', () => {
     car(false, false);
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it.each(['squirmy', 'external'])('does not carry an offline %s connection into the first commit of another profile', async kind => {
+    const client = new QueryClient();
+    const root = createRoot(document.createElement('div'));
+    const reach = new HttpReach();
+    const commits: boolean[] = [];
+    const first = new Socket();
+    function Probe() {
+      const { offline } = useRealtime();
+      useLayoutEffect(() => { commits.push(offline); });
+      return null;
+    }
+    const render = async (token: string) => {
+      const external = kind === 'external' ? { kind: 'subsonic' } : undefined;
+      mocks.account.mockReturnValue({
+        state: { status: 'signedIn', server: { url: 'https://example.test', external }, token },
+        api: { auth: { me: vi.fn().mockResolvedValue({}) } }, reach,
+      });
+      mocks.io.mockReturnValue(token === 'first' ? first : new Socket());
+      await act(async () => root.render(<QueryClientProvider client={client}>
+        <RealtimeProvider><Probe /></RealtimeProvider>
+      </QueryClientProvider>));
+    };
+    try {
+      await render('first');
+      if (kind === 'external') await act(async () => { mocks.network({ isConnected: false }); });
+      else await act(async () => {
+        first.disconnect();
+        await vi.advanceTimersByTimeAsync(offlineTiming.afterMs);
+      });
+      expect(commits.at(-1)).toBe(true);
+      commits.length = 0;
+      await render('second');
+      expect(commits[0]).toBe(false);
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it('makes one cold CarPlay connection even if the network, app and an intent wake during the handshake', async () => {
