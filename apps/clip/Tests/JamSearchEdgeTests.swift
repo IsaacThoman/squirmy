@@ -16,6 +16,29 @@ struct JamSearchEdgeTests {
     return try JSONDecoder().decode(JamResults.self, from: JSONEncoder().encode(response))
   }
 
+  @Test("a late catalog ranking keeps refreshed hearts and checks only new rows")
+  func heartsDuringSearch() throws {
+    var page = makePage()
+    page.received(try makeResult([1], .pending), at: 0)
+    var hearts = JamSearchHeartState<String>()
+    let refreshed = TrackSummary(id: "1", title: "Earlier title", artistCredit: "Test", liked: true)
+    page.items = JamSearchLikes.merging([.track(refreshed)], into: page.items)
+    hearts.markChecked(page.items.map(\.id), target: "blue", revision: 4)
+
+    // The request predates the host's edit. Its ranking and metadata are useful,
+    // but the first song's heart has already been checked at the newer revision.
+    page.received(try makeResult([2, 1]), at: 0, libraryRevision: 4)
+    guard case .track(let first, _) = page.items.first else {
+      Issue.record("Expected the pending song to stay first")
+      return
+    }
+    #expect(first.id == "1")
+    #expect(first.liked)
+    #expect(first.title == "Track 1")
+    let pending = hearts.pending(in: page.items, target: "blue", revision: 4, originalRevision: page.revision)
+    #expect(pending.map(\.id) == ["track:2"])
+  }
+
   @Test("paginated catalog failure classifies as .more so bottom retry recovers infinite scroll")
   func paginatedCatalogFailure() throws {
     var page = makePage(.track)

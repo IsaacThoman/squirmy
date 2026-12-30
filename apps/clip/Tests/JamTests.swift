@@ -12,6 +12,27 @@ func invite(_ text: String = link) -> JamInvitation {
 
 @Suite("Listen Together invocation")
 struct InvocationTests {
+  @Test("rescanning an invitation after leaving opens a new remote, but a duplicate live activity keeps the current one")
+  func rescan() {
+    var invocation = JamInvocation()
+    invocation.open(invite())
+    let first = invocation.id
+    invocation.open(invite("\(link)/"))
+    #expect(invocation.id == first)
+
+    invocation.endedID = first
+    invocation.open(invite())
+    let second = invocation.id
+    #expect(second != first)
+    invocation.open(invite())
+    #expect(invocation.id == second)
+
+    let other = invite("https://second.example.test/jam/\(code)")
+    invocation.open(other)
+    #expect(invocation.id != second)
+    #expect(invocation.invitation == other)
+  }
+
   @Test("only associated HTTPS origins and one exact URL-safe code")
   func urls() {
     let target = invite("https://Music.Example.Test:443/jam/\(code)?ref=ignored#name")
@@ -86,6 +107,21 @@ struct InvocationTests {
     let punycode = try #require(JamInvitation(URL(string: "https://jam.squirmy.fm/s/music.xn--p1ai/\(code)"), domains: bridge))
     #expect(punycode.origin.absoluteString == "https://music.xn--p1ai")
     #expect(punycode.serverLabel == "music.xn--p1ai")
+  }
+
+  @Test("associated domains use the ASCII spelling for direct and bridged invitations", arguments: [
+    "music.xn--p1ai", "music.рф",
+  ])
+  func internationalLaunchHost(_ host: String) {
+    let domains = ["music.xn--p1ai"]
+    let direct = JamInvitation(URL(string: "https://\(host)/jam/\(code)"), domains: domains)
+    #expect(direct?.url.absoluteString == "https://music.xn--p1ai/jam/\(code)")
+    #expect(direct?.serverLabel == "music.xn--p1ai")
+
+    let bridged = JamInvitation(URL(string: "https://\(host)/s/music.example.test/\(code)"), domains: domains)
+    #expect(bridged?.invocationURL.absoluteString == "https://music.xn--p1ai/s/music.example.test/\(code)")
+    #expect(bridged?.url.absoluteString == link)
+    #expect(JamInvitation(URL(string: "https://other.\(host)/jam/\(code)"), domains: domains) == nil)
   }
 
   @Test("isPublicHostname rejects hex and octal IPv4 literals while allowing standard and punycode TLDs")

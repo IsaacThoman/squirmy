@@ -2,16 +2,16 @@ import SwiftUI
 
 @main
 struct SquirmyClipApp: App {
-  @State private var invitation: JamInvitation?
+  @State private var invocation = JamInvocation()
   @State private var settled = false
   @State private var invalidLink = false
-  @State private var invocation = UUID()
 
   var body: some Scene {
     WindowGroup {
       Group {
-        if let invitation {
-          RemoteView(invitation: invitation).id(invocation)
+        if let invitation = invocation.invitation {
+          RemoteView(invitation: invitation, onEnd: { [id = invocation.id] in invocation.endedID = id })
+            .id(invocation.id)
         } else if settled {
           if invalidLink {
             RemoteEmpty(title: "Link Unavailable", symbol: "person.2.slash",
@@ -27,13 +27,10 @@ struct SquirmyClipApp: App {
       .tint(.jamAccent)
       .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
         if let parsed = JamInvitation(activity.webpageURL) {
-          if invitation != parsed {
-            invitation = parsed
-            invocation = UUID()
-          }
+          invocation.open(parsed)
           invalidLink = false
           settled = true
-        } else if invitation == nil {
+        } else if invocation.invitation == nil {
           invalidLink = activity.webpageURL.map(Self.isMalformedJamLink) ?? false
           settled = true
         }
@@ -44,13 +41,13 @@ struct SquirmyClipApp: App {
         // Connection-option user activities arrive shortly after launch; keep a brief
         // grace window before falling back to the last saved session.
         try? await Task.sleep(for: .milliseconds(350))
-        guard !Task.isCancelled, !settled, invitation == nil else { return }
+        guard !Task.isCancelled, !settled, invocation.invitation == nil else { return }
         var url = JamMemory().lastURL
         #if targetEnvironment(simulator)
         url = JamInvitation.simulatorURL ?? url
         #endif
         if let parsed = JamInvitation(url) {
-          invitation = parsed
+          invocation.open(parsed)
           invalidLink = false
         } else if let url, Self.isMalformedJamLink(url) {
           invalidLink = true
