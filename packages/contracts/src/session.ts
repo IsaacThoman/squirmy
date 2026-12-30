@@ -246,6 +246,8 @@ export const SessionState = z.object({
   playbackRevision: PlaybackRevision.optional(),
   /** A transfer to the issuing device that established this playback revision. */
   lastTransferCommandId: z.string().min(1).max(64).optional(),
+  /** The owner controller command that established this playback revision. Absent for guest, server-origin, or scope-transition edits. */
+  lastPlaybackCommandId: z.string().min(1).max(64).optional(),
   /** Present while the session hosts a jam. See "Listen together". */
   jam: JamInfo.optional(),
 })
@@ -819,6 +821,8 @@ export const SessionHelloAck = z.object({
   supportsIfPlayback: z.boolean().optional(),
   /** The server also checks ifPlayback.revision and identifies transfers to the sending device. */
   supportsPlaybackRevision: z.boolean().optional(),
+  /** The server records SessionState.lastPlaybackCommandId for owner controller playback edits. */
+  supportsLastPlaybackCommandId: z.boolean().optional(),
   /** The server tracks SessionState.sleepTimerRevision and enforces CommandEnvelope.ifSleepTimerRevision. */
   supportsSleepTimerRevision: z.boolean().optional(),
   /** When this hello restarted a frozen clock, its anchor time before the output went away. */
