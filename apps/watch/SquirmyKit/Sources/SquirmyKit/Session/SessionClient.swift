@@ -1050,7 +1050,7 @@ public final class SessionClient {
   private func newCommandId() -> String {
     serial += 1
     let random = String(UInt32.random(in: 0..<UInt32.max), radix: 36).prefix(6)
-    return "\(String(Int(scheduler.now()), radix: 36))-\(random)-\(String(serial, radix: 36))"
+    return "\(String(Int64(scheduler.now()), radix: 36))-\(random)-\(String(serial, radix: 36))"
   }
 
   // MARK: Engine

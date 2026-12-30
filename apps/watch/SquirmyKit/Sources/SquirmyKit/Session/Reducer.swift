@@ -135,7 +135,8 @@ public func positionAt(_ session: Session, _ now: Double) -> Double {
 
 /// A random seed for `setShuffle` and `playTracks`.
 public func randomSeed() -> Int {
-  Int.random(in: 0..<(1 << 31))
+  // On arm64_32, the exclusive upper bound 2^31 would overflow Int.
+  Int.random(in: 0...Int(Int32.max))
 }
 
 /**
