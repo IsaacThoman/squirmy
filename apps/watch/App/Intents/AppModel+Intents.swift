@@ -98,6 +98,30 @@ extension AppModel {
     throw SquirmyIntentError.notFound
   }
 
+  /// Up to 500 liked songs for Siri/Shortcuts, matching the app's paged selection and offline downloads.
+  func likedSongsForIntent(on session: SessionClient) async throws -> [TrackSummary] {
+    try validateIntentSession(session)
+    let generation = accountGeneration
+    do {
+      let songs = try await loadLikedSongsForPlayback { [weak self] collected in
+        guard let self, self.accountGeneration == generation, self.session === session else { return false }
+        return collected.contains(where: self.canPlay)
+      }
+      try validateIntentSession(session)
+      guard generation == accountGeneration else { throw SquirmyIntentError.signedOut }
+      return songs
+    } catch let error as SquirmyIntentError {
+      throw error
+    } catch {
+      try Task.checkCancellation()
+      guard generation == accountGeneration, self.session === session else { throw SquirmyIntentError.signedOut }
+      let apiError = error.asAPIError
+      if apiError == .cancelled { throw CancellationError() }
+      if apiError.isUnauthorized { throw SquirmyIntentError.signedOut }
+      throw apiError.status == 404 ? SquirmyIntentError.notFound : SquirmyIntentError.server(apiError.userMessage)
+    }
+  }
+
   /// Where a new list plays, for Siri's answer: "on Living Room TV", or nothing for this watch.
   var intentDestination: String {
     guard !shouldPlayHere, let device = remoteDevice else { return "" }
