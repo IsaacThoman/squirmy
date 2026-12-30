@@ -76,6 +76,17 @@ function fixture(handle: Handler = () => undefined, credentials = auth) {
 }
 
 describe('Jellyfin accounts', () => {
+  it('carries cancellation through track, favorites and playlist reads', async () => {
+    const { catalog, userdata, calls, id } = fixture()
+    const signal = new AbortController().signal
+    const lists = await userdata.playlists!({}, { signal })
+    await userdata.playlist!(lists.items[0]!.id, { signal })
+    await catalog.track!(id('track', song.Id), {}, { signal })
+    const first = await userdata.likes!('track', { limit: 1 }, { signal })
+    if (first.nextCursor) await userdata.likes!('track', { cursor: first.nextCursor }, { signal })
+    for (const call of calls) expect(call.init.signal).toBe(signal)
+  })
+
   it('discovers only music libraries and keeps credentials out of URLs and account records', async () => {
     const { input, calls } = fixture()
     const result = await loginJellyfin(input)

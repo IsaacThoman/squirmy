@@ -61,6 +61,20 @@ function server(replies: Responses = {}) {
 }
 
 describe('Subsonic and OpenSubsonic accounts', () => {
+  it('carries cancellation through track, favorites and playlist reads', async () => {
+    const { catalog, userdata, calls, id } = server({ getStarred2: { starred2: { song: [song, { ...song, id: 'second' }] } } })
+    const signal = new AbortController().signal
+    const lists = await userdata.playlists!({}, { signal })
+    await userdata.playlist!(lists.items[0]!.id, { signal })
+    await catalog.track!(id('track', song.id), {}, { signal })
+    const first = await userdata.likes!('track', { limit: 1 }, { signal })
+    if (first.nextCursor) await userdata.likes!('track', { cursor: first.nextCursor }, { signal })
+    for (const call of calls) expect(call.init.signal).toBe(signal)
+    expect(calls.filter(call => call.method === 'getStarred2')).toHaveLength(1)
+    await userdata.likes!('track')
+    expect(calls.at(-1)?.init.signal).toBeUndefined()
+  })
+
   it('uses salted UTF-8 token auth, preserves a proxy prefix and learns permissions and libraries', async () => {
     const { input, calls } = server({
       getOpenSubsonicExtensions: { openSubsonicExtensions: [{ name: 'songLyrics', versions: [1, 2] }] },

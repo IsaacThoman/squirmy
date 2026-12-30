@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { db } from '../database/client.js'
 import { serverSettings } from '../database/schema.js'
 import { useTestDatabase } from '../test/database.js'
-import { drainJobs, enqueue, enqueueMany, getQueueStats, jobs, schedule, startJobs, stopJobs } from './index.js'
+import { countPendingJobs, drainJobs, enqueue, enqueueMany, getQueueStats, jobs, schedule, startJobs, stopJobs } from './index.js'
 
 describe('jobs', () => {
   useTestDatabase()
@@ -175,6 +175,52 @@ describe('jobs', () => {
     expect(record).toMatchObject({ name: 'test.record', active: 0 })
     expect(record!.failed).toBeGreaterThanOrEqual(1)
     expect(stats.find((queue) => queue.name === 'test.stately')).toEqual({ name: 'test.stately', queued: 0, active: 0, failed: 0 })
+  })
+
+  it('counts immediate and due jobs past transaction now() while ignoring deferred jobs', async () => {
+    const rollback = Symbol('rollback')
+    let baseline = -1
+    let inserted: { after_now: boolean; is_immediate: boolean }[] = []
+    let pending = -1
+
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`select now()`)
+      baseline = await countPendingJobs(['test.record'], tx)
+      const rows = await tx.execute<{ after_now: boolean; is_immediate: boolean }>(sql`
+        with ts as (select clock_timestamp() as after_tx_start)
+        insert into pgboss.job (id, name, state, data, created_on, start_after)
+        select gen_random_uuid(), 'test.record', 'created', row.data, row.created_on, row.start_after
+        from ts
+        cross join lateral (values
+          ('{"kind":"immediate"}'::jsonb, ts.after_tx_start, ts.after_tx_start),
+          ('{"kind":"due"}'::jsonb, ts.after_tx_start - interval '1 second', ts.after_tx_start),
+          ('{"kind":"deferred"}'::jsonb, ts.after_tx_start, ts.after_tx_start + interval '1 hour')
+        ) as row(data, created_on, start_after)
+        returning (start_after > now()) as after_now, (start_after <= created_on) as is_immediate`)
+      inserted = [...rows]
+      pending = await countPendingJobs(['test.record'], tx)
+      throw rollback
+    }).catch((error) => {
+      if (error !== rollback) throw error
+    })
+
+    expect(baseline).toBe(0)
+    expect(inserted).toEqual([
+      { after_now: true, is_immediate: true },
+      { after_now: true, is_immediate: false },
+      { after_now: true, is_immediate: false },
+    ])
+    expect(pending).toBe(2)
+  })
+
+  it('rejects when jobs stay pending past the drain timeout', async () => {
+    await enqueue('test.slow', { value: 'timeout' })
+    try {
+      await expect.poll(() => release, { timeout: 5000 }).toBeDefined()
+      await expect(drainJobs({ timeoutMs: 50 })).rejects.toThrow(/1 jobs still pending after 50 ms/)
+    } finally {
+      if (release) await finishSlowJob()
+    }
   })
 
   it('aborts active job signals immediately when stopping', async () => {

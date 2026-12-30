@@ -272,7 +272,7 @@ export async function isRequester(userId: string): Promise<boolean> {
  * `on_demand` only for a user who may have tracks fetched, and no explicit song for a user
  * who has explicit content off. Blocked artists are the caller's to check.
  */
-export const playable = (track: TrackSummary, requester: boolean, allowsExplicit: boolean) =>
+export const playable = (track: Pick<TrackSummary, 'availability' | 'explicit'>, requester: boolean, allowsExplicit: boolean) =>
   (track.availability === 'server' || track.availability === 'remote' || (track.availability === 'on_demand' && requester)) && (allowsExplicit || track.explicit !== true)
 
 /** Artists, album, year and genres of each recording, in the order given; missing ids are left out. */

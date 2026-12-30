@@ -164,6 +164,36 @@ describe('sleep timer arithmetic', () => {
     expect(sleepRemainingMs(unknown, 0)).toBeNull()
   })
 
+  it.each(['off', 'one'] as const)('fades at the last playable entry with only blocked songs left (repeat %s)', repeat => {
+    let session = run(playing(2), { type: 'setSleepTimer', timer: { kind: 'queue' } }, 0)
+    session = run(session, { type: 'setRepeat', value: repeat }, 0)
+    session = run(session, { type: 'enqueue', tracks: [seed(3, { durationMs: 0 })], placement: 'last' }, 0)
+    session = run(session, { type: 'setBlockedTracks', trackIds: [track(2), track(3)], blocked: true }, 0)
+    expect(sleepRemainingMs(session, 195_000)).toBe(5000)
+    expect(sleepFade(session, 195_000)).toBeCloseTo(0.5)
+    expect(run(session, { type: 'trackEnded', entryId: session.current!.id }, 200_000).playing).toBe(false)
+  })
+
+  it('does not count down or mute a blocked song left as current', () => {
+    let session = run(playing(1), { type: 'setAutoplay', value: false }, 0)
+    session = run(session, { type: 'setRepeat', value: 'one' }, 0)
+    session = run(session, { type: 'setSleepTimer', timer: { kind: 'queue' } }, 0)
+    session = run(session, { type: 'setBlockedTracks', trackIds: [track(1)], blocked: true }, 195_000)
+    expect(session).toMatchObject({ playing: false, current: { blocked: true } })
+    expect(sleepTimerLabel(session, 195_000)).toBe('End of queue')
+    const retry = run(session, { type: 'play' }, 196_000)
+    expect(sleepTimerAccessibilityLabel(retry, 196_000)).toBe('Sleep timer, end of queue')
+    expect(sleepFade(retry, 196_000)).toBe(1)
+  })
+
+  it('still counts a playable song behind a blocked one at the current playback rate', () => {
+    let session = run(playing(3), { type: 'setSleepTimer', timer: { kind: 'queue' } }, 0)
+    session = run(session, { type: 'setBlockedTracks', trackIds: [track(2)], blocked: true }, 0)
+    session = run(session, { type: 'setRate', rate: 2 }, 0)
+    expect(sleepRemainingMs(session, 95_000)).toBe(105_000)
+    expect(sleepFade(session, 95_000)).toBe(1)
+  })
+
   it('fades over the last seconds only', () => {
     const session = run(playing(), { type: 'setSleepTimer', timer: { kind: 'time', durationMs: MINUTE } }, 0)
     expect(sleepFade(session, 0)).toBe(1)

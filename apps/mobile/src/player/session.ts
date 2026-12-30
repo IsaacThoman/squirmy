@@ -256,16 +256,17 @@ export function hasNextPlayable(
 
 /**
  * Where playback goes offline when the current entry can't be streamed: the first
- * downloaded, ready entry that `next` would reach (Next in queue, the rest of the context,
- * then autoplay suggestions when autoplay is on). Null when there is none.
+ * allowed local file in play order. A file on this device need not wait for the server
+ * to prepare it. Repeat all wraps the context before autoplay.
  */
 export function nextDownloaded(
-  session: Pick<SessionState, 'autoplay'> & Pick<SessionQueue, 'manual' | 'queue' | 'autoplayQueue'>,
-  isDownloaded: (trackId: string) => boolean,
+  session: Pick<SessionState, 'autoplay' | 'repeat'> & Pick<SessionQueue, 'manual' | 'queue' | 'autoplayQueue' | 'playedInCycle'>,
+  hasLocalFile: (trackId: string) => boolean,
 ): QueueEntry | null {
-  const upcoming = [...session.manual, ...session.queue];
-  const candidates = session.autoplay ? [...upcoming, ...session.autoplayQueue] : upcoming;
-  return candidates.find(entry => entry.state === 'ready' && !entry.blocked && isDownloaded(entry.trackId)) ?? null;
+  const eligible = (entry: QueueEntry) => entry.state !== 'failed' && !entry.blocked && hasLocalFile(entry.trackId);
+  return session.manual.find(eligible) ?? session.queue.find(eligible)
+    ?? (session.repeat === 'all' ? session.playedInCycle.find(eligible) : null)
+    ?? (session.autoplay ? session.autoplayQueue.find(eligible) : null) ?? null;
 }
 
 export { MANUAL_QUEUE_TITLE, nextFromTitle, previousFromTitle } from '@squirmy/client-core';

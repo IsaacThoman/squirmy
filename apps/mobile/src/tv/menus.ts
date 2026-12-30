@@ -4,9 +4,10 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useNavigationContainerRef, useRouter } from 'expo-router';
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useAccount, useSignedInApi } from '../account/AccountProvider';
+import { cacheLifetime } from '../data/cache';
 import { useRealtime } from '../data/realtime';
 import { useViewer } from '../downloads/DownloadsProvider';
-import { useAlbumPlayer, useCollectionPlayer, usePinCollection } from '../library/collectionActions';
+import { useAlbumPlayer, useCollectionPlayer, useMixSnapshot, usePinCollection } from '../library/collectionActions';
 import type { RowAction } from '../library/BrowseControls';
 import { useCapabilities } from '../library/capabilities';
 import { useMixCommands } from '../library/useMixCommands';
@@ -119,14 +120,18 @@ export function useOpenPage() {
 export function useAddToPlaylist() {
   const playlists = usePlaylistActions();
   return (playlist: PlaylistSummary, tracks: readonly TrackSummary[], what: string) => {
+    if (!playlists.isCurrentSession()) return;
     playlists.add(playlist, tracks).then(
       ({ added, skipped }) => {
+        if (!playlists.isCurrentSession()) return;
         const message = added === 0 ? `“${playlist.name}” already has ${what}`
           : skipped ? `Added ${added} new ${added === 1 ? 'song' : 'songs'} to “${playlist.name}”`
           : `Added ${what} to “${playlist.name}”`;
         playbackStatus.report({ message });
       },
-      () => playbackStatus.report({ message: `Couldn’t add ${what} to “${playlist.name}”` }),
+      () => {
+        if (playlists.isCurrentSession()) playbackStatus.report({ message: `Couldn’t add ${what} to “${playlist.name}”` });
+      },
     );
   };
 }
@@ -147,7 +152,9 @@ export function useTrackMenu(
 ): { actions: MenuAction[]; onAction: (id: string) => void } {
   // The page the song is shown on is not offered again (Go to album on its own album page).
   const base = tvTrackActions(useTrackActions(track, options));
-  const playlists = useOwnPlaylists(options.playlists ?? true);
+  const canAdd = base.some(action => action.id === 'playlist');
+  const store = useContext(OwnPlaylistsContext);
+  const playlists = useOwnPlaylists(canAdd && (options.playlists ?? true));
   const open = useOpenPage();
   const add = useAddToPlaylist();
   const router = useRouter();
@@ -156,7 +163,9 @@ export function useTrackMenu(
     : action.id === 'credits' && track ? creditsSubmenu(track) : trackMenuEntry(action));
   const onAction = (id: string) => {
     if (!track) return;
-    const playlist = chosenPlaylist(id, playlists);
+    // The native menu can take focus before it sends the selection. The row has
+    // stopped following playlists by then, but the provider still has the latest list.
+    const playlist = canAdd && chosenPlaylist(id, store.get());
     if (playlist) return add(playlist, [track], `“${track.title}”`);
     const credited = chosenCredit(id, track);
     if (credited) return open('artist', credited);
@@ -184,12 +193,13 @@ export function useCollectionMenu() {
   const player = useCollectionPlayer();
   const mixCommands = useMixCommands();
   const open = useOpenPage();
+  const snapshot = useMixSnapshot(mixCommands.snapshot, id => open('playlist', id));
   const pin = usePinCollection();
   const add = useAddToPlaylist();
   const api = useSignedInApi();
   const queryClient = useQueryClient();
   // Read commands when they run. A pending request need not redraw all the tiles.
-  const current = { router, albumPlayer, player, mixCommands, open, pin, add, api, queryClient };
+  const current = { router, albumPlayer, player, mixCommands, snapshot, pin, add, api, queryClient };
   const live = useRef(current);
   live.current = current;
   return useCallback((item: Collection, playlists: readonly PlaylistSummary[] = noPlaylists) => {
@@ -207,7 +217,7 @@ export function useCollectionMenu() {
           const mix = { id: collection.key, name: collection.title };
           return {
             refresh: () => live.current.mixCommands.refresh(mix),
-            snapshot: () => live.current.mixCommands.snapshot(mix, id => live.current.open('playlist', id)),
+            snapshot: () => live.current.snapshot(collection),
           };
         },
       },
@@ -220,13 +230,17 @@ function addAlbum(item: Collection, playlist: PlaylistSummary, { api, queryClien
   api: ReturnType<typeof useSignedInApi>; queryClient: ReturnType<typeof useQueryClient>; add: ReturnType<typeof useAddToPlaylist>;
 }) {
   if (!api) return;
+  const current = cacheLifetime();
   void queryClient.ensureQueryData({ queryKey: queryKeys.album(item.key), queryFn: () => api.catalog.album(item.key) })
     .then(album => {
+      if (!current()) return;
       const tracks = album.discs.flatMap(disc => disc.tracks);
       if (!tracks.length) {
         playbackStatus.report({ message: `“${item.title}” has no songs yet` });
         return;
       }
       add(playlist, tracks, `“${item.title}”`);
-    }, () => playbackStatus.report({ message: `Couldn’t add “${item.title}” to “${playlist.name}”` }));
+    }, () => {
+      if (current()) playbackStatus.report({ message: `Couldn’t add “${item.title}” to “${playlist.name}”` });
+    });
 }

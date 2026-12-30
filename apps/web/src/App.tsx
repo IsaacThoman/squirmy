@@ -105,8 +105,8 @@ export function AppRoutes() {
             <Route path="/login" element={<FullScreenLoading><LoginPage /></FullScreenLoading>} />
             <Route path="/signup" element={<FullScreenLoading><SignupPage /></FullScreenLoading>} />
           </Route>
-          <Route path="/pair" element={<NativeOnly><FullScreenLoading><PairPage /></FullScreenLoading></NativeOnly>} />
           <Route element={<SignedInOnly pending={<FullScreenLoading><PendingPage /></FullScreenLoading>} />}>
+            <Route path="/pair" element={<NativeOnly><FullScreenLoading><PairPage /></FullScreenLoading></NativeOnly>} />
             <Route element={<ShellPage />}>
               <Route index element={<HomeRoute />} />
               <Route path="downloads" element={<Loading><DownloadsPage /></Loading>} />

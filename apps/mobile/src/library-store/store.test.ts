@@ -164,6 +164,55 @@ describe('LibraryStore', () => {
     store.stop();
   });
 
+  it('saves the replacement rows before a failed catch-up can retry from the new sequence', async () => {
+    const { api } = fakeApi([firstPage, secondPage]);
+    vi.mocked(api.changes)
+      .mockResolvedValueOnce(changes({ resync: true }))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(changes({ seq: '12' }));
+    const { storage, writes } = memoryStorage(index => index.addSnapshotPage(page({ seq: '1', library: library([]) })));
+    const store = new LibraryStore(api, storage, timings);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(store.index.seq).toBe('12');
+    expect(api.changes).toHaveBeenLastCalledWith({ since: '10', library: firstPage.library!.hash });
+    // Saving only the retry's delta would mark the empty library as up to date on relaunch.
+    expect(writes[0]).toEqual({ kind: 'replace', tracks: 2 });
+    expect(writes[1]).toMatchObject({ kind: 'save', dirty: { meta: true } });
+    store.stop();
+  });
+
+  it('retries a failed full replacement before saving incremental changes', async () => {
+    const { api } = fakeApi([firstPage, secondPage], [changes({ resync: true }), changes({ seq: '12' })]);
+    const { storage, writes } = memoryStorage(index => index.addSnapshotPage(page({ seq: '1', library: library([]) })));
+    vi.spyOn(storage, 'replace').mockImplementationOnce(async index => {
+      index.takeDirty();
+      throw new Error('database locked');
+    });
+    const store = new LibraryStore(api, storage, timings);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(storage.replace).toHaveBeenCalledTimes(2);
+    expect(writes).toEqual([{ kind: 'replace', tracks: 2 }]);
+    expect(store.index.seq).toBe('12');
+    store.stop();
+  });
+
+  it('includes an unsaved snapshot page in the next checkpoint after a write failure', async () => {
+    const { api } = fakeApi([firstPage, secondPage]);
+    const { storage, writes } = memoryStorage();
+    vi.spyOn(storage, 'save').mockRejectedValueOnce(new Error('database locked'));
+    const store = new LibraryStore(api, storage, timings);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(200);
+    const dirty = writes[0]!.dirty!;
+    expect(dirty.library).toBe(true);
+    expect(dirty.albums).toEqual(new Set([id('al1')]));
+    expect(dirty.playlists).toEqual(new Set([id('pl1')]));
+    expect(dirty.tracks).toEqual(new Set([syncTrackKey(one), syncTrackKey(two)]));
+    store.stop();
+  });
+
   it('still syncs when the socket opened before the saved rows were read', async () => {
     const { api, calls } = fakeApi([firstPage, secondPage]);
     const store = new LibraryStore(api, memoryStorage().storage, timings);

@@ -532,7 +532,8 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
   }
 
   public func publishMediaIntent(query: String?, mediaType: String?, mediaId: String?, shuffle: Bool?,
-                                 resume: Bool, resolve: Bool, completion: @escaping (Bool, [String: Any]?) -> Void) {
+                                 resume: Bool, resolve: Bool, placement: String? = nil, repeatMode: String? = nil,
+                                 libraryOnly: Bool = false, completion: @escaping (Bool, [String: Any]?) -> Void) {
     let id = UUID().uuidString
     let timeout: TimeInterval = 8
     var payload: [String: Any] = [
@@ -545,6 +546,9 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
     payload["mediaType"] = mediaType
     payload["mediaId"] = mediaId
     payload["shuffle"] = shuffle
+    payload["placement"] = placement
+    payload["repeatMode"] = repeatMode
+    payload["libraryOnly"] = libraryOnly
     mediaRequests[id] = MediaRequest(payload: payload, completion: completion)
     unreadMediaIds.append(id)
     emit?("onMediaIntent", payload)

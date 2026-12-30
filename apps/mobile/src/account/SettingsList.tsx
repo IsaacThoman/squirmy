@@ -120,7 +120,7 @@ export function RadioItem({ headline: label, supporting, selected, onPress, segm
   const headline = sentenceCase(label);
   const detail = supporting ? sentenceCase(supporting) : undefined;
   return <ListItem headline={headline} headlineLines={0} supporting={detail} supportingLines={0} segment={segment}
-    selected={selected} accessibilityRole="radio"
+    selected={selected} checked={selected} accessibilityRole="radio"
     accessibilityLabel={detail ? `${headline}, ${detail}` : headline}
     trailing={selected ? <Icon name="checkmark" size={22} color={colors.onSecondaryContainer} /> : undefined}
     onPress={() => {
@@ -154,7 +154,7 @@ export function SwitchItem({ headline: label, supporting, icon, value, onChange,
     trailing={<View importantForAccessibility="no-hide-descendants" pointerEvents="none">
       <Switch value={value} disabled={disabled} onValueChange={onChange} />
     </View>}
-    onPress={disabled ? undefined : toggle} />;
+    onPress={toggle} />;
 }
 
 /** A label and its value, read only (what is used, who is signed in). */

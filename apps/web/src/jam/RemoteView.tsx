@@ -55,6 +55,7 @@ function useGuestPlayer(remote: JamRemote, { session, volume, timing }: Snapshot
   const { history, previous } = useMemo(() => queueBehind(session.history, session.playedInCycle), [session.history, session.playedInCycle])
   const state = {
     ...session, current, volume, canSetRate: true, canSetSleepTimer: true, serverNow: remote.serverNow,
+    sleepTimerQueue: { current: entry, manual: session.manual, queue: session.queue },
     waiting: session.playing && (session.stalled || entry?.state === 'preparing'),
     manual: useHydratedQueue(tracks, session.manual, version),
     queue: useHydratedQueue(tracks, session.queue, version),
@@ -286,7 +287,7 @@ export function RemoteView({ remote }: { remote: JamRemote }) {
   )
   const nowPlaying = useNowPlayingStore(state)
   const failure = useSyncExternalStore(remote.libraryFailures.subscribe, remote.libraryFailures.latest)
-  useShortcuts(controls, remote.clock, session.current, snapshot.volume)
+  useShortcuts(controls, remote.clock, session.current)
   useDocumentTitle(track, state.playing)
   useEffect(() => remote.start(), [remote])
   return (

@@ -148,7 +148,7 @@ function UserPlaylistPage({ id }: { id: string }) {
   const remove = () => Alert.alert(`Delete “${data.name}”?`, 'This can’t be undone.', [
     { text: 'Cancel', style: 'cancel' },
     // The page waits for the server, so a refusal is told here, on the playlist still there.
-    { text: 'Delete playlist', style: 'destructive', onPress: () => void edits.remove(data.id).then(() => { if (mounted.current && router.canGoBack()) router.back(); }, () => undefined) },
+    { text: 'Delete playlist', style: 'destructive', onPress: () => void edits.remove(data.id).then(() => { if (mounted.current && edits.isCurrentSession() && router.canGoBack()) router.back(); }, () => undefined) },
   ]);
   // The ⋯ menu, as the phone's: queue the playlist (`playActions`), and for its owner delete it.
   const enqueue = (placement: 'next' | 'last') => {

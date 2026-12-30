@@ -177,7 +177,7 @@ index 10b64cf..74bc8e3 100644
      }
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt
 new file mode 100644
-index 0000000..deb6c7a
+index 0000000..e9e4252
 --- /dev/null
 +++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt
 @@ -0,0 +1,478 @@
@@ -378,7 +378,7 @@ index 0000000..deb6c7a
 +        stack.attachForPredictiveBack(below)
 +        // The screen beneath was attached after the top one: draw the top one above it.
 +        top.fragment.view?.bringToFront()
-+        val zoom = if (ScreenStackZoom.animationsEnabled()) ScreenStackZoom.geometry(top.screen, below.screen) else null
++        val zoom = if (ScreenStackZoom.animationsEnabled(top.screen)) ScreenStackZoom.geometry(top.screen, below.screen) else null
 +        if (zoom == null) below.fragment.view?.foreground = ColorDrawable(Color.BLACK).apply { alpha = 0 }
 +        gesture = Gesture(top, below, event.swipeEdge == BackEventCompat.EDGE_LEFT, event.touchY, zoom = zoom)
 +        progress(event)
@@ -661,10 +661,10 @@ index 0000000..deb6c7a
 +}
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt
 new file mode 100644
-index 0000000..a39c8b7
+index 0000000..d590112
 --- /dev/null
 +++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt
-@@ -0,0 +1,526 @@
+@@ -0,0 +1,534 @@
 +package com.swmansion.rnscreens.stack
 +
 +import android.animation.ValueAnimator
@@ -672,6 +672,8 @@ index 0000000..a39c8b7
 +import android.graphics.Outline
 +import android.graphics.RectF
 +import android.graphics.drawable.ColorDrawable
++import android.os.Build
++import android.provider.Settings
 +import android.view.View
 +import android.view.ViewGroup
 +import android.view.ViewOutlineProvider
@@ -861,7 +863,13 @@ index 0000000..a39c8b7
 +        released[page] = Release(geometry, at, peek)
 +    }
 +
-+    fun animationsEnabled() = ValueAnimator.areAnimatorsEnabled()
++    // Android 7 exposes the animator scale but not ValueAnimator.areAnimatorsEnabled().
++    fun animationsEnabled(view: View): Boolean =
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++            ValueAnimator.areAnimatorsEnabled()
++        } else {
++            Settings.Global.getFloat(view.context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
++        }
 +
 +    /**
 +     * Plans a push of `top` over `below`. Returns whether it zooms: the fragments' animations
@@ -871,7 +879,7 @@ index 0000000..a39c8b7
 +        top: ScreenStackFragmentWrapper,
 +        below: ScreenStackFragmentWrapper,
 +    ): Boolean {
-+        if (!animationsEnabled() || below.isTranslucent() || top.isTranslucent()) return false
++        if (!animationsEnabled(top.screen) || below.isTranslucent() || top.isTranslucent()) return false
 +        if (top.screen.stackPresentation != Screen.StackPresentation.PUSH) return false
 +        // A page being pushed is named afresh (a recycled screen view may remember another).
 +        pageKeys.remove(top.screen)
@@ -905,7 +913,7 @@ index 0000000..a39c8b7
 +        geometry: Geometry?,
 +        peek: Peek? = null,
 +    ): Boolean {
-+        if (!animationsEnabled() || below.isTranslucent() || top.isTranslucent()) return false
++        if (!animationsEnabled(top.screen) || below.isTranslucent() || top.isTranslucent()) return false
 +        if (top.screen.stackPresentation != Screen.StackPresentation.PUSH) return false
 +        val shape = geometry ?: geometry(top.screen, below.screen) ?: return false
 +        // From a gesture's pose the page still has all of the way into the tile to go.

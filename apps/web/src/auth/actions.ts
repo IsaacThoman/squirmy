@@ -25,6 +25,8 @@ export function useLogout(): () => void {
   const queryClient = useQueryClient()
   const external = useContext(ExternalSessionContext)
   const { mutate } = useMutation({
+    // Local sign-out must run even when Query has paused requests until reconnect.
+    networkMode: 'always',
     mutationFn: async () => {
       setSigningOut(true)
       // A 401 means the server has ended the session already.

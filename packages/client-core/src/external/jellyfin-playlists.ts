@@ -35,17 +35,17 @@ export function jellyfinPlaylists(client: JellyfinClient) {
 
   // CanDelete on a list is unreliable on some Jellyfin versions. Resolve the actual
   // playlist and the current user's item-edit permission before any destructive action.
-  async function metadata(playlistId: string) {
-    const item = await client.item(playlistId)
+  async function metadata(playlistId: string, opts?: CallOptions) {
+    const item = await client.item(playlistId, opts)
     if (item.Type !== 'Playlist' || item.Id !== remote(playlistId)) throw new ApiError(404, 'not_found', 'Playlist not found.')
     if (emby) return { result: summary(item), ids: undefined }
     const url = path(playlistId)
     const [data, edit] = await Promise.all([
-      request(url, details).catch(error => {
+      request(url, details, opts).catch(error => {
         if (error instanceof ApiError && (error.status === 404 || error.status === 403)) return null
         throw error
       }),
-      request(url + '/Users/' + encodeURIComponent(userId), permission).catch(error => {
+      request(url + '/Users/' + encodeURIComponent(userId), permission, opts).catch(error => {
         if (error instanceof ApiError && (error.status === 404 || error.status === 403)) return null
         throw error
       }),
@@ -54,11 +54,11 @@ export function jellyfinPlaylists(client: JellyfinClient) {
     return { result: summary(item), ids: data?.ItemIds }
   }
 
-  async function readPlaylist(playlistId: string, edit?: PlaylistEdit): Promise<{ detail: PlaylistDetail; slots: Map<string, string> }> {
+  async function readPlaylist(playlistId: string, opts?: CallOptions, edit?: PlaylistEdit): Promise<{ detail: PlaylistDetail; slots: Map<string, string> }> {
     const identify = synthetic.begin(playlistId)
     const [{ result }, data] = await Promise.all([
-      metadata(playlistId),
-      request(path(playlistId) + '/Items', itemResult, { query: { userId, fields: 'DateCreated,PlayAccess,ProviderIds', enableUserData: true } }),
+      metadata(playlistId, opts),
+      request(path(playlistId) + '/Items', itemResult, { ...opts, query: { userId, fields: 'DateCreated,PlayAccess,ProviderIds', enableUserData: true } }),
     ])
     // On Jellyfin 12 the PlaylistItemId can be the song ID, including for duplicates.
     const ids = !emby && data.Items.every(row => !row.PlaylistItemId || row.PlaylistItemId === row.Id)
@@ -85,7 +85,7 @@ export function jellyfinPlaylists(client: JellyfinClient) {
     return { detail, slots }
   }
 
-  const playlist = async (playlistId: string): Promise<PlaylistDetail> => (await readPlaylist(playlistId)).detail
+  const playlist = async (playlistId: string, opts?: CallOptions): Promise<PlaylistDetail> => (await readPlaylist(playlistId, opts)).detail
 
   function requireAccess(result: PlaylistSummary, ownerOnly = false) {
     if (result.ownerId !== localUserId && (ownerOnly || !result.collaboratorRole)) {
@@ -120,7 +120,7 @@ export function jellyfinPlaylists(client: JellyfinClient) {
     const { ItemIds: ids } = await request(path(current.id), details)
     if (!ids || ids.length !== current.items.length || current.items.some((i, n) => remote(i.track.id) !== ids[n])) throw stale()
     await request(path(current.id), z.unknown(), { method: 'POST', body: { Ids: items.map(i => remote(i.track.id)) } })
-    return (await readPlaylist(current.id, { order: items })).detail
+    return (await readPlaylist(current.id, undefined, { order: items })).detail
   }
 
   async function append(playlistId: string, additions: string[]) {
@@ -172,7 +172,7 @@ export function jellyfinPlaylists(client: JellyfinClient) {
   }
 
   const operations: Partial<ApiClient['userdata']> = {
-    playlists, playlist, createPlaylist, updatePlaylist,
+    playlists: (query, opts) => playlists(query, undefined, opts), playlist, createPlaylist, updatePlaylist,
     async deletePlaylist(playlistId) {
       requireAccess((await metadata(playlistId)).result, true)
       await request('/Items/' + encodeURIComponent(remote(playlistId)), z.unknown(), { method: 'DELETE' })
@@ -190,7 +190,7 @@ export function jellyfinPlaylists(client: JellyfinClient) {
         return [track]
       })
       await append(playlistId, additions)
-      return (await readPlaylist(playlistId, { added: additions })).detail
+      return (await readPlaylist(playlistId, undefined, { added: additions })).detail
     },
     async movePlaylistItem(playlistId, { itemId, toIndex, anchor, expectedSource }) {
       const { detail: current, slots } = await readPlaylist(playlistId)

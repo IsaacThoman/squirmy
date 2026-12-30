@@ -1,4 +1,4 @@
-import { type AwayDevice, deviceLabel, isOtherContext, listedDevices, playingOnText, readsUnavailable, reconnectingText, type DeviceLabel, type JamResult, type SessionMoveResult, type SessionOutage } from '@squirmy/client-core'
+import { type AwayDevice, deviceLabel, isOtherContext, listedDevices, playingOnText, readsUnavailable, reconnectingText, type DeviceLabel, type JamResult, type SessionMoveResult, type SessionOutage, type SleepView } from '@squirmy/client-core'
 import type { DeviceInfo, JamInfo, JamRequest, Lyrics, PlaybackContext, QueueEntry, QueueMoveList, RepeatMode, SignalPath, SleepTimer, SleepTimerRequest, TrackSummary } from '@squirmy/contracts'
 import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import { thisDeviceLabel } from '@/lib/device'
@@ -60,10 +60,12 @@ export type PlayerState = {
   outage?: SessionOutage | null
   /** What the playing device plays, as it plays it (client-core's `SessionClientSnapshot.signal`). Left out by fixtures. */
   signal?: SignalPath | null
-  /** The session's sleep timer, while one is set: it stops whichever device plays. */
   rate?: number
   canSetRate?: boolean
+  /** The session's sleep timer, while one is set: it stops whichever device plays. */
   sleepTimer?: SleepTimer
+  /** Includes songs whose summaries have not arrived for display. Fixtures use the displayed queue. */
+  sleepTimerQueue?: Pick<SleepView, 'current' | 'manual' | 'queue'>
   /** The session has connected, so the player offers a sleep timer. */
   canSetSleepTimer?: boolean
   /** The server's clock, which a sleep timer's end is told in. Left out by fixtures: this browser's. */
@@ -95,6 +97,8 @@ export type PlayerControls = {
   seek: (positionMs: number) => void
   /** Sets a device's volume; by default the device that plays. */
   setVolume: (volume: number, deviceId?: string) => void
+  /** Changes the playing device by five percentage points, including any unsent adjustment. */
+  stepVolume: (direction: 1 | -1) => void
   setShuffle: (value: boolean) => void
   cycleRepeat: () => void
   setAutoplay: (value: boolean) => void

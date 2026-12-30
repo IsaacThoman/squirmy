@@ -51,9 +51,9 @@ export function subsonicPlaylists(options: ExternalOptions, { call }: SubsonicAp
       .map(summary).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
 
-  async function detail(playlistId: string, edit?: PlaylistEdit): Promise<PlaylistDetail> {
+  async function detail(playlistId: string, opts?: CallOptions, edit?: PlaylistEdit): Promise<PlaylistDetail> {
     const identify = slots.begin(playlistId)
-    const data = await call('getPlaylist', { id: remote(playlistId) })
+    const data = await call('getPlaylist', { id: remote(playlistId) }, opts)
     const p = read(playlistDetail, data.playlist)
     const value = summary(p)
     if (value.id !== playlistId) throw changed()
@@ -97,7 +97,7 @@ export function subsonicPlaylists(options: ExternalOptions, { call }: SubsonicAp
     if (indices.length !== selected.size) throw changed()
     // All indices refer to the same revision. Remove from the end to keep them valid.
     await call('updatePlaylist', { playlistId: remote(current.id), songIndexToRemove: indices.reverse() })
-    return detail(current.id, { order })
+    return detail(current.id, undefined, { order })
   }
 
   async function removePlaylistItems(playlistId: string, itemIds: string[]) {
@@ -105,7 +105,7 @@ export function subsonicPlaylists(options: ExternalOptions, { call }: SubsonicAp
   }
 
   const methods: Partial<ApiClient['userdata']> = {
-    playlists: async query => pageOf(await all(), query),
+    playlists: async (query, opts) => pageOf(await all(opts), query),
     playlist: detail,
     async createPlaylist(body) {
       const created = await create(body.name)
@@ -128,7 +128,7 @@ export function subsonicPlaylists(options: ExternalOptions, { call }: SubsonicAp
         return [remote(trackId)]
       })
       if (additions.length) await call('updatePlaylist', { playlistId: remote(playlistId), songIdToAdd: additions })
-      return detail(playlistId, { added: additions })
+      return detail(playlistId, undefined, { added: additions })
     },
     removePlaylistItem: (playlistId, itemId) => removePlaylistItems(playlistId, [itemId]),
     async movePlaylistItem(playlistId, { itemId, toIndex, anchor, expectedSource }) {
@@ -142,7 +142,7 @@ export function subsonicPlaylists(options: ExternalOptions, { call }: SubsonicAp
       current.items.splice(target, 0, moved!)
       // A single overwrite is the protocol's atomic reordering operation.
       await call('createPlaylist', { playlistId: remote(playlistId), songId: current.items.map(item => remote(item.track.id)) })
-      return detail(playlistId, { order: current.items })
+      return detail(playlistId, undefined, { order: current.items })
     },
     async dedupePlaylist(playlistId) {
       const current = await detail(playlistId)

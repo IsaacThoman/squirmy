@@ -94,6 +94,19 @@ function Find-ISCC {
   return $null
 }
 
+function Find-7z {
+  $cmd = Get-Command 7z.exe -ErrorAction SilentlyContinue
+  if ($cmd) { return $cmd.Source }
+  $candidates = @(
+    (Join-Path $env:ProgramFiles "7-Zip\7z.exe"),
+    (Join-Path ${env:ProgramFiles(x86)} "7-Zip\7z.exe")
+  )
+  foreach ($cand in $candidates) {
+    if ($cand -and (Test-Path -LiteralPath $cand)) { return $cand }
+  }
+  return $null
+}
+
 function Verify-CodeSign {
   param(
     [Parameter(Mandatory = $true)][string]$SignTool,
@@ -245,7 +258,20 @@ try {
     $ZipPath = Join-Path $OutDir $ZipName
     if (Test-Path $ZipPath) { Remove-Item -LiteralPath $ZipPath -Force }
     Write-Host "Creating portable ZIP: $ZipPath"
-    Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -CompressionLevel Optimal
+    $SevenZip = Find-7z
+    if ($SevenZip) {
+      Push-Location $StageDir
+      try {
+        & $SevenZip a -tzip -mmt=on -mx=5 $ZipPath * | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+          throw "7z.exe failed with exit code $LASTEXITCODE"
+        }
+      } finally {
+        Pop-Location
+      }
+    } else {
+      Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -CompressionLevel Optimal
+    }
   }
 
   if (-not $SkipInstaller) {
