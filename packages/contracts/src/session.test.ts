@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { PlaybackDescriptor } from './playback.js'
-import { QueueEntry, QueueEntryRef, ServerEvent, SessionCommand, SessionHelloAck, SignalReport, VisualizerSync } from './session.js'
+import { CommandEnvelope, JamCommand, QueueEntry, QueueEntryRef, ServerEvent, SessionCommand, SessionHelloAck, SessionState, SignalReport, VisualizerSync } from './session.js'
 
 const id = '00000000-0000-4000-8000-000000000001'
 
@@ -37,9 +37,78 @@ describe('signal path', () => {
     const legacy = SessionHelloAck.parse(hello)
     expect(legacy.signal).toBeUndefined()
     expect(legacy.supportsIfPlayback).toBeUndefined()
+    expect(SessionHelloAck.parse({ ...hello, supportsIfPlayback: true }).supportsPlaybackRevision).toBeUndefined()
+    expect(legacy.supportsSleepTimerRevision).toBeUndefined()
     expect(legacy.restartedFromAnchorAt).toBeUndefined()
-    const updated = { ...hello, signal: { ...report, deviceId: 'tv' }, supportsIfPlayback: true, restartedFromAnchorAt: 0 }
-    expect(SessionHelloAck.parse(updated)).toMatchObject({ signal: { deviceId: 'tv' }, supportsIfPlayback: true, restartedFromAnchorAt: 0 })
+    const guards = { supportsIfPlayback: true, supportsPlaybackRevision: true, supportsSleepTimerRevision: true }
+    const updated = { ...hello, signal: { ...report, deviceId: 'tv' }, ...guards, restartedFromAnchorAt: 0 }
+    expect(SessionHelloAck.parse(updated)).toMatchObject({ signal: { deviceId: 'tv' }, ...guards, restartedFromAnchorAt: 0 })
+  })
+})
+
+describe('sleep timer revision contract', () => {
+  const baseState = {
+    current: null, playing: false, positionMs: 0, anchorAt: 0, stalled: false, activeDeviceId: null,
+    shuffle: false, repeat: 'off' as const, autoplay: true, context: null, fromManual: false, volumes: {},
+  }
+
+  it('allows optional sleepTimerRevision on SessionState while keeping SleepTimer unchanged', () => {
+    expect(SessionState.parse(baseState).sleepTimerRevision).toBeUndefined()
+    const withTimer = SessionState.parse({ ...baseState, sleepTimer: { kind: 'track' }, sleepTimerRevision: 'rev-1' })
+    expect(withTimer.sleepTimer).toEqual({ kind: 'track' })
+    expect(withTimer.sleepTimerRevision).toBe('rev-1')
+    expect(SessionState.safeParse({ ...baseState, sleepTimerRevision: '' }).success).toBe(false)
+    expect(SessionState.safeParse({ ...baseState, sleepTimerRevision: 'x'.repeat(65) }).success).toBe(false)
+  })
+
+  it('validates optional string or explicit null ifSleepTimerRevision on CommandEnvelope', () => {
+    const base = { commandId: 'cmd-1', command: { type: 'pause' as const } }
+    expect(CommandEnvelope.parse(base).ifSleepTimerRevision).toBeUndefined()
+    expect(CommandEnvelope.parse({ ...base, ifSleepTimerRevision: null }).ifSleepTimerRevision).toBeNull()
+    expect(CommandEnvelope.parse({ ...base, ifSleepTimerRevision: 'rev-1' }).ifSleepTimerRevision).toBe('rev-1')
+    expect(CommandEnvelope.parse({ ...base, ifSleepTimerRevision: 'r'.repeat(64) }).ifSleepTimerRevision).toBe('r'.repeat(64))
+    expect(CommandEnvelope.safeParse({ ...base, ifSleepTimerRevision: '' }).success).toBe(false)
+    expect(CommandEnvelope.safeParse({ ...base, ifSleepTimerRevision: 'r'.repeat(65) }).success).toBe(false)
+  })
+
+  it('validates optional playbackRevision on SessionState and ifPlayback.revision on CommandEnvelope', () => {
+    expect(SessionState.parse(baseState).playbackRevision).toBeUndefined()
+    expect(SessionState.parse({ ...baseState, playbackRevision: 'play-1' }).playbackRevision).toBe('play-1')
+    expect(SessionState.parse({ ...baseState, playbackRevision: 'p'.repeat(64) }).playbackRevision).toBe('p'.repeat(64))
+    expect(SessionState.safeParse({ ...baseState, playbackRevision: '' }).success).toBe(false)
+    expect(SessionState.safeParse({ ...baseState, playbackRevision: 'p'.repeat(65) }).success).toBe(false)
+
+    const base = { commandId: 'cmd-1', command: { type: 'pause' as const }, ifPlayback: { activeDeviceId: null, entryId: null } }
+    expect(CommandEnvelope.parse(base).ifPlayback?.revision).toBeUndefined()
+    expect(CommandEnvelope.parse({ ...base, ifPlayback: { ...base.ifPlayback, revision: null } }).ifPlayback?.revision).toBeNull()
+    expect(CommandEnvelope.parse({ ...base, ifPlayback: { ...base.ifPlayback, revision: 'play-1' } }).ifPlayback?.revision).toBe('play-1')
+    expect(CommandEnvelope.parse({ ...base, ifPlayback: { ...base.ifPlayback, revision: 'p'.repeat(64) } }).ifPlayback?.revision).toBe('p'.repeat(64))
+    expect(CommandEnvelope.safeParse({ ...base, ifPlayback: { ...base.ifPlayback, revision: '' } }).success).toBe(false)
+    expect(CommandEnvelope.safeParse({ ...base, ifPlayback: { ...base.ifPlayback, revision: 'p'.repeat(65) } }).success).toBe(false)
+  })
+})
+
+describe('sleep timer deadlines', () => {
+  it('keeps the optional deadline on timed requests and accepts older clients', () => {
+    const timer = { kind: 'time', durationMs: 900_000 }
+    const request = { type: 'setSleepTimer', timer }
+    expect(SessionCommand.parse(request)).toEqual(request)
+    const replay = { ...request, timer: { ...timer, endsAt: 1_800_000_900_000 } }
+    expect(SessionCommand.parse(replay)).toEqual(replay)
+    expect(JamCommand.safeParse(request).success).toBe(true)
+    expect(JamCommand.safeParse(replay).success).toBe(false)
+    const packet = { commandId: 'late', command: replay }
+    const ifPlayback = { activeDeviceId: 'phone', entryId: 'song', anchorAt: 10, positionMs: 0, playing: true }
+    expect(CommandEnvelope.safeParse({ ...packet, ifPlayback }).success).toBe(false)
+    expect(CommandEnvelope.safeParse({ ...packet, ifSleepTimerRevision: null }).success).toBe(false)
+    const guarded = { ...packet, ifSleepTimerRevision: null }
+    expect(CommandEnvelope.safeParse({ ...guarded, ifPlayback: { ...ifPlayback, trackId: id } }).success).toBe(false)
+    expect(CommandEnvelope.safeParse({ ...guarded, ifPlayback: { ...ifPlayback, revision: null } }).success).toBe(false)
+    expect(CommandEnvelope.safeParse({ ...guarded, ifPlayback: { ...ifPlayback, trackId: id, revision: 'p1' } }).success).toBe(true)
+    expect(CommandEnvelope.safeParse({ ...guarded, ifPlayback: { ...ifPlayback, entryId: null, revision: null } }).success).toBe(true)
+    for (const endsAt of [NaN, Infinity, -1, null, 'soon']) {
+      expect(SessionCommand.safeParse({ ...request, timer: { ...timer, endsAt } }).success).toBe(false)
+    }
   })
 })
 

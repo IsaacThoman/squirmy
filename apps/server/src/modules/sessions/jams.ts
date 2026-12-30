@@ -88,7 +88,12 @@ type Clock = {
   now: () => number
   timers: { set: (callback: () => void, ms: number) => unknown; clear: (handle: unknown) => void }
 }
-type Update = (record: SessionRecord, jam: JamInfo | null, output?: string) => void
+type Update = (
+  record: SessionRecord,
+  jam: JamInfo | null,
+  output?: string,
+  options?: { preservePlayback?: boolean },
+) => void
 type Room = {
   record: SessionRecord
   /** Opaque key for participant credentials. Independent of the rotating invitation. */
@@ -508,7 +513,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
   }
 
   /** Reattach only the output the host last chose, and leave it paused after grace. */
-  function presence(record: SessionRecord, deviceId: string) {
+  function presence(record: SessionRecord, deviceId: string, options?: { preservePlayback?: boolean }) {
     const room = byHost.get(record.userId)
     if (!room || room.record !== record) return
     const { activeDeviceId, jam } = record.session
@@ -520,7 +525,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
         wake(room, clock.now())
       }
     } else if (jam && !activeDeviceId && room.lastOutput === deviceId && connectedDevice(record.userId, deviceId)?.canPlay) {
-      update(record, jam, deviceId)
+      update(record, jam, deviceId, options?.preservePlayback ? { preservePlayback: true } : undefined)
     }
   }
 
