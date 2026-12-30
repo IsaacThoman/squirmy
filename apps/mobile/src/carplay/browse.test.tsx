@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { ApiError, type Viewer } from '@squirmy/client-core';
 import type { AlbumDetail, AlbumSummary, ArtistDetail, HomeResponse, LibraryItem, MixDetail, PlaylistDetail, TrackSummary } from '@squirmy/contracts';
-import { queryKeys } from '@squirmy/contracts/runtime';
+import { queryKeys, syncTrackKey } from '@squirmy/contracts/runtime';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { canPlay, type CollectionRow } from '../downloads/model';
+import { LibraryIndex } from '../library-store/model';
 import { useCarPlayBrowse, useCarPlayQueue } from './browse';
 import type { BrowsePage, BrowseRoute, CarPlayLimits } from './templates';
 
@@ -44,6 +45,7 @@ const liked350 = Array.from({ length: 350 }, (_, index) => makeTrack(index + 1))
 const fake = vi.hoisted(() => ({
   offline: false,
   storeLoaded: true,
+  index: undefined as LibraryIndex | undefined,
   external: false,
   viewer: null as Viewer | null,
   api: { userdata: { likes: vi.fn() } },
@@ -87,6 +89,7 @@ const fakeStore = {
     currentTrack: (track: TrackSummary) => fake.saved.get(track.id) ?? track,
     recording: (id: string) => fake.saved.get(id),
     tracks: new Map(),
+    albums: new Map<string, AlbumSummary>(),
     get loaded() { return fake.storeLoaded; },
     album: (id: string) => (id === 'a1' ? fake.album ?? storedAlbum : undefined),
     playlist: (id: string) => (id === 'p1' ? storedPlaylist : undefined),
@@ -132,7 +135,7 @@ vi.mock('../account/AccountProvider', () => ({
   useWantlistEnabled: () => false,
 }));
 vi.mock('../library-store/hooks', () => ({
-  useLibraryStore: () => fake.external ? null : fakeStore,
+  useLibraryStore: () => fake.external ? null : fake.index ? { ...fakeStore, index: fake.index } : fakeStore,
 }));
 vi.mock('../library/capabilities', () => ({
   useCapabilities: () => ({ customMixes: !fake.external, external: fake.external }),
@@ -206,6 +209,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   fake.offline = false;
   fake.storeLoaded = true;
+  fake.index = undefined;
   fake.external = false;
   fake.viewer = null;
   fake.home = { sections: [] };
@@ -545,13 +549,39 @@ describe('CarPlay cached and live pages', () => {
 
   it('applies saved album credits to a release found through a cached guest song', () => {
     fake.offline = true;
+    fake.storeLoaded = false;
     fake.viewer = { role: 'member', canAcquire: false, blockedArtistIds: ['ar1'] };
     fake.streamed = [{ ...makeTrack(1), artists: [{ id: 'guest', name: 'Guest' }] }];
-    fake.album = { ...storedAlbum, discs: [{ disc: 1, title: null, tracks: fake.streamed }] };
+    const view = browse();
+    view.client.setQueryData(queryKeys.album('a1'), storedAlbum);
+    view.show({ type: 'artist', id: 'guest', title: 'Guest' });
+    expect(rows(view.page).find(row => row.id === 'album:a1')?.detail).toBe('Artist blocked');
+    expect(view.page.actions['album:a1']).toBeUndefined();
+  });
+
+  it.each(['streamed', 'downloaded'] as const)('uses indexed album credits before all tracks sync for a %s guest song', source => {
+    fake.offline = true;
+    fake.viewer = { role: 'member', canAcquire: false, blockedArtistIds: ['ar1'] };
+    const guest = { ...makeTrack(1), artists: [{ id: 'guest', name: 'Guest' }] };
+    fake[source] = [guest];
+    const index = new LibraryIndex();
+    index.loaded = true;
+    index.snapshotCursor = 'next-page';
+    index.tracks.set(syncTrackKey(guest), guest);
+    index.albums.set('a1', {
+      ...storedAlbum,
+      discs: [{ disc: 1, title: null, tracks: [guest, makeTrack(2)].map(track => ({ key: syncTrackKey(track), position: track.position })) }],
+    });
+    expect(index.album('a1')).toBeUndefined();
+    fake.index = index;
+    if (source === 'downloaded') {
+      fake.collections = [{ ...collection('album', [guest]), album: { ...storedAlbum, artists: guest.artists } }];
+    }
     const view = browse();
     view.show({ type: 'artist', id: 'guest', title: 'Guest' });
     expect(rows(view.page).find(row => row.id === 'album:a1')?.detail).toBe('Artist blocked');
     expect(view.page.actions['album:a1']).toBeUndefined();
+    if (source === 'downloaded') expect(view.tabs[2]!.actions['downloaded:album:a1']).toBeUndefined();
   });
 
   it('reconciles downloaded metadata before checking blocks, explicit restrictions and collection playability', () => {

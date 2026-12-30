@@ -85,14 +85,15 @@ function queryMessage(header: Pick<BrowsePage['list'], 'id' | 'title' | 'tabIcon
   return page;
 }
 
-function downloadedCollection(row: CollectionRow, count: number): DownloadCollection[] {
+function downloadedCollection(row: CollectionRow, count: number, albums?: ReadonlyMap<string, AlbumSummary>): DownloadCollection[] {
   let route: DownloadCollection['route'];
   if (row.kind === 'album' && row.album) route = { type: 'album', id: row.album.id, title: row.title, downloaded: true };
   else if (row.kind === 'playlist' && row.playlist) route = { type: 'playlist', id: row.playlist.id, title: row.title, downloaded: true };
   else if (row.kind === 'liked') route = { type: 'liked', title: row.title, downloaded: true };
   else return [];
   const detail = row.kind === 'album' && row.subtitle ? `${row.subtitle} · ${plural(count, 'song')}` : plural(count, 'song');
-  return [{ route, detail, artwork: row.artworks[0], album: row.album ?? undefined }];
+  const album = row.album ? albums?.get(row.album.id) ?? row.album : undefined;
+  return [{ route, detail, artwork: row.artworks[0], album }];
 }
 
 function sortByAlbumOrder(tracks: TrackSummary[], albumId: string): TrackSummary[] {
@@ -265,6 +266,8 @@ export function useCarPlayBrowse({
   }, [manager, observing]);
   // Subscribe to state changes only (not 4 Hz download progress ticks).
   const downloads = useSyncExternalStore(observing && manager ? manager.subscribeState : noSubscription, downloadSnapshot);
+  // Credits arrive with the album row, even when a missing song prevents composing its detail page.
+  const indexedAlbums = store?.index.loaded ? store.index.albums : undefined;
   const local = useMemo(() => {
     const downloadedTracks = observing && manager ? manager.tracks().filter(track => availability.downloaded(track.id)).map(currentTrack) : [];
     const keptTracks = offline && observing ? uniqueTracks([...downloadedTracks, ...(cache?.tracks().map(currentTrack) ?? [])]) : emptyTracks;
@@ -286,7 +289,7 @@ export function useCarPlayBrowse({
       if (row.trackIds.some(id => playableDownloadedIds.has(id))) playableDownloads.add(row.id);
     }
     const sortedCollections = collections
-      .flatMap(({ row, count }) => downloadedCollection(row, count))
+      .flatMap(({ row, count }) => downloadedCollection(row, count, indexedAlbums))
       .sort((a, b) => a.route.title.localeCompare(b.route.title));
     const sortedDownloadedTracks = downloadedTracks.slice().sort((a, b) => a.title.localeCompare(b.title));
     return {
@@ -298,7 +301,7 @@ export function useCarPlayBrowse({
       sortedCollections,
       playableDownloads,
     };
-  }, [availability, cache, currentTrack, downloads, manager, observing, offline]);
+  }, [availability, cache, currentTrack, downloads, indexedAlbums, manager, observing, offline]);
 
   const savedMix = useCallback((target: Extract<BrowseRoute, { type: 'mix' }>): MixDetail | undefined => {
     const cached = (store?.index.loaded ? store.index.mix(target.id) : undefined)
@@ -488,12 +491,15 @@ export function useCarPlayBrowse({
         for (const { album } of localTracks) {
           if (!album || listed.has(album.id)) continue;
           listed.add(album.id);
-          albums.push(manager?.collectionRow(albumCollectionId(album.id))?.album ?? album);
+          albums.push(indexedAlbums?.get(album.id) ?? manager?.collectionRow(albumCollectionId(album.id))?.album ?? album);
         }
         if (data?.detailPending && !albums.length && !topTracks.length && online) {
           return initial ? loadingPage(target) : messagePage(header, 'Songs are loading…', undefined, async () => { await artist.refetch(); });
         }
-        return artistPage(target, { id: data?.id ?? target.id, name: data?.name ?? target.title, albums, topTracks, savedAlbum }, ui, cursor);
+        return artistPage(target, {
+          id: data?.id ?? target.id, name: data?.name ?? target.title, albums, topTracks,
+          savedAlbum: id => peekSavedPage<AlbumDetail>(client, queryKeys.album(id)),
+        }, ui, cursor);
       }
       case 'mix': {
         const activeMix = usePresetRoute ? presetMix : useArtistMixRoute ? artistMix : mix;
