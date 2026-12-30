@@ -639,6 +639,149 @@ describe('sessions', () => {
     expect(hello.restartedFromAnchorAt).toBe(edit === 'seek' ? undefined : started.anchorAt)
   })
 
+  it.each([
+    { name: 'remote seek(23s)', action: 'seek23' as const, expectedMs: 23_100 },
+    { name: 'same-position seek(0)', action: 'seek0' as const, expectedMs: 100 },
+    { name: 'remote seek(23s) then owner setRate', action: 'seekThenOwnerRate' as const, expectedMs: 23_125 },
+    { name: 'remote seek(23s) then guest setRate', action: 'seekThenGuestRate' as const, expectedMs: 23_125 },
+    { name: 'guest jam seek(23s)', action: 'guestSeek23' as const, expectedMs: 23_100 },
+  ])('rejects stale hello.playing.revision on within-grace reconnect after $name', async ({ action, expectedMs }) => {
+    manualTimers()
+    const clock = stoppedClock()
+    const phone = await device('stale-hello-phone')
+    const web = await device('stale-hello-web')
+    await phone.send(playAlbum())
+    const started = await web.state(1)
+    const entryId = started.current!.id
+    const staleRev = started.playbackRevision!
+
+    let guest: ReturnType<typeof remotes.guestFor> | undefined
+    if (action === 'seekThenGuestRate' || action === 'guestSeek23') {
+      expect((await phone.socket.emitWithAck('session:jam', { action: 'start' })).ok).toBe(true)
+      const joined = await remotes.join({ token: remotes.tokenForHost(user.id), name: 'Guest' })
+      guest = remotes.guestFor(joined.guestToken)
+    }
+
+    clock.advance(4_000)
+    if (action === 'seek23' || action === 'seekThenOwnerRate' || action === 'seekThenGuestRate') {
+      await web.send({ type: 'seek', positionMs: 23_000 })
+      if (action === 'seekThenOwnerRate') await web.send({ type: 'setRate', rate: 1.25 })
+      if (action === 'seekThenGuestRate') {
+        expect(await guestCommand(guest!, { commandId: 'guest-rate', command: { type: 'setRate', rate: 1.25 } })).toMatchObject({ ok: true })
+      }
+    } else if (action === 'seek0') {
+      await web.send({ type: 'seek', positionMs: 0 })
+    } else if (action === 'guestSeek23') {
+      expect(await guestCommand(guest!, { commandId: 'guest-seek', command: { type: 'seek', positionMs: 23_000 } })).toMatchObject({ ok: true })
+    }
+
+    clock.advance(100)
+    phone.socket.disconnect()
+    await eventually(() => getSnapshot(user.id), snapshot => expect(snapshot.state).toMatchObject({
+      stalled: true, positionMs: expectedMs,
+    }))
+
+    clock.advance(3_000)
+    const hello = await (await open(phone.deviceId)).hello(true, true, {
+      entryId, positionMs: 7_100, at: clock.now(), revision: staleRev,
+    })
+    expect(hello.playheadChanged).toBe(true)
+    expect(hello.snapshot.state).toMatchObject({
+      activeDeviceId: phone.deviceId, playing: true, stalled: false, positionMs: expectedMs, anchorAt: clock.now(),
+    })
+  })
+
+  it('accepts hello.playing.revision across clean disconnects, repeated owner/guest setRate, server restart, and legacy clients/sessions', async () => {
+    manualTimers()
+    const clock = stoppedClock()
+    const phone = await device('rate-hello-phone')
+    const web = await device('rate-hello-web')
+    await phone.send(playAlbum())
+    const started = await web.state(1)
+    const entryId = started.current!.id
+    const rev1 = started.playbackRevision!
+
+    // Clean reconnect with matching revision + non-playback edit advances without rewind.
+    clock.advance(2_000)
+    await web.send({ type: 'setRepeat', value: 'all' })
+    phone.socket.disconnect()
+    await eventually(() => getSnapshot(user.id), snapshot => expect(snapshot.state.stalled).toBe(true))
+    clock.advance(3_000)
+    const cleanHello = await (await open(phone.deviceId)).hello(true, true, {
+      entryId, positionMs: 5_000, at: clock.now(), revision: rev1,
+    })
+    expect(cleanHello.snapshot.state).toMatchObject({ stalled: false, positionMs: 5_000, repeat: 'all' })
+
+    // A guest and an owner both change speed. Neither changes where the player is.
+    expect((await sockets.at(-1)!.emitWithAck('session:jam', { action: 'start' })).ok).toBe(true)
+    const joined = await remotes.join({ token: remotes.tokenForHost(user.id), name: 'Guest' })
+    const guest = remotes.guestFor(joined.guestToken)
+    await web.send({ type: 'setRate', rate: 1.25 })
+    expect((await getSnapshot(user.id)).state.playheadRevision).toBe(rev1)
+    expect(await guestCommand(guest, { commandId: 'guest-rate', command: { type: 'setRate', rate: 2 } })).toMatchObject({ ok: true })
+    expect((await getSnapshot(user.id)).state).toMatchObject({ rate: 2, playheadRevision: rev1 })
+
+    // A fresh server has no in-memory history of the speed changes.
+    await sessionsModule.stop!()
+    sockets.at(-1)!.disconnect()
+    await eventually(() => web.lastDevices()?.map((item) => item.id), (ids) => expect(ids).toEqual([web.deviceId]))
+    const reloaded = await getSnapshot(user.id)
+    expect(reloaded.state).toMatchObject({ stalled: true, playheadRevision: rev1 })
+    clock.advance(2_000)
+    const afterRestart = await (await open(phone.deviceId)).hello(true, true, {
+      entryId, positionMs: 7_000, at: clock.now(), revision: rev1,
+    })
+    expect(afterRestart.playheadChanged).toBeUndefined()
+    expect(afterRestart.snapshot.state).toMatchObject({ stalled: false, positionMs: 7_000, rate: 2 })
+
+    // Legacy client omitting playing.revision keeps existing advance behavior even after a remote seek.
+    await web.send({ type: 'seek', positionMs: 23_000 })
+    expect((await getSnapshot(user.id)).state.playheadRevision).toBeUndefined()
+    sockets.at(-1)!.disconnect()
+    await eventually(() => getSnapshot(user.id), snapshot => expect(snapshot.state).toMatchObject({ stalled: true, positionMs: 23_000 }))
+    clock.advance(1_000)
+    const legacyClientHello = await (await open(phone.deviceId)).hello(true, true, {
+      entryId, positionMs: 14_000, at: clock.now(),
+    })
+    expect(legacyClientHello.snapshot.state).toMatchObject({ stalled: false, positionMs: 14_000 })
+  })
+
+  it.each(['clean', 'timer', 'seek'] as const)('handles hello.playing.revision: null on a legacy pre-revision session (%s)', async mode => {
+    manualTimers()
+    const clock = stoppedClock()
+    const phone = await device('legacy-null-phone')
+    await phone.send(playAlbum())
+    await phone.state(1)
+    await sessionsModule.stop!()
+    const [row] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+    const raw = row!.state as { state: Record<string, unknown> }
+    const { playbackRevision: _dropped, ...state } = raw.state
+    await db.update(playbackSessions).set({ state: { ...raw, state } }).where(eq(playbackSessions.userId, user.id))
+
+    const started = (await getSnapshot(user.id)).state
+    const entryId = started.current!.id
+    expect(started.playbackRevision).toBeUndefined()
+    const web = await device('legacy-null-web')
+    clock.advance(1_000)
+    if (mode === 'timer') {
+      await web.send({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: 300_000 } })
+      await sessionsModule.stop!()
+      expect((await getSnapshot(user.id)).state.playheadRevision).toBeNull()
+    }
+    if (mode === 'seek') await web.send({ type: 'seek', positionMs: 23_000 })
+    phone.socket.disconnect()
+    await eventually(() => getSnapshot(user.id), snapshot => expect(snapshot.state.stalled).toBe(true))
+    clock.advance(3_000)
+
+    const hello = await (await open(phone.deviceId)).hello(true, true, {
+      entryId, positionMs: 4_000, at: clock.now(), revision: null,
+    })
+    expect(hello.snapshot.state).toMatchObject({
+      stalled: false,
+      positionMs: mode === 'seek' ? 23_000 : 4_000,
+    })
+  })
+
   it('never shows one user the session of another', async () => {
     const other = await newUser()
     const mine = await device('device-a-0008')

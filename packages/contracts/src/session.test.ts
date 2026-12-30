@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { JamCommandRequest } from './jam.js'
 import { PlaybackDescriptor } from './playback.js'
-import { CommandEnvelope, JamCommand, QueueEntry, QueueEntryRef, ServerEvent, SessionCommand, SessionHelloAck, SessionState, SignalReport, VisualizerSync } from './session.js'
+import { CommandEnvelope, JamCommand, QueueEntry, QueueEntryRef, ServerEvent, SessionCommand, SessionHello, SessionHelloAck, SessionState, SignalReport, VisualizerSync } from './session.js'
 
 const id = '00000000-0000-4000-8000-000000000001'
 
@@ -130,6 +130,21 @@ describe('sleep timer revision contract', () => {
     expect(CommandEnvelope.parse({ ...base, ifPlayback: { ...base.ifPlayback, revision: 'p'.repeat(64) } }).ifPlayback?.revision).toBe('p'.repeat(64))
     expect(CommandEnvelope.safeParse({ ...base, ifPlayback: { ...base.ifPlayback, revision: '' } }).success).toBe(false)
     expect(CommandEnvelope.safeParse({ ...base, ifPlayback: { ...base.ifPlayback, revision: 'p'.repeat(65) } }).success).toBe(false)
+  })
+
+  it('validates the optional playhead revision in a session and a reconnect', () => {
+    expect(SessionState.parse(baseState).playheadRevision).toBeUndefined()
+    expect(SessionState.parse({ ...baseState, playheadRevision: null }).playheadRevision).toBeNull()
+    expect(SessionState.parse({ ...baseState, playheadRevision: 'play-1' }).playheadRevision).toBe('play-1')
+    expect(SessionState.safeParse({ ...baseState, playheadRevision: '' }).success).toBe(false)
+    const helloBase = { device: { id: 'phone-001', name: 'Phone', kind: 'ios' as const }, canPlay: true, detached: false }
+    const playingBase = { entryId: 'e1', positionMs: 5_000, at: 10_000 }
+    expect(SessionHello.parse({ ...helloBase, playing: playingBase }).playing?.revision).toBeUndefined()
+    expect(SessionHello.parse({ ...helloBase, playing: { ...playingBase, revision: null } }).playing?.revision).toBeNull()
+    expect(SessionHello.parse({ ...helloBase, playing: { ...playingBase, revision: 'play-1' } }).playing?.revision).toBe('play-1')
+    expect(SessionHello.parse({ ...helloBase, playing: { ...playingBase, revision: 'p'.repeat(64) } }).playing?.revision).toBe('p'.repeat(64))
+    expect(SessionHello.safeParse({ ...helloBase, playing: { ...playingBase, revision: '' } }).success).toBe(false)
+    expect(SessionHello.safeParse({ ...helloBase, playing: { ...playingBase, revision: 'p'.repeat(65) } }).success).toBe(false)
   })
 })
 
