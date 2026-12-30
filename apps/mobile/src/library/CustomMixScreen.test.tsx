@@ -14,7 +14,11 @@ type Responder = {
   onPanResponderRelease?: () => void;
 };
 
+const alert = vi.hoisted(() => vi.fn<typeof import('../dialog').showAlert>());
+vi.mock('../dialog', () => ({ showAlert: alert }));
+
 const harness = {
+  alert,
   back: [] as (() => void)[],
   responders: [] as Responder[],
   editor: null as ReturnType<typeof fakeEditor> | null,
@@ -160,6 +164,7 @@ const pressBack = () => act(() => {
 });
 
 beforeEach(() => {
+  harness.alert.mockClear();
   harness.back = [];
   harness.responders = [];
   harness.artists = artists(6);
@@ -230,6 +235,43 @@ describe('studio helpers', () => {
 });
 
 describe('CustomMixForm on Android', () => {
+  it('asks before closing a changed mix, but lets inner pages go back to the editor', () => {
+    const onClose = vi.fn();
+    harness.editor!.changed = true;
+    render(<CustomMixForm mix={mix} onClose={onClose} onSaved={vi.fn()} />);
+    fireEvent.click(screen.getByLabelText(/^Sound, /));
+    pressBack();
+    expect(title()).toBe('Edit mix');
+    expect(harness.alert).not.toHaveBeenCalled();
+
+    pressBack();
+    expect(harness.alert).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(harness.alert.mock.calls[0]![2]).toContainEqual({ text: 'Keep editing', style: 'cancel' });
+
+    fireEvent.click(screen.getByLabelText('Close'));
+    expect(harness.alert).toHaveBeenCalledTimes(2);
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => harness.alert.mock.calls[1]![2]?.find(button => button.style === 'destructive')?.onPress?.());
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('discards a new draft only after confirmation, then leaves the starting page normally', () => {
+    const onClose = vi.fn();
+    render(<CustomMixForm onClose={onClose} onSaved={vi.fn()} />);
+    harness.editor!.changed = true;
+    fireEvent.click(screen.getByText('From scratch'));
+    fireEvent.click(screen.getByLabelText('Back'));
+    expect(screen.getByText('Create')).toBeTruthy();
+    expect(harness.alert).toHaveBeenCalledOnce();
+    act(() => harness.alert.mock.calls[0]![2]?.find(button => button.style === 'destructive')?.onPress?.());
+    expect(screen.getByText('From scratch')).toBeTruthy();
+    expect(harness.back).toHaveLength(0);
+    fireEvent.click(screen.getByLabelText('Close'));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(harness.alert).toHaveBeenCalledOnce();
+  });
+
   it('builds a new mix from picked artists, then steps back to the start canvas', () => {
     render(<CustomMixForm onClose={vi.fn()} onSaved={vi.fn()} />);
     expect(title()).toBe('New mix');

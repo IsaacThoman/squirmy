@@ -19,6 +19,7 @@ export function useMixCommands() {
   const actions = useCustomMixActions();
   const [busy, setBusy] = useState<string | null>(null);
   const failed = (what: string) => (error: unknown) => {
+    if (!actions.isCurrentSession()) return;
     const { connection, description } = loadFailure(error);
     playbackStatus.report({ message: what, detail: connection ? 'Check your connection to the server.' : description });
   };
@@ -27,6 +28,7 @@ export function useMixCommands() {
     return work().finally(() => setBusy(current => (current === mix.id ? null : current)));
   }, []);
   const done = (message: string, detail: string, action?: { label: string; run: () => void }) => {
+    if (!actions.isCurrentSession()) return;
     if (!Platform.isTV) void Promise.resolve(Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)).catch(() => undefined);
     playbackStatus.report({ message, detail, ...action && { action } });
   };
@@ -45,7 +47,7 @@ export function useMixCommands() {
     snapshot: (mix: Mix, open?: (playlistId: string) => void) => {
       if (busy) return;
       void running(mix, () => actions.snapshot(mix.id)).then(
-        playlist => playlist && done('Saved as a playlist', playlist.name, open && { label: 'Open', run: () => open(playlist.id) }),
+        playlist => playlist && done('Saved as a playlist', playlist.name, open && { label: 'Open', run: () => { if (actions.isCurrentSession()) open(playlist.id); } }),
         failed(`Couldn’t save “${mix.name}” as a playlist`),
       );
     },
@@ -65,7 +67,7 @@ export function useMixCommands() {
       showAlert(`Delete “${mix.name}”?`, 'This can’t be undone.', [
         { text: 'Cancel', style: 'cancel' },
         { text: Platform.OS === 'android' ? 'Delete' : 'Delete Mix', style: 'destructive', onPress: () => void running(mix, () => actions.remove(mix.id)).then(
-          () => onDeleted?.(),
+          () => { if (actions.isCurrentSession()) onDeleted?.(); },
           failed(`Couldn’t delete “${mix.name}”`),
         ) },
       ]);

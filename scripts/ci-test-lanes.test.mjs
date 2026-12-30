@@ -10,11 +10,16 @@ import {
   buildWebShardCommands,
   discoverServerTestFiles,
   LANES,
+  MAX_BUILD_CONCURRENCY,
   parseShardArg,
   parseShardSpec,
+  PREREQ_BUILD_WORKSPACES,
+  resolveBuildConcurrency,
+  runPrerequisiteBuilds,
   shardFiles,
   verifyWorkspaceCoverage,
 } from './ci-test-lanes.mjs'
+import { buildSubsetTaskGraph, buildTaskGraph, discoverWorkspaces } from './run-workspaces.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -299,9 +304,15 @@ describe('ci-test-lanes', () => {
       assert.match(testGate, /"test-client"/)
     }
 
-    // Release gate stays main-push only and depends on the full CI check set.
+    // Release gate stays main-push only, depends on the full CI check set, and checks every
+    // direct prerequisite explicitly so skipped `changes` does not trigger implicit success() skip.
     const releaseJob = jobBlock('release')
-    assert.match(releaseJob, /if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/)
+    assert.match(releaseJob, /!failure\(\) && !cancelled\(\)/)
+    assert.match(releaseJob, /github\.event_name == 'push' &&/)
+    assert.match(releaseJob, /github\.ref == 'refs\/heads\/main' &&/)
+    for (const dep of ['lint', 'typecheck', 'build', 'docs', 'test', 'image']) {
+      assert.match(releaseJob, new RegExp(`needs\\.${dep}\\.result == 'success'`))
+    }
     assert.match(releaseJob, /needs:\n\s+- lint\n\s+- typecheck\n\s+- build\n\s+- docs\n\s+- test\n\s+- image/)
   })
 
@@ -365,5 +376,139 @@ describe('ci-test-lanes', () => {
     const { 'save-cache': _docsSave, ...expectedRootKeyInputs } = docsInputs
     const { 'save-cache': _lintSave, ...lintKeyInputs } = lintInputs
     assert.deepEqual(lintKeyInputs, expectedRootKeyInputs)
+  })
+
+  it('matches root prerequisite build scripts, covers lane build deps, and leaves web unchanged', () => {
+    const rootManifest = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
+    assert.equal(
+      rootManifest.scripts?.['build:packages'],
+      'npm run build -w @squirmy/contracts && npm run build -w @squirmy/client-core',
+    )
+    assert.equal(
+      rootManifest.scripts?.['build:adapters'],
+      'npm run build -w @squirmy/provider-kit && npm run build -w @squirmy/adapter-mock && npm run build -w @squirmy/adapter-cold-storage',
+    )
+    assert.equal(rootManifest.scripts?.['build:speaker'], 'npm run build -w @squirmy/speaker')
+    assert.equal(
+      rootManifest.scripts?.test,
+      'npm run build:packages && npm run build:adapters && npm run build:speaker && npm run test --workspaces --if-present',
+    )
+
+    assert.deepEqual(LANES.server.parallelBuildWorkspaces, PREREQ_BUILD_WORKSPACES)
+    assert.deepEqual(LANES.client.parallelBuildWorkspaces, PREREQ_BUILD_WORKSPACES)
+    assert.equal(LANES.web.parallelBuildWorkspaces, undefined)
+    assert.deepEqual(LANES.web.builds, ['build:packages'])
+
+    const workspaces = discoverWorkspaces(repoRoot)
+    const subset = buildSubsetTaskGraph(workspaces, PREREQ_BUILD_WORKSPACES)
+    const typecheckPrereqs = [...buildTaskGraph(workspaces, 'typecheck').values()]
+      .filter(task => task.kind === 'build')
+      .map(task => task.workspace)
+      .sort()
+    assert.deepEqual([...subset.values()].map(task => task.workspace).sort(), typecheckPrereqs)
+
+    // Verify every strict transitive buildable dependency of server and client lane workspaces is covered.
+    const covered = new Set(PREREQ_BUILD_WORKSPACES)
+    for (const laneName of ['server', 'client']) {
+      const cfg = LANES[laneName]
+      const laneWorkspaces = [
+        ...(cfg.sharded ? [cfg.sharded] : []),
+        ...(cfg.extraOnLastShard ?? []),
+        ...(cfg.workspaces ?? []),
+      ]
+      for (const name of laneWorkspaces) {
+        const seen = new Set()
+        const stack = [...(workspaces.get(name)?.deps ?? [])]
+        while (stack.length > 0) {
+          const dep = stack.pop()
+          if (seen.has(dep) || dep === name) continue
+          seen.add(dep)
+          const depWs = workspaces.get(dep)
+          if (!depWs) continue
+          if (depWs.scripts.build) {
+            assert.ok(covered.has(dep), `lane "${laneName}" workspace "${name}" depends on unbuilt "${dep}"`)
+          }
+          for (const next of depWs.deps) stack.push(next)
+        }
+      }
+    }
+  })
+
+  it('caps prerequisite build concurrency at min(availableParallelism(), 4) and respects dependency order', async () => {
+    assert.equal(MAX_BUILD_CONCURRENCY, 4)
+    assert.equal(resolveBuildConcurrency(1), 1)
+    assert.equal(resolveBuildConcurrency(2), 2)
+    assert.equal(resolveBuildConcurrency(4), 4)
+    assert.equal(resolveBuildConcurrency(16), 4)
+    assert.equal(resolveBuildConcurrency(0), 1)
+    assert.equal(resolveBuildConcurrency(Number.NaN), 1)
+
+    for (const [requested, expectedCap] of [[16, 4], [2, 2]]) {
+      const finished = new Set()
+      const ran = []
+      let active = 0
+      let peak = 0
+      const quiet = { log() {}, error() {} }
+
+      const result = await runPrerequisiteBuilds(PREREQ_BUILD_WORKSPACES, {
+        repoRoot,
+        concurrency: requested,
+        logger: quiet,
+        executor: async task => {
+          for (const depId of task.deps) {
+            assert.ok(finished.has(depId), `${task.id} started before ${depId}`)
+          }
+          ran.push(task.workspace)
+          active += 1
+          peak = Math.max(peak, active)
+          await new Promise(resolve => setTimeout(resolve, 10))
+          active -= 1
+          finished.add(task.id)
+          return { code: 0, durationMs: 10, output: '' }
+        },
+      })
+
+      assert.equal(result.ok, true)
+      assert.equal(result.exitCode, 0)
+      assert.equal(result.concurrency, expectedCap)
+      assert.deepEqual([...ran].sort(), [...PREREQ_BUILD_WORKSPACES].sort())
+      assert.ok(peak >= 2 && peak <= expectedCap, `expected 2 <= peak <= ${expectedCap}, got ${peak}`)
+    }
+  })
+
+  it('blocks downstream builds, awaits in-flight work, preserves failure output, and returns nonzero on failure', async () => {
+    const errors = []
+    const started = []
+    let inFlightDone = false
+    const logger = { log() {}, error: (...args) => errors.push(args.join(' ')) }
+
+    const result = await runPrerequisiteBuilds(PREREQ_BUILD_WORKSPACES, {
+      repoRoot,
+      concurrency: 4,
+      logger,
+      executor: async task => {
+        started.push(task.id)
+        if (task.id === 'build:@squirmy/provider-kit') {
+          await new Promise(resolve => setTimeout(resolve, 5))
+          return { code: 2, durationMs: 5, output: 'TS2322: provider-kit build failed' }
+        }
+        if (task.id === 'build:@squirmy/client-core') {
+          await new Promise(resolve => setTimeout(resolve, 30))
+          inFlightDone = true
+          return { code: 0, durationMs: 30, output: '' }
+        }
+        return { code: 0, durationMs: 2, output: '' }
+      },
+    })
+
+    assert.equal(result.ok, false)
+    assert.equal(result.exitCode, 2)
+    assert.equal(inFlightDone, true)
+    assert.ok(result.summary.failed.has('build:@squirmy/provider-kit'))
+    assert.ok(result.summary.skipped.has('build:@squirmy/adapter-mock'))
+    assert.ok(result.summary.skipped.has('build:@squirmy/adapter-cold-storage'))
+    assert.equal(started.includes('build:@squirmy/adapter-mock'), false)
+    assert.equal(started.includes('build:@squirmy/adapter-cold-storage'), false)
+    assert.ok(errors.some(line => line.includes('TS2322: provider-kit build failed')))
   })
 })

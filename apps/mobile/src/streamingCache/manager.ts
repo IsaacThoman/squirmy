@@ -21,6 +21,8 @@ export type CacheIndex = {
    * toward the device's limit.
    */
   others(): Promise<ForeignRow[]>;
+  /** A deletion outside this cache also invalidates its snapshot of other accounts. */
+  onAccountRemoved?(listener: (account: string) => void): () => void;
   /** Forgets rows of other accounts. */
   removeOthers(rows: readonly ForeignRow[]): void;
   /** Every file any account's rows use; the rest of the folder can go. */
@@ -173,6 +175,7 @@ export class StreamingCache {
   private readonly dirtyPlayed = new Set<string>();
   private readonly pendingDeletions: { name: string; check?: () => boolean }[] = [];
   private deletionTimer: ReturnType<typeof setTimeout> | undefined;
+  private stopRemovals: (() => void) | undefined;
   private stopNetwork: (() => void) | undefined;
   private stopStreams: (() => void) | undefined;
 
@@ -207,6 +210,18 @@ export class StreamingCache {
    */
   async start(): Promise<void> {
     const { index, files, network } = this.ports;
+    // A removal can also land between the SQLite snapshot and the directory listing.
+    const removed = new Set<string>();
+    this.stopRemovals = index.onAccountRemoved?.(account => {
+      if (!this.loaded) {
+        removed.add(account);
+        return;
+      }
+      this.foreign = this.foreign.filter(row => row.account !== account);
+      const version = this.artVersion;
+      this.pruneArt(false);
+      if (this.artVersion !== version) this.changed();
+    });
     try {
       const [rows, onDisk, referenced, others] = await Promise.all([index.load(), files.list(), index.referencedFiles(), index.others()]);
       if (this.disposed) return;
@@ -216,7 +231,8 @@ export class StreamingCache {
       if (othersLost.length) index.removeOthers(othersLost);
       // Sets and maps: a purged cache can lose thousands of rows at once.
       const othersGone = new Set(othersLost);
-      this.foreign = others.filter(row => !othersGone.has(row));
+      this.foreign = others.filter(row => !othersGone.has(row) && !removed.has(row.account));
+      removed.clear();
       if (lost.length) index.remove(lost);
       if (updates.length) index.put(updates);
       this.removeFiles([...orphans, ...lost.map(row => row.file)]);
@@ -262,9 +278,14 @@ export class StreamingCache {
 
   /** Stops the fetches. Nothing half fetched is kept. */
   dispose(): void {
+    if (this.disposed) return;
     this.flush();
     this.disposed = true;
+    // A late playback confirmation must not write a cached row back after account deletion.
+    this.rows.clear();
+    this.summaryCache = null;
     this.markReady();
+    this.stopRemovals?.();
     this.stopNetwork?.();
     this.stopStreams?.();
     clearTimeout(this.settleTimer);
@@ -317,7 +338,7 @@ export class StreamingCache {
     return () => this.listeners.delete(listener);
   };
 
-  /** Called with the track whose file arrived or went, so playback can change where that track plays from. */
+  /** Called when a track gains or loses a file, or its file becomes playable or blocked. */
   onFilesChanged(listener: (trackId: string) => void): () => void {
     this.fileListeners.add(listener);
     return () => this.fileListeners.delete(listener);
@@ -351,7 +372,7 @@ export class StreamingCache {
     return this.ports.libraryBlocked?.(id) ?? this.copies(id).some(rowBlocked);
   }
 
-  /** Persist a block on every copy without telling the player it gained or lost a file. */
+  /** Persist a block on every copy and invalidate the player's cached file URL once. */
   setBlocked(id: string, blocked: boolean): void {
     if (this.disposed || this.afterLoad(() => this.setBlocked(id, blocked))) return;
     // A fetch can already have the old summary while it waits for the cover.
@@ -369,8 +390,7 @@ export class StreamingCache {
       this.dirtyPlayed.delete(key);
     }
     this.ports.index.put(rows);
-    this.filesVersion += 1;
-    this.changed();
+    this.changed([id]);
   }
 
   /** Every cached track the app knew when it was fetched, for hydrating queue rows with no connection. */
@@ -682,6 +702,7 @@ export class StreamingCache {
   private async record(target: Target, descriptor: PlaybackDescriptor, name: string, written: number, job: Job): Promise<boolean> {
     const { trackId } = target;
     const track = await this.ports.source.track(trackId, target.albumId).catch(() => null);
+    if (job.cancelled || this.disposed) return false;
     job.art = track?.album?.artwork ? await this.fetchArt(track.album.artwork, job) : null;
     if (job.cancelled || this.disposed) return false;
 
@@ -863,7 +884,7 @@ export class StreamingCache {
     this.playedTimer = setTimeout(() => this.flush(), delay);
   }
 
-  /** Tells readers the cache changed and, with `trackIds`, that those tracks gained or lost their file. */
+  /** Tells readers the cache changed and, with `trackIds`, which tracks need a fresh playback lookup. */
   private changed(trackIds: Iterable<string> = []): void {
     const tracks = [...trackIds];
     this.version += 1;
@@ -894,7 +915,7 @@ export class StreamingCache {
   }
 
   /** Removes covers no row uses, sparing one a fetch is about to attach to its row. */
-  private pruneArt(): void {
+  private pruneArt(deleteFiles = true): void {
     const used = new Set([...this.rows.values(), ...this.jobs.values(), ...this.keeping, ...this.foreign].map(item => item.art));
     const stale: string[] = [];
     for (const name of [...this.art]) {
@@ -902,7 +923,8 @@ export class StreamingCache {
       this.dropArt(name);
       stale.push(name);
     }
-    this.removeFiles(stale, name => !this.art.has(name) && !this.artFetches.has(name) && !this.isArtUsed(name));
+    // Account deletion already removes the files after its transaction commits.
+    if (deleteFiles) this.removeFiles(stale, name => !this.art.has(name) && !this.artFetches.has(name) && !this.isArtUsed(name));
   }
 
   private isArtUsed(name: string): boolean {

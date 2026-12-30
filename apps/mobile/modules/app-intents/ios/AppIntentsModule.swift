@@ -7,10 +7,17 @@ import Foundation
  * played (`donate`) and keeps the downloads Live Activity (`setDownloadActivity`).
  */
 public class AppIntentsModule: Module {
+  private let ownerID = UUID()
+
   public func definition() -> ModuleDefinition {
+    let owner = ownerID
     Name("SquirmyAppIntents")
 
-    Events("onRequest")
+    Events("onRequest", "onCancel")
+
+    OnCreate {
+      DispatchQueue.main.async { SquirmyIntentBridge.shared.attach(owner) }
+    }
 
     /// The build has the widget extension and its App Group.
     Constant("hasWidgets") {
@@ -23,30 +30,36 @@ public class AppIntentsModule: Module {
     }
 
     /// JavaScript is ready for requests (`true`) or no longer is.
-    Function("setListening") { (listening: Bool) in
-      Task { @MainActor in
-        if listening {
-          SquirmyIntentBridge.shared.listen { [weak self] id, action, payload in
-            guard let self else {
-              SquirmyIntentBridge.shared.stopListening()
-              SquirmyIntentBridge.shared.respond(id, result: nil, error: "Squirmy is restarting. Please try again.")
-              return
-            }
-            self.sendEvent("onRequest", ["id": id, "action": action, "payload": payload])
+    Function("setListening") { [weak self] (listening: Bool) in
+      // Preserve the order of JS subscribe/unsubscribe and native lifecycle callbacks.
+      DispatchQueue.main.async { [weak self] in
+        let bridge = SquirmyIntentBridge.shared
+        guard listening, let self else {
+          bridge.stopListening(owner)
+          return
+        }
+        bridge.listen(owner) { [weak self] request in
+          guard let self else {
+            bridge.stopListening(owner)
+            return
           }
-        } else {
-          SquirmyIntentBridge.shared.stopListening()
+          self.sendEvent("onRequest", [
+            "id": request.id, "action": request.action, "payload": request.payload,
+            "expiresAt": request.expiresAt.timeIntervalSince1970 * 1000,
+          ])
+        } cancel: { [weak self] id in
+          self?.sendEvent("onCancel", ["id": id])
         }
       }
     }
 
     /// Deep-link URLs captured when a scene connected to a headless React Native root before JS mounted.
-    AsyncFunction("takePendingURLs") { () async -> [String] in
-      await MainActor.run { SquirmyIntentBridge.shared.takePendingURLs() }
-    }
+    AsyncFunction("takePendingURLs") { () -> [String] in
+      MainActor.assumeIsolated { SquirmyIntentBridge.shared.takePendingURLs(owner: owner) }
+    }.runOnQueue(.main)
 
     Function("respond") { (id: String, result: [String: Any]?, error: String?) in
-      Task { @MainActor in
+      DispatchQueue.main.async {
         SquirmyIntentBridge.shared.respond(id, result: result, error: error)
       }
     }
@@ -91,10 +104,7 @@ public class AppIntentsModule: Module {
     }
 
     OnDestroy {
-      Task { @MainActor in
-        SquirmyIntentBridge.shared.stopListening()
-        SquirmyIntentBridge.shared.resetURLHandler()
-      }
+      DispatchQueue.main.async { SquirmyIntentBridge.shared.detach(owner) }
     }
   }
 }

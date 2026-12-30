@@ -21,7 +21,7 @@ struct SquirmyIntentError: Error, CustomLocalizedStringResourceConvertible {
 @available(iOS 17.0, *)
 enum IntentRunner {
   /// A cold start, the server's answer and the first audio all fit.
-  private static let timeout: TimeInterval = 25
+  private static let defaultTimeout: TimeInterval = 25
 
   @MainActor
   private final class BackgroundLease {
@@ -31,9 +31,8 @@ enum IntentRunner {
     init(name: String, onExpire: @escaping () -> Void) {
       self.onExpire = onExpire
       taskID = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
-        Task { @MainActor in
-          self?.expire()
-        }
+        // UIKit invokes expiration on the main thread and needs the lease back before we return.
+        MainActor.assumeIsolated { self?.expire() }
       }
     }
 
@@ -54,10 +53,11 @@ enum IntentRunner {
   }
 
   @MainActor
-  static func run(_ action: String, _ payload: [String: Any] = [:]) async throws -> [String: Any] {
+  static func run(_ action: String, _ payload: [String: Any] = [:], timeout: TimeInterval = defaultTimeout) async throws -> [String: Any] {
+    let deadline = Date().addingTimeInterval(timeout)
     SquirmyReactHost.startIfNeeded()
     let requestTask = Task { @MainActor in
-      try await SquirmyIntentBridge.shared.request(action, payload, timeout: timeout)
+      try await SquirmyIntentBridge.shared.request(action, payload, timeout: deadline.timeIntervalSinceNow)
     }
     let lease = BackgroundLease(name: "SquirmyIntent.\(action)") {
       requestTask.cancel()

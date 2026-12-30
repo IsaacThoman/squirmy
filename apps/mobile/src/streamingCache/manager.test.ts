@@ -287,19 +287,21 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('StreamingCache', () => {
-  it('applies a block to every quality without replacing the audio, changing accounts or announcing new files', async () => {
+  it('invalidates playback once per block change across qualities without replacing the audio or touching another account', async () => {
     const seed = [row(1), row(1, { quality: 'high' }), row(2)];
     const { cache, index, files, changed } = await setup({ seed, online: false });
     const before = cache.getFilesVersion();
     cache.setBlocked(id(1), true);
     cache.setBlocked(id(1), true);
     expect(cache.getFilesVersion()).toBe(before + 1);
-    expect(changed).toEqual([]);
+    expect(changed).toEqual([1]);
     expect(cache.savedTrack(id(1))?.blocked).toBe(true);
     expect((await index.load()).map(item => item.track?.blocked)).toEqual([true, true, false]);
     const second = await setup({ account: 'b', files, seed: [row(1, { file: 'other-account.flac' })], online: false });
     expect(second.cache.savedTrack(id(1))?.blocked).toBe(false);
     cache.setBlocked(id(1), false);
+    expect(changed).toEqual([1, 1]);
+    expect(files.fetches).toEqual([]);
     expect(await index.load()).toEqual(seed);
     cache.dispose();
     second.cache.dispose();
@@ -315,7 +317,7 @@ describe('StreamingCache', () => {
     cache.setBlocked(id(3), true);
     expect(cache.playback(id(3), 'original')).toBeNull();
     expect(cache.getFilesVersion()).toBe(before + 1);
-    expect(changed).toEqual([]);
+    expect(changed).toEqual([3]);
     cache.dispose();
 
     const other = await setup({ account: 'b', files, seed: [row(3, { track: null, file: 'other.flac' })], online: false });
@@ -584,6 +586,32 @@ describe('StreamingCache', () => {
     cache.dispose();
     await cache.ready;
     expect(cache.summary()).toEqual({ usedBytes: 0, count: 0 });
+  });
+
+  it.each(['loading', 'playing'])('cannot restore rows after account deletion while %s', async phase => {
+    const index = new MemoryIndex();
+    const files = new FakeFiles();
+    const seed = row(1);
+    index.put([seed]);
+    files.disk.set(seed.file, seed.bytes);
+    const cache = new StreamingCache({
+      index, files, network: new FakeNetwork(), source: new FakeSource(), downloaded: () => false,
+      settings: { limitBytes: 1_000_000, wifiQuality: 'original', cellularQuality: 'high' },
+    });
+    const started = cache.start();
+    if (phase === 'playing') {
+      await started;
+      cache.setOutlook(outlook('active', 1));
+      expect(cache.summary().count).toBe(1);
+    }
+    cache.dispose();
+    index.remove([seed]);
+    await started;
+    // The player can still have a descriptor request in flight when the account closes.
+    expect(cache.confirm(id(1), 'original', descriptorFor(id(1), 'original'))).toBeNull();
+    cache.dispose();
+    expect(cache.summary().count).toBe(0);
+    expect(await index.load()).toEqual([]);
   });
 
   it('waits for the queue to settle before fetching', async () => {
@@ -1137,7 +1165,8 @@ describe('StreamingCache with the native engine', () => {
     deferred2.resolve(track(2));
     await settle();
     expect(index.row(2)).toBeUndefined();
-    expect(files.audio()).toEqual([]);
+    // A cancelled summary must not start a cover download either.
+    expect(files.disk.size).toBe(0);
 
     // 3) An adoption paused on track metadata lookup is also cancelled by recheckAll().
     const deferred3 = Promise.withResolvers<TrackSummary>();
@@ -1149,7 +1178,7 @@ describe('StreamingCache with the native engine', () => {
     deferred3.resolve(track(3));
     await settle();
     expect(index.row(3)).toBeUndefined();
-    expect(files.audio()).toEqual([]);
+    expect(files.disk.size).toBe(0);
   });
 
   it('scopes native stream keys by account and clears the native cache on clear() and forgetAccount()', async () => {

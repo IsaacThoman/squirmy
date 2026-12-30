@@ -273,9 +273,9 @@ async function restoreBoot(client: QueryClient, expectedUserId?: string, server 
   const { record } = stored
   if (expectedUserId && stored.userId !== expectedUserId) return {}
   if (!record) return stored
-  // If an overlapped session check already resolved signed-out, never restore the previous user's cache.
-  const meState = client.getQueryState(queryKeys.me())
-  if (meState?.status === 'success' && meState.data === null) return stored
+  // The live session check races disk restore. Its account takes precedence, including sign-out.
+  const meState = client.getQueryState<User | null>(queryKeys.me())
+  if (meState?.status === 'success' && meState.data?.id !== record.user.id) return {}
   if (record.queries.length > 0) {
     recordRestored(client, record.queries)
     hydrate(client, { mutations: [], queries: record.queries })

@@ -1,7 +1,7 @@
 import { patchEntities, planChanges, type ChangePlan } from '@squirmy/client-core';
 import type { ChangedEntity, EntityChange } from '@squirmy/contracts';
 import { changedEntityKey } from '@squirmy/contracts/runtime';
-import type { InfiniteData, QueryClient } from '@tanstack/react-query';
+import type { InfiniteData, Query, QueryClient } from '@tanstack/react-query';
 import { libraryStoreOf } from '../library-store/registry';
 import { seqAfter } from '../library-store/store';
 
@@ -122,6 +122,35 @@ function patchAnswer(data: unknown, patches: ChangePlan['patches']) {
   return pages === data.pages && pageParams === data.pageParams ? data : { ...data, pages, pageParams };
 }
 
+// Keep the last confirmed flag for each affected song, scoped to the query that showed
+// the optimistic change. Other songs and confirmed heart or availability patches still save.
+const pendingBlocks = new WeakMap<Query, Map<string, { blocked: boolean }>>();
+
+export function confirmedTrackData(query: Query | undefined, data: unknown): unknown {
+  const pending = query && pendingBlocks.get(query);
+  return pending ? patchAnswer(data, pending) : data;
+}
+
+/** A confirmation must dirty the saved page even when the on-screen flag already matches. */
+function updatePendingBlocks(query: Query, plan: ChangePlan, provisional: boolean, changed: boolean): boolean {
+  let pending = pendingBlocks.get(query);
+  if (!pending && !(provisional && changed)) return false;
+  let confirmed = false;
+  for (const { entity, id, fields } of plan.fields) {
+    if (entity !== 'track' || typeof fields.blocked !== 'boolean') continue;
+    if (provisional && changed) {
+      // A provisional block is a single toggle. Only answers with the opposite flag changed.
+      if (!pending) {
+        pending = new Map();
+        pendingBlocks.set(query, pending);
+      }
+      if (!pending.has(id)) pending.set(id, { blocked: !fields.blocked });
+    } else if (!provisional && pending?.delete(id)) confirmed = true;
+  }
+  if (pending?.size === 0) pendingBlocks.delete(query);
+  return confirmed;
+}
+
 /**
  * Applies the server's `changes` (planned by client-core's `planChanges`) to the query
  * cache: values they carry are set on every cached copy of the entity in place, so rows
@@ -143,8 +172,9 @@ export function applyChanges(
       const data = query.state.data;
       if (data === undefined) continue;
       const patched = patchAnswer(data, plan.patches);
+      const confirmed = updatePendingBlocks(query, plan, !!provisional, patched !== data);
       // Keeps the time the data was loaded: a patch does not make the rest of it fresh.
-      if (patched !== data) queryClient.setQueryData(query.queryKey, patched, { updatedAt: query.state.dataUpdatedAt });
+      if (patched !== data || confirmed) queryClient.setQueryData(query.queryKey, patched, { updatedAt: query.state.dataUpdatedAt });
     }
   }
   // As with invalidations, this device's own change is only marked stale; another device's
