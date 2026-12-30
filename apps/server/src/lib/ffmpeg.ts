@@ -1,4 +1,5 @@
-import { execFile } from 'node:child_process'
+import { execFile, type ChildProcess } from 'node:child_process'
+import { setPriority } from 'node:os'
 import { promisify } from 'node:util'
 import { getConfig } from '../config.js'
 
@@ -24,6 +25,15 @@ export const INPUT_GUARD: readonly string[] = ['-protocol_whitelist', 'file', '-
 
 /** `-i file` with the input guard in front; use it for every library or uploaded file. */
 export const audioInput = (file: string): string[] => [...INPUT_GUARD, '-i', file]
+
+/** Gives a background decode the lowest CPU priority, so it only uses time nothing else wants. */
+export function yieldCpu(child: ChildProcess): void {
+  try {
+    if (child.pid) setPriority(child.pid, 19)
+  } catch {
+    // It has ended already, or the container refuses priority changes: it runs as it is.
+  }
+}
 
 /** Runs ffmpeg with `-v error -nostdin` and the given arguments. Rejects on a non-zero exit. */
 export async function runFfmpeg(args: readonly string[], options: { timeoutMs?: number; maxBuffer?: number; lowPriority?: boolean } = {}): Promise<ToolResult> {

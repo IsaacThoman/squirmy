@@ -4,7 +4,7 @@ import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import { and, asc, eq, isNull, sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
-import { audioInput } from '../../lib/ffmpeg.js'
+import { audioInput, yieldCpu } from '../../lib/ffmpeg.js'
 import { db } from '../../database/client.js'
 import { mediaFiles, releaseLoudness, releaseTracks } from '../../database/schema.js'
 import { libraryPath } from '../streaming/files.js'
@@ -68,11 +68,13 @@ const decodeInput = audioInput
 
 /** EBU R128 and sample counts from the same decode of the first audio stream. */
 export async function measureLoudness(file: string): Promise<TrackMeasurement> {
-  const { stderr } = await exec(getConfig().FFMPEG_PATH, [
+  const decode = exec(getConfig().FFMPEG_PATH, [
     ...ffmpegOptions, '-v', 'level+debug', ...decodeInput(file), ...audioStream,
     // Log the meter's ticks at trace level so the decoder's debug log stays small.
     '-af', 'ebur128=peak=true:framelog=56', '-f', 'null', '-',
   ], meterOptions)
+  yieldCpu(decode.child)
+  const { stderr } = await decode
   const result = parseEbur128(stderr)
   if (!result) throw new Error('ffmpeg printed no loudness summary')
 
@@ -103,6 +105,7 @@ async function* albumPcm(files: string[], channels: string[], signal: AbortSigna
       ...ffmpegOptions, '-v', 'error', ...decodeInput(file), ...audioStream,
       ...channels, '-c:a', 'pcm_f32le', '-f', 'f32le', 'pipe:1',
     ], { stdio: ['ignore', 'pipe', 'pipe'], signal, killSignal: 'SIGKILL' })
+    yieldCpu(decoder)
     let detail = ''
     decoder.stderr.setEncoding('utf8').on('data', (chunk: string) => { detail = (detail + chunk).slice(-4096) })
     const closed = new Promise<Error | null>((resolve) => {
@@ -136,6 +139,7 @@ export async function measureAlbumLoudness(files: string[], allMono: boolean): P
     ...ffmpegOptions, ...meterLog, '-f', 'f32le', ...channels, '-i', 'pipe:0',
     '-af', 'ebur128=framelog=verbose', '-f', 'null', '-',
   ], { ...meterOptions, signal: controller.signal })
+  yieldCpu(meter.child)
   const feed = pipeline(albumPcm(files, channels, controller.signal), meter.child.stdin!)
   try {
     const [{ stderr }] = await Promise.all([meter, feed])

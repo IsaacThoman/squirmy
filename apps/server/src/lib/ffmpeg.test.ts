@@ -1,11 +1,12 @@
+import { spawn } from 'node:child_process'
 import { copyFile, mkdtemp, rm } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
+import { constants, getPriority, tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { makeTone, writeHostileInputs } from '../test/audio.js'
-import { audioHash, runFfmpeg, runFfprobe } from './ffmpeg.js'
+import { audioHash, runFfmpeg, runFfprobe, yieldCpu } from './ffmpeg.js'
 
 describe('ffmpeg helpers', () => {
   process.env.DATABASE_URL ??= 'postgres://unused/unused'
@@ -27,6 +28,16 @@ describe('ffmpeg helpers', () => {
     expect(await audioHash(moved)).toBe(hash)
     expect(await audioHash(retagged)).toBe(hash)
     expect(await audioHash(other)).not.toBe(hash)
+  })
+
+  it('runs a background decode at the lowest priority', async () => {
+    const child = spawn('sleep', ['30'])
+    try {
+      yieldCpu(child)
+      expect(getPriority(child.pid)).toBe(constants.priority.PRIORITY_LOW)
+    } finally {
+      child.kill('SIGKILL')
+    }
   })
 
   it('probes a file', async () => {
