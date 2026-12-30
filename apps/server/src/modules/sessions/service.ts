@@ -1455,6 +1455,12 @@ function isActiveSleepTimerReceipt(session: Session, commandId: string, command:
   return command.timer === null || (command.timer.kind === 'time' && command.timer.endsAt !== undefined)
 }
 
+/** The current playback revision can outlive the stored command history. Some older sessions only identify transfers. */
+function isActivePlaybackReceipt(session: Session, commandId: string, command: SessionCommand): boolean {
+  return (session.lastPlaybackCommandId === commandId && rotatesPlayback(command))
+    || (command.type === 'transfer' && session.lastTransferCommandId === commandId)
+}
+
 /**
  * `session:command` from `deviceId` (null before its hello). Acks first, then broadcasts
  * the change to every socket of the user. A duplicate command id is acked with the
@@ -1474,7 +1480,9 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     const record = await sessionOf(userId, device.id)
     const { session } = record
     const requested = envelope.data.command
-    if (record.commandIds.has(commandId) || isActiveSleepTimerReceipt(session, commandId, requested)) {
+    if (record.commandIds.has(commandId)
+      || isActiveSleepTimerReceipt(session, commandId, requested)
+      || isActivePlaybackReceipt(session, commandId, requested)) {
       return ack({ ok: true, version: record.version })
     }
     if (ifActiveEntryId !== undefined && (session.activeDeviceId !== device.id || session.current?.id !== ifActiveEntryId)) {

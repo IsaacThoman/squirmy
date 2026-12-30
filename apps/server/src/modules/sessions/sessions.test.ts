@@ -2617,6 +2617,46 @@ describe('sessions', () => {
       expect(after.playbackRevision).not.toBe(rev)
     })
 
+    it.each(['next', 'transfer'] as const)('recognizes a lost %s reply after restart and command history eviction', async type => {
+      stoppedClock()
+      const phone = await device('play-retry-phone')
+      await phone.send(playAlbum())
+      if (type === 'transfer') await phone.send({ type: 'pause' })
+      const { activeDeviceId, current, playbackRevision } = (await getSnapshot(user.id)).state
+      const command: SessionCommand = type === 'next' ? { type } : { type, deviceId: phone.deviceId, play: true }
+      const request = {
+        commandId: 'lost-playback-reply',
+        command,
+        ifPlayback: { activeDeviceId, entryId: current!.id, revision: playbackRevision },
+      }
+      expect(await phone.socket.emitWithAck('session:command', request)).toMatchObject({ ok: true })
+      // The last 100 commands survive restart. None of these edits changes playback.
+      for (let i = 0; i < 105; i++) {
+        await runCommand(user.id, phone.deviceId, {
+          commandId: `repeat-${i}`, command: { type: 'setRepeat', value: i % 2 ? 'off' : 'all' },
+        }, reply => expect(reply.ok).toBe(true))
+      }
+      phone.socket.disconnect()
+      await eventually(async () => (await get('/me/devices')).json().items, items => expect(items).toHaveLength(0))
+      await sessionsModule.stop!()
+      const [row] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+      expect((row!.state as { commandIds: string[] }).commandIds).not.toContain(request.commandId)
+
+      const back = await device(phone.deviceId)
+      const before = await getSnapshot(user.id)
+      expect(before.state.lastPlaybackCommandId).toBe(request.commandId)
+      const ack = { ok: true, version: before.version }
+      expect.soft(await back.socket.emitWithAck('session:command', request)).toEqual(ack)
+      expect.soft(await back.send(command, request.commandId)).toEqual(ack)
+      expect(await getSnapshot(user.id)).toEqual(before)
+
+      // Once another controller seeks, the old receipt no longer overrides a stale guard.
+      const web = await device('play-retry-web')
+      expect(await web.send({ type: 'seek', positionMs: 23_000 })).toMatchObject({ ok: true })
+      expect(await back.socket.emitWithAck('session:command', request)).toEqual({ ok: false, error: 'output_changed' })
+      expect((await getSnapshot(user.id)).state.positionMs).toBe(23_000)
+    })
+
     it('tracks lastPlaybackCommandId for owner playback commands, preserves across unrelated edits, undo, and grace, and clears on guest, server, or scope changes', async () => {
       const clock = stoppedClock()
       const timers = manualTimers()
