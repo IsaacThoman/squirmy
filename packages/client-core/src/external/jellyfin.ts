@@ -265,7 +265,7 @@ export function createJellyfin(options: ExternalOptions): ExternalBackend {
     artwork: client.artwork, report, streaming: { playback }, libraryAlbums, downloadFile, removePlaylistItems,
     catalog: {
       home, albums, artists, tracks, lyrics, album: albumDetails, artist: artistDetails, artistReleases,
-      track: async trackId => track(await item(trackId)), trackSummaries,
+      track: async (trackId, _query, opts) => track(await item(trackId, opts)), trackSummaries,
       genres: query => list('MusicGenre', row => ({ name: row.Name, albumCount: row.AlbumCount ?? 0 }), { sortBy: 'SortName', fields: 'ItemCounts' }, query),
       genreRecommendations: async ({ genre }) => ({ albums: (await list('MusicAlbum', album, { genres: genre, sortBy: 'Random', isPlayed: false }, { limit: 12 })).items }),
     },

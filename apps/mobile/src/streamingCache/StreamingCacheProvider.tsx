@@ -65,10 +65,13 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
       },
       url: descriptor => streamUrl(live.current.serverUrl, descriptor),
       track: async (trackId, albumId) => {
-        const known = live.current.tracks.peek(trackId, albumId);
-        if (known || !live.current.api) return known ?? null;
-        const { tracks: found } = await live.current.api.catalog.trackSummaries({ tracks: [{ id: trackId, albumId }] });
-        live.current.tracks.prime(found);
+        const { api, tracks } = live.current;
+        const known = tracks.peek(trackId, albumId);
+        if (known || !api) return known ?? null;
+        const { tracks: found } = await api.catalog.trackSummaries({ tracks: [{ id: trackId, albumId }] });
+        // Each profile has its own store. A late answer carries the previous listener's likes and blocks.
+        if (live.current.tracks !== tracks) return null;
+        tracks.prime(found);
         return found[0] ?? null;
       },
       artworkUrl: artwork => artworkUrl(live.current.serverUrl, artwork, keptArtSize),

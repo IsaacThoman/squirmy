@@ -127,7 +127,9 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
   const [opened, setOpened] = useState<{ socket: SquirmySocket; session: string } | null>(null);
   const session = serverUrl && token ? `${serverUrl}\n${token}` : null;
   const socket = opened && opened.session === session ? opened.socket : null;
-  const [offline, setOffline] = useState(false);
+  // An account switch commits before the previous connection's cleanup runs.
+  const [offlineSource, setOfflineSource] = useState<SquirmySocket | typeof external>(null);
+  const offline = offlineSource !== null && offlineSource === (external ?? socket);
   const [listeners] = useState(() => new Set<InvalidateListener>());
   const [emitExternalInvalidation] = useState(() => (keys: Keys, favorite?: TrackFavorite) => {
     for (const listener of [...listeners]) listener(keys, { own: false, favorite });
@@ -180,7 +182,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       down ||= disconnected;
       const recovered = unavailable && !down;
       unavailable = down;
-      setOffline(down);
+      setOfflineSource(down ? external : null);
       if (recovered) void refreshAfterReconnect(queryClient);
       if (unavailable && active() && !disconnected) retry = setTimeout(check, 15_000);
     };
@@ -218,7 +220,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       clearTimeout(retry);
       answers();
       network.remove();
-      setOffline(false);
+      setOfflineSource(null);
     };
   }, [external, queryClient, reach]);
 
@@ -254,7 +256,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       if (parking.parked) return;
       const at = offlineAt(link, reach);
       const wait = at === null ? null : at - Date.now();
-      setOffline(wait !== null && wait <= 0);
+      setOfflineSource(wait !== null && wait <= 0 ? next : null);
       if (wait !== null && wait > 0) goingOffline = setTimeout(updateOffline, wait);
     };
     const markDisconnected = () => {
@@ -364,7 +366,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     return () => {
       clearTimeout(retry);
       clearTimeout(goingOffline);
-      setOffline(false);
+      setOfflineSource(null);
       answers();
       batch.clear();
       entities.clear();

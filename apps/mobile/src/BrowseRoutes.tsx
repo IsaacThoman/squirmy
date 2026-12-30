@@ -11,6 +11,7 @@ import { takeZoom, zoomPageId, ZoomPageContext } from './library/zoomHandoff';
 import { frontScreen, keepsCollectionOrder } from './frontScreen';
 import { useChromeFront } from './material/MaterialTheme';
 import { AlbumScreen, ArtistScreen, GenreScreen, PlaylistScreen, ReleasesScreen, SongsScreen } from './library/Pages';
+import { PhoneSceneActive } from './phoneScene';
 import { createScreenShown, forgetScreen, ScreenKeyContext, ScreenShownContext, setScreenShown, showScreen } from './screenVisibility';
 import { noScrollEdgeEffects } from './scrollEdgeEffects';
 import { usesNativeTabs, useTabChrome } from './tabChrome';
@@ -181,14 +182,17 @@ function InFront({ children }: PropsWithChildren) {
   const root = useNavigationState(state => state.routes[0]?.key === route.key);
   const visible = use(TabVisibleContext);
   const shown = front && visible;
+  // CarPlay can keep the socket active while the phone is locked. Queries shared with
+  // the car have their own owner outside this stack and still refresh immediately.
+  const queriesShown = use(PhoneSceneActive) !== false && shown;
   // On iOS each tab's front screen stays unfrozen so switching tabs never shows stale local state
   // that snaps into place after `onTabSelected`.
   const subscribed = Platform.OS === 'ios' ? front : shown;
   const [screenShown] = useState(() => createScreenShown(subscribed));
   useLayoutEffect(() => {
-    showScreen(queryClient, route.key, shown);
+    showScreen(queryClient, route.key, queriesShown);
     setScreenShown(screenShown, subscribed);
-  }, [queryClient, route.key, screenShown, shown, subscribed]);
+  }, [queryClient, route.key, screenShown, queriesShown, subscribed]);
   useEffect(() => () => forgetScreen(route.key), [route.key]);
   // Android's bottom chrome takes the scheme of the screen in front, from the moment its
   // transition starts: a back gesture's pop reaches the state only once it has finished.

@@ -4,10 +4,22 @@
 // workspace added in the future.
 import { spawnSync } from 'node:child_process'
 import { existsSync, globSync, readFileSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildSubsetTaskGraph, discoverWorkspaces, runTaskGraph } from './run-workspaces.mjs'
 
 const defaultRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+export const MAX_BUILD_CONCURRENCY = 4
+export const PREREQ_BUILD_WORKSPACES = [
+  '@squirmy/contracts',
+  '@squirmy/client-core',
+  '@squirmy/provider-kit',
+  '@squirmy/adapter-mock',
+  '@squirmy/adapter-cold-storage',
+  '@squirmy/speaker',
+]
 
 export const LANES = {
   server: {
@@ -16,9 +28,13 @@ export const LANES = {
     // Both adapters invoke ffmpeg in their test suites; run on the final server shard.
     extraOnLastShard: ['@squirmy/adapter-cold-storage', '@squirmy/adapter-mock'],
     builds: ['build:packages', 'build:adapters', 'build:speaker'],
+    parallelBuildWorkspaces: PREREQ_BUILD_WORKSPACES,
   },
   web: {
+    // Keep `workspaces` intact for downstream workspace coverage and routing contracts.
     workspaces: ['@squirmy/web'],
+    // Runs once on the final (lighter) shard after Vitest's native `--shard` pass.
+    zoneScriptOnLastShard: 'test:zones',
     builds: ['build:packages'],
   },
   client: {
@@ -31,6 +47,7 @@ export const LANES = {
       '@squirmy/provider-kit',
     ],
     builds: ['build:packages', 'build:adapters', 'build:speaker'],
+    parallelBuildWorkspaces: PREREQ_BUILD_WORKSPACES,
   },
 }
 
@@ -108,6 +125,41 @@ export function parseShardSpec(spec) {
   return { index, total }
 }
 
+/** Parses `--shard <index>/<total>` (or `--shard=<index>/<total>`) from lane CLI args. */
+export function parseShardArg(laneArgs, { required = false } = {}) {
+  if (laneArgs.length === 0) {
+    if (required) {
+      throw new Error('Missing required --shard <index>/<total> argument (e.g. --shard 1/3).')
+    }
+    return null
+  }
+  if (laneArgs.length === 2 && laneArgs[0] === '--shard') {
+    return parseShardSpec(laneArgs[1])
+  }
+  if (laneArgs.length === 1 && laneArgs[0].startsWith('--shard=')) {
+    return parseShardSpec(laneArgs[0].slice('--shard='.length))
+  }
+  throw new Error(`Unexpected arguments "${laneArgs.join(' ')}"; expected --shard <index>/<total>.`)
+}
+
+/**
+ * Builds the npm commands for a sharded `@squirmy/web` lane run.
+ * Uses Vitest's native `--shard` so all discovered test files and projects stay owned by Vitest,
+ * and runs `test:zones` once on the final (lighter) shard.
+ */
+export function buildWebShardCommands(index, total, config = LANES.web) {
+  const workspaces = config.workspaces ?? []
+  if (workspaces.length !== 1) {
+    throw new Error(`Sharded web lane requires exactly one workspace, got ${workspaces.length}.`)
+  }
+  const [workspace] = workspaces
+  const commands = [['exec', '--no', '-w', workspace, '--', 'vitest', 'run', `--shard=${index}/${total}`]]
+  if (index === total && config.zoneScriptOnLastShard) {
+    commands.push(['run', config.zoneScriptOnLastShard, '-w', workspace])
+  }
+  return commands
+}
+
 /**
  * Deterministically partitions `files` across `total` shards in round-robin order so
  * alphabetically clustered slow modules (`acquisition/`, `catalog-index/`) spread evenly.
@@ -130,6 +182,33 @@ export function shardFiles(files, index, total) {
   return selected
 }
 
+/** Caps prerequisite build parallelism at `min(availableParallelism(), 4)`. */
+export function resolveBuildConcurrency(available = os.availableParallelism()) {
+  const parsed = Math.floor(Number(available))
+  return Math.min(Number.isFinite(parsed) && parsed >= 1 ? parsed : 1, MAX_BUILD_CONCURRENCY)
+}
+
+/** Runs the exact prerequisite workspace build subset via `scripts/run-workspaces.mjs`. */
+export async function runPrerequisiteBuilds(
+  workspaceNames,
+  { repoRoot = defaultRoot, concurrency = resolveBuildConcurrency(), executor, logger = console } = {},
+) {
+  const tasks = buildSubsetTaskGraph(discoverWorkspaces(repoRoot), workspaceNames)
+  const limit = resolveBuildConcurrency(concurrency)
+  logger.log(`[ci-test-lanes] Building ${tasks.size} prerequisite workspaces (concurrency=${limit})`)
+  const summary = await runTaskGraph(tasks, {
+    concurrency: limit,
+    rootDir: repoRoot,
+    ...(executor ? { executor } : {}),
+    logger,
+  })
+  if (!summary.ok) {
+    const failedResult = summary.results.find(result => result.status === 'failed' && result.code !== 0)
+    return { ok: false, exitCode: failedResult?.code ?? 1, concurrency: limit, tasks, summary }
+  }
+  return { ok: true, exitCode: 0, concurrency: limit, tasks, summary }
+}
+
 function runNpm(args, cwd) {
   const npmExecPath = process.env.npm_execpath
   const result = npmExecPath
@@ -139,31 +218,47 @@ function runNpm(args, cwd) {
   if (result.status !== 0) process.exit(result.status ?? 1)
 }
 
-function main() {
+async function main() {
   const args = process.argv.slice(2)
   const lane = args[0]
 
   const { testable } = verifyWorkspaceCoverage(defaultRoot)
   if (lane === '--verify') {
     const serverFiles = discoverServerTestFiles(defaultRoot)
-    console.log(`[ci-test-lanes] Verified ${testable.size} testable workspaces and ${serverFiles.length} server test files.`)
+    const prereqTasks = buildSubsetTaskGraph(discoverWorkspaces(defaultRoot), PREREQ_BUILD_WORKSPACES)
+    console.log(
+      `[ci-test-lanes] Verified ${testable.size} testable workspaces, ${serverFiles.length} server test files, and ${prereqTasks.size} prerequisite builds.`,
+    )
     return
   }
 
   if (!lane || !(lane in LANES)) {
-    console.error('Usage: node scripts/ci-test-lanes.mjs <server --shard I/N | web | client | --verify>')
+    console.error('Usage: node scripts/ci-test-lanes.mjs <server --shard I/N | web [--shard I/N] | client | --verify>')
     process.exit(2)
   }
 
+  const laneArgs = args.slice(1)
+  let shard = null
+  if (lane === 'server') {
+    shard = parseShardArg(laneArgs, { required: true })
+  } else if (lane === 'web') {
+    shard = parseShardArg(laneArgs, { required: false })
+  } else if (laneArgs.length > 0) {
+    throw new Error(`Lane "${lane}" does not accept extra arguments: ${laneArgs.join(' ')}`)
+  }
+
   const config = LANES[lane]
-  for (const script of config.builds) {
-    runNpm(['run', script], defaultRoot)
+  if (config.parallelBuildWorkspaces) {
+    const build = await runPrerequisiteBuilds(config.parallelBuildWorkspaces, { repoRoot: defaultRoot })
+    if (!build.ok) process.exit(build.exitCode)
+  } else {
+    for (const script of config.builds) {
+      runNpm(['run', script], defaultRoot)
+    }
   }
 
   if (lane === 'server') {
-    const shardFlag = args.indexOf('--shard')
-    const shardSpec = shardFlag >= 0 ? args[shardFlag + 1] : undefined
-    const { index, total } = parseShardSpec(shardSpec)
+    const { index, total } = shard
     const allFiles = discoverServerTestFiles(defaultRoot)
     const selected = shardFiles(allFiles, index, total)
     console.log(`[ci-test-lanes] ${config.sharded} shard ${index}/${total}: ${selected.length} of ${allFiles.length} test files`)
@@ -176,11 +271,27 @@ function main() {
     return
   }
 
+  if (lane === 'web' && shard) {
+    const { index, total } = shard
+    const runsZones = index === total && Boolean(config.zoneScriptOnLastShard)
+    console.log(
+      `[ci-test-lanes] ${config.workspaces[0]} shard ${index}/${total}: vitest --shard=${index}/${total}` +
+      (runsZones ? ` + ${config.zoneScriptOnLastShard}` : ''),
+    )
+    for (const command of buildWebShardCommands(index, total, config)) {
+      runNpm(command, defaultRoot)
+    }
+    return
+  }
+
   for (const workspace of config.workspaces) {
     runNpm(['test', '-w', workspace], defaultRoot)
   }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main()
+  main().catch(error => {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exit(1)
+  })
 }

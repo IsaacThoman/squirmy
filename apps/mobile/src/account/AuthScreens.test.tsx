@@ -14,6 +14,7 @@ import { accountKey, parseAccounts, sessionOf } from './accounts';
 import { expiredNotice, reduceAuth } from './auth';
 import { AuthField, AuthSubmit } from './AuthForm.ios';
 import { ConnectError } from './server';
+import { rememberUsername } from './storage';
 import { ConnectScreen, PendingScreen, SignInScreen } from './AuthScreens';
 
 const harness = vi.hoisted(() => ({
@@ -24,6 +25,8 @@ const harness = vi.hoisted(() => ({
   glass: true,
   fontScale: 1,
   keyboardVisible: false,
+  keyboard: new EventTarget(),
+  dismiss: vi.fn(),
   platform: 'ios',
   account: {
     accounts: [] as { server: { name: string }; key: string }[],
@@ -39,6 +42,7 @@ const harness = vi.hoisted(() => ({
     signUp: vi.fn(),
     signOut: vi.fn(),
     addAccount: vi.fn(),
+    loginSignal: new AbortController().signal,
     cancelLogin: vi.fn(),
     cancelAdd: null as (() => void) | null,
   },
@@ -52,7 +56,15 @@ vi.mock('@squirmy/client-core', async original => ({
 vi.mock('react-native', () => ({
   Linking: { openURL: vi.fn() },
   Platform: { get OS() { return harness.platform; }, isTV: false },
-  Keyboard: { isVisible: () => harness.keyboardVisible, addListener: () => ({ remove: vi.fn() }) },
+  Keyboard: {
+    isVisible: () => harness.keyboardVisible,
+    dismiss: harness.dismiss,
+    addListener: (name: string, listener: () => void) => {
+      harness.keyboard.addEventListener(name, listener);
+      return { remove: () => harness.keyboard.removeEventListener(name, listener) };
+    },
+  },
+  TextInput: { State: { currentlyFocusedInput: () => null } },
   KeyboardAvoidingView: ({ children }: Props) => <div>{children}</div>, PlatformColor: (name: string) => name,
   View: ({ children }: Props) => <div>{children}</div>,
   ScrollView: ({ children }: Props) => <div>{children}</div>,
@@ -83,8 +95,8 @@ vi.mock('../closeSheet', () => ({ closeSheet: vi.fn() }));
 vi.mock('./AccountPages', () => ({ AccountPagesSheet: vi.fn() }));
 vi.mock('../downloads/DownloadsProvider', () => ({ useDownloadManager: () => null }));
 vi.mock('../streamingCache/context', () => ({ useStreamingCache: () => null }));
-vi.mock('../systemBack', () => ({
-  SystemBack: ({ enabled, onBack }: { enabled: boolean; onBack: () => void }) => {
+vi.mock('../../modules/now-playing', () => ({
+  PredictiveBack: ({ enabled, onBackInvoke: onBack }: { enabled: boolean; onBackInvoke: () => void }) => {
     useEffect(() => {
       if (!enabled) return;
       harness.backHandlers.push(onBack);
@@ -108,10 +120,12 @@ vi.mock('../material', () => ({
     <span data-variant={variant} data-color={color}>{children}</span>,
   Button: ({ label, onPress, style }: Props & { onPress: () => void; style?: { marginTop?: number } }) =>
     <button type="button" onClick={onPress} style={style}>{label}</button>,
-  TextField: ({ label, secureTextEntry, returnKeyType, submitBehavior, trailing }: Props & {
+  TextField: ({ label, value, onChangeText, secureTextEntry, returnKeyType, submitBehavior, trailing }: Props & {
+    value: string; onChangeText: (value: string) => void;
     secureTextEntry: boolean; returnKeyType: string; submitBehavior: string; trailing?: { accessibilityLabel: string; onPress: () => void };
   }) => <>
-    <input aria-label={label} type={secureTextEntry ? 'password' : 'text'} data-key={returnKeyType} data-submit={submitBehavior} />
+    <input aria-label={label} value={value} onChange={event => onChangeText(event.target.value)}
+      type={secureTextEntry ? 'password' : 'text'} data-key={returnKeyType} data-submit={submitBehavior} />
     {trailing && <button type="button" onClick={trailing.onPress}>{trailing.accessibilityLabel}</button>}
   </>,
 }));
@@ -228,6 +242,11 @@ function wrap(node: ReactNode) {
 
 beforeEach(() => {
   harness.account.accounts = [];
+  harness.account.cancelAdd = null;
+  const login = new AbortController();
+  harness.account.loginSignal = login.signal;
+  harness.account.cancelLogin.mockImplementation(() => login.abort());
+  harness.account.addAccount.mockImplementation(() => login.abort());
   harness.account.unsaved = false;
   harness.remembered = 'alice';
   harness.glass = true;
@@ -255,6 +274,22 @@ function field(label: string) {
 }
 
 describe('Sign-in actions', () => {
+  it('remembers the username when a successful iOS account switch closes the sheet before its library loads', async () => {
+    const sheet = new AbortController();
+    const opening = Promise.withResolvers<void>();
+    harness.account.state = { status: 'signIn', server };
+    harness.account.loginSignal = sheet.signal;
+    harness.account.signIn.mockReturnValueOnce(opening.promise);
+    const view = wrap(<ConnectScreen />);
+    fireEvent.change(field('Password'), { target: { value: 'secret' } });
+    fireEvent.click(primaryAction('Sign In'));
+    await waitFor(() => expect(harness.account.signIn).toHaveBeenCalled());
+    view.unmount();
+    sheet.abort();
+    await act(async () => { opening.resolve(); });
+    expect(rememberUsername).toHaveBeenCalledWith(server.url, 'alice');
+  });
+
   it('keeps Connect beneath Sign In and changes server from a nested registration', () => {
     harness.account.state = { status: 'signIn', server: { ...server, newAccounts: 'approval' } };
     wrap(<ConnectScreen />);
@@ -750,6 +785,122 @@ describe('Android account forms', () => {
     vi.resetModules();
   });
 
+  function pressBack() {
+    expect(harness.backHandlers).toHaveLength(1);
+    act(() => harness.backHandlers[0]!());
+  }
+
+  it('returns to the current account when Back cancels adding another one', () => {
+    harness.account.state = { status: 'connect', previous: server };
+    harness.account.cancelAdd = vi.fn();
+    wrap(<screens.ConnectScreen />);
+    pressBack();
+    expect(harness.account.cancelAdd).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a pending server search and leaves Back to Android at the root', async () => {
+    harness.account.state = { status: 'connect', previous: null };
+    const lookup = Promise.withResolvers<void>();
+    harness.findServer.mockReturnValueOnce(lookup.promise);
+    wrap(<screens.ConnectScreen />);
+    expect(harness.backHandlers).toHaveLength(0);
+    fireEvent.change(field('Server address'), { target: { value: 'music.example.com' } });
+    fireEvent.click(screen.getByText('Continue'));
+    await screen.findByText('Connecting…');
+    const signal = harness.findServer.mock.calls[0]![2] as AbortSignal;
+    pressBack();
+    expect(signal.aborted).toBe(true);
+    await act(async () => { lookup.reject(new ConnectError('cancelled', 'Cancelled.')); });
+    expect(field('Server address').value).toBe('music.example.com');
+    await waitFor(() => expect(harness.backHandlers).toHaveLength(0));
+  });
+
+  it.each(['Change', 'Back'])('leaves a pending login with %s and ignores a late two-factor challenge', async action => {
+    harness.account.state = { status: 'signIn', server };
+    const login = Promise.withResolvers<{ twoFactor: string }>();
+    harness.account.signIn.mockReturnValueOnce(login.promise);
+    wrap(<screens.SignInScreen />);
+    fireEvent.change(field('Password'), { target: { value: 'original' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(harness.account.signIn).toHaveBeenCalledWith('alice', 'original'));
+    if (action === 'Back') pressBack();
+    else fireEvent.click(screen.getByText('Change'));
+    expect(harness.account.addAccount).toHaveBeenCalledTimes(1);
+    await act(async () => { login.resolve({ twoFactor: 'obsolete' }); });
+    expect(screen.queryByLabelText('Authentication code')).toBeNull();
+  });
+
+  it.each(['row', 'system'])('cancels pending verification on %s Back and ignores its late error', async action => {
+    harness.account.state = { status: 'signIn', server };
+    const verify = Promise.withResolvers<void>();
+    harness.account.signIn.mockResolvedValueOnce({ twoFactor: 'challenge' });
+    harness.account.signInWithCode.mockReturnValueOnce(verify.promise);
+    wrap(<screens.SignInScreen />);
+    fireEvent.change(field('Password'), { target: { value: 'original' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    fireEvent.change(await screen.findByLabelText('Authentication code'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByText('Verify'));
+    await waitFor(() => expect(harness.account.signInWithCode).toHaveBeenCalledWith('challenge', '123456'));
+    if (action === 'system') pressBack();
+    else fireEvent.click(screen.getByText('Back to sign in'));
+    expect(harness.account.cancelLogin).toHaveBeenCalledTimes(1);
+    expect(harness.account.addAccount).not.toHaveBeenCalled();
+    expect(field('Password').value).toBe('');
+    fireEvent.change(field('Password'), { target: { value: 'new password' } });
+    await act(async () => { verify.reject(new ApiError(401, 'invalid_challenge', 'Expired')); });
+    expect(field('Password').value).toBe('new password');
+  });
+
+  it('hides the keyboard before leaving registration and keeps only the username', async () => {
+    const { KeyboardBack } = await import('../systemBack');
+    harness.account.state = { status: 'signIn', server: { ...server, newAccounts: 'approval' } };
+    wrap(<><screens.SignInScreen /><KeyboardBack /></>);
+    fireEvent.click(screen.getByText('Create an account'));
+    fireEvent.change(field('Username'), { target: { value: 'bob' } });
+    fireEvent.change(field('Password'), { target: { value: 'new password' } });
+    act(() => { harness.keyboard.dispatchEvent(new Event('keyboardDidShow')); });
+    pressBack();
+    expect(harness.dismiss).toHaveBeenCalledOnce();
+    expect(field('Password').value).toBe('new password');
+    act(() => { harness.keyboard.dispatchEvent(new Event('keyboardDidHide')); });
+    pressBack();
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(field('Username').value).toBe('bob');
+    expect(field('Password').value).toBe('');
+    expect(harness.account.addAccount).not.toHaveBeenCalled();
+  });
+
+  it('discards library choices that arrive after Back leaves API key sign-in', async () => {
+    harness.account.state = { status: 'signIn', server: { ...server, protocol: 'subsonic' } };
+    const cancel = vi.fn();
+    const choice = { libraries: [{ id: '1', name: 'Records' }], cancel };
+    const login = Promise.withResolvers<{ choose: typeof choice }>();
+    harness.account.signIn.mockReturnValueOnce(login.promise);
+    wrap(<screens.SignInScreen />);
+    fireEvent.click(screen.getByText('Use an API Key'));
+    fireEvent.change(field('API key'), { target: { value: 'opaque' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(harness.account.signIn).toHaveBeenCalledWith('', 'opaque', true));
+    pressBack();
+    await act(async () => { login.resolve({ choose: choice }); });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(field('Password').value).toBe('');
+    expect(harness.account.addAccount).not.toHaveBeenCalled();
+  });
+
+  it('discards the unused session when Back leaves a library choice', async () => {
+    harness.account.state = { status: 'signIn', server: { ...server, protocol: 'jellyfin' } };
+    const cancel = vi.fn();
+    harness.account.signIn.mockResolvedValueOnce({ choose: { libraries: [{ id: '1', name: 'Records' }], cancel } });
+    wrap(<screens.SignInScreen />);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await screen.findByText('Records');
+    pressBack();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(field('Password').value).toBe('');
+    expect(harness.account.addAccount).not.toHaveBeenCalled();
+  });
+
   it('submits codes with Go, advances from usernames, and labels the secret visibility control', () => {
     render(<forms.AuthSection title="Credentials">
       <forms.AuthField kind="username" placeholder="Username" value="" onChange={vi.fn()} />
@@ -765,7 +916,7 @@ describe('Android account forms', () => {
     expect(screen.getByText('Hide API key')).toBeTruthy();
   });
 
-  it('keeps a Back row on Plex linking and hides the redundant waiting spinner from TalkBack', async () => {
+  it.each(['row', 'system'])('leaves Plex linking with %s Back and hides the redundant waiting spinner from TalkBack', async action => {
     harness.account.state = { status: 'connect', previous: { ...server, protocol: 'plex' } };
     harness.startLink.mockResolvedValueOnce({ code: 'ABCD', poll: vi.fn() });
     wrap(<screens.ConnectScreen />);
@@ -776,17 +927,20 @@ describe('Android account forms', () => {
     await screen.findByText('ABCD');
     expect(screen.getByText('Waiting for approval…')).toBeTruthy();
     expect(screen.queryByRole('progressbar')).toBeNull();
-    fireEvent.click(screen.getByText('Back'));
+    if (action === 'system') pressBack();
+    else fireEvent.click(screen.getByText('Back'));
     expect(field('Server address')).toBeTruthy();
   });
 
-  it('returns to the password form from the Quick Connect back row', async () => {
+  it.each(['row', 'system'])('returns to the password form from Quick Connect with %s Back', async action => {
     harness.account.state = { status: 'signIn', server: { ...server, protocol: 'jellyfin' } };
     harness.account.quickConnect.mockResolvedValueOnce({ code: '123456', poll: vi.fn() });
     wrap(<screens.SignInScreen />);
     fireEvent.click(screen.getByText('Use Quick Connect'));
     await screen.findByText('123456');
-    fireEvent.click(screen.getByText('Back to sign in'));
+    if (action === 'system') pressBack();
+    else fireEvent.click(screen.getByText('Back to sign in'));
+    expect(harness.account.addAccount).not.toHaveBeenCalled();
     expect(field('Password').type).toBe('password');
     expect(screen.getByText('Show password')).toBeTruthy();
   });

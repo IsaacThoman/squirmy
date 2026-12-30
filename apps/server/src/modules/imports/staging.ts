@@ -65,11 +65,20 @@ export async function writeLimited(source: Readable, file: string, limit: number
 
 export type TreeFile = { relPath: string; absolute: string; size: number }
 
+type TreeFilesOptions = {
+  /** Skip regular files that disappear (`ENOENT`) between directory listing and `lstat`. */
+  ignoreMissing?: boolean
+}
+
 /**
  * Regular files under `dir` with paths relative to it, in sorted order. Symbolic links,
  * devices and the server's temporary names are skipped and never followed.
  */
-export async function* treeFiles(dir: string, relDir = ''): AsyncGenerator<TreeFile> {
+export function treeFiles(dir: string, options: TreeFilesOptions = {}): AsyncGenerator<TreeFile> {
+  return walkTreeFiles(dir, '', options)
+}
+
+async function* walkTreeFiles(dir: string, relDir: string, options: TreeFilesOptions): AsyncGenerator<TreeFile> {
   const entries = await readdir(path.join(dir, relDir), { withFileTypes: true }).catch((error: unknown) => {
     if (errorCode(error) === 'ENOENT') return []
     throw error
@@ -78,10 +87,14 @@ export async function* treeFiles(dir: string, relDir = ''): AsyncGenerator<TreeF
   for (const entry of entries) {
     if (entry.name.startsWith(TEMP_PREFIX)) continue
     const relPath = relDir ? `${relDir}/${entry.name}` : entry.name
-    if (entry.isDirectory()) yield* treeFiles(dir, relPath)
+    if (entry.isDirectory()) yield* walkTreeFiles(dir, relPath, options)
     else if (entry.isFile()) {
       const absolute = path.join(dir, relPath)
-      yield { relPath, absolute, size: (await lstat(absolute)).size }
+      const info = await lstat(absolute).catch((error: unknown) => {
+        if (options.ignoreMissing && errorCode(error) === 'ENOENT') return null
+        throw error
+      })
+      if (info) yield { relPath, absolute, size: info.size }
     }
   }
 }

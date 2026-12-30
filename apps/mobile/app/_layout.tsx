@@ -1,9 +1,11 @@
 import { QueryClientProvider } from '@tanstack/react-query';
+import { requireOptionalNativeModule } from 'expo';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useEffect, useMemo, useState, type ComponentType } from 'react';
 import { DynamicColorIOS, Platform, PlatformColor } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { AccountProvider, createQueryClient, useAccount } from '../src/account/AccountProvider';
 import { CarPlayController } from '../src/carplay/CarPlayController';
@@ -19,6 +21,8 @@ import { MaterialThemeProvider } from '../src/material/MaterialTheme';
 import { ShareLinkDialogHost } from '../src/library/ShareLinkDialog';
 import { PlayerErrorBoundary } from '../src/player/PlayerError';
 import { PlayerTransitionProvider } from '../src/player/transition';
+import { usePhoneScene, PhoneSceneActive, type PhoneScene } from '../src/phoneScene';
+import { TabWindowInsets } from '../src/tabChrome';
 import { PlaybackProvider } from '../src/playback';
 import { noScrollEdgeEffects } from '../src/scrollEdgeEffects';
 import { StreamingCacheProvider } from '../src/streamingCache/StreamingCacheProvider';
@@ -37,9 +41,11 @@ export { AppError as ErrorBoundary } from '../src/ScreenError';
 // Held until the stored session and the saved lists are read, so launch never flashes the wrong screen.
 void SplashScreen.preventAutoHideAsync();
 
-const ActivityResume: ComponentType | null = Platform.OS === 'android'
+const phoneScene = requireOptionalNativeModule<PhoneScene>('SquirmyPhoneScene');
+
+const AppPlaybackProvider = Platform.OS === 'android'
   ? (require('../src/player/MediaResumeRoot.android') as typeof import('../src/player/MediaResumeRoot.android')).ActivityResume
-  : null;
+  : PlaybackProvider;
 
 // Bench builds (EXPO_PUBLIC_SQUIRMY_BENCH=1, src/dev/bench) run scenarios named in the launch
 // environment. The condition is inlined when bundling, so other builds leave the runner out.
@@ -80,16 +86,13 @@ function Root() {
                     <DownloadsProvider>
                       <StreamingCacheProvider>
                         <KeptArtworkProvider>
-                          <PlaybackProvider>
-                            {ActivityResume && <ActivityResume />}
+                          <AppPlaybackProvider>
                             <CarPlayController />
                             <StatusBar style={darkBackground ? 'light' : 'dark'} />
-                            <SystemSurfaces />
                             <WatchCompanion />
                             {BenchRunner && <BenchRunner />}
-                            <Routes />
-                            <DialogHost />
-                          </PlaybackProvider>
+                            <PhoneWindow />
+                          </AppPlaybackProvider>
                         </KeptArtworkProvider>
                       </StreamingCacheProvider>
                     </DownloadsProvider>
@@ -104,11 +107,26 @@ function Root() {
   );
 }
 
+function PhoneWindow() {
+  const { mounted, active } = usePhoneScene(phoneScene, initialWindowMetrics != null);
+  const insets = useSafeAreaInsets();
+  const [routesMounted, setRoutesMounted] = useState(false);
+  return <>
+    {mounted && <PhoneSceneActive.Provider value={active}>
+      <TabWindowInsets.Provider value={insets}>
+        <Routes onMountChange={setRoutesMounted} />
+        <DialogHost />
+      </TabWindowInsets.Provider>
+    </PhoneSceneActive.Provider>}
+    <SystemSurfaces phoneMounted={routesMounted} />
+  </>;
+}
+
 /**
  * Connect, then sign in, then the app. Each step is the only one reachable until it is done; an
  * account an admin has not approved yet waits on its own screen.
  */
-function Routes() {
+function Routes({ onMountChange }: { onMountChange: (mounted: boolean) => void }) {
   const colors = useColors();
   const { state } = useAccount();
   const restoring = state.status === 'restoring';
@@ -125,6 +143,9 @@ function Routes() {
   const tall = Platform.OS === 'android' ? pageOptions : iosFullSheetOptions;
 
   useEffect(() => {
+    // Expo seeds navigation keys even on a car-only launch. Release links only after
+    // the phone Stack has committed and registered its navigator.
+    onMountChange(!restoring);
     if (!restoring) {
       SplashScreen.hide();
       if (process.env.EXPO_PUBLIC_SQUIRMY_BENCH === '1') {
@@ -134,7 +155,7 @@ function Routes() {
         }
       }
     }
-  }, [restoring]);
+  }, [restoring, onMountChange]);
   const stackScreenOptions = useMemo(() => ({
     headerShown: false,
     contentStyle: { backgroundColor: colors.background },

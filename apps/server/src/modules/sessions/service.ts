@@ -17,14 +17,13 @@ import { conflict } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import type { RealtimeServer } from '../../realtime/index.js'
 import { requestRecording } from '../acquisition/coverage.js'
-import { blockedRecordingsFor } from '../catalog/blocked.js'
 import { resolveOne } from '../catalog/redirects.js'
 import { emitPlaybackWebhook } from '../integrations/playback.js'
 import { rememberDevice } from '../auth/service.js'
 import { suggestAutoplay } from '../radio/suggest.js'
 import { AUTOPLAY_BATCH, AUTOPLAY_DISMISSED_LIMIT, autoplayRequest, playableAutoplayCount } from './autoplay.js'
 import { recordCollectionPlay } from './collection-plays.js'
-import { entriesNeedingFormat, entryUpdates, isRequester, lookupTracks, trustSeeds } from './entries.js'
+import { blockedQueueRecordings, entriesNeedingFormat, entryUpdates, isRequester, lookupTracks, trustSeeds } from './entries.js'
 import { countUntil, followPlay, insertPlay, isCompleted, isSkipped, notifyPlayStart, type OpenPlay, savePlay } from './plays.js'
 import { refreshVisualizer, visualizerMembership } from './visualizer.js'
 import { guestOutputId, jams, type Guest } from './jams.js'
@@ -1408,7 +1407,7 @@ async function applyCommand(
   const active = record.session.activeDeviceId
   const activeDeviceAway = active !== null && active !== deviceId && !connectedDevice(userId, active)
   const next = command.type === 'undo'
-    ? undo(record, command.commandId, now, commandId)
+    ? await undo(record, command.commandId, now, commandId)
     : reduceParsedSession(record.session, { command, now, commandId, deviceId: canPlay ? deviceId : undefined, activeDeviceAway })
   if (typeof next === 'string') return ack({ ok: false, error: next })
   rememberCommand(record, commandId)
@@ -1562,14 +1561,35 @@ function canTransferTo(record: SessionRecord, deviceId: string): boolean {
 
 /**
  * The session with the edit sent as `target` undone, taking it off the stack, or an error
- * code (see "Undo" in the session contract).
+ * code (see "Undo" in the session contract). Entries restored after being absent
+ * (`removeFromQueue`, `clearQueue`) have `blocked` refreshed against the user's current
+ * song and artist blocks before the change commits.
  */
-function undo(record: SessionRecord, target: string, now: number, commandId: string): Session | string {
+async function undo(record: SessionRecord, target: string, now: number, commandId: string): Promise<Session | string> {
   record.undo = fresh(record.undo, now)
   const step = record.undo.find(item => item.commandId === target)
   if (!step) return 'nothing_to_undo'
-  const next = applyUndo(record.session, step, now, commandId)
-  // One that no longer applies is gone either way; a full queue may have room later.
+  let next = applyUndo(record.session, step, now, commandId)
+  if (typeof next !== 'string' && (step.type === 'removeFromQueue' || step.type === 'clearQueue')) {
+    // Clear restores a prefix, excluding entries already back in the session.
+    const restored = step.type === 'removeFromQueue' ? [step.entry] : next.manual.slice(0, next.manual.length - record.session.manual.length)
+    const blocked = await blockedQueueRecordings(record.userId, restored.map(entry => entry.trackId))
+    const refresh = (entry: QueueEntry): QueueEntry => {
+      const nowBlocked = blocked.has(entry.trackId)
+      if (Boolean(entry.blocked) === nowBlocked) return entry
+      if (nowBlocked) return { ...entry, blocked: true }
+      const { blocked: _blocked, ...rest } = entry
+      return rest
+    }
+    if (step.type === 'removeFromQueue') {
+      // One removal can restore the same entry in history and the current cycle.
+      const entry = refresh(step.entry)
+      if (entry !== step.entry) next = applyUndo(record.session, { ...step, entry }, now, commandId)
+    } else {
+      next = { ...next, manual: [...restored.map(refresh), ...record.session.manual] }
+    }
+  }
+  // A full queue can make room later. A failed lookup above leaves the edit retryable.
   if (next !== 'queue_full') record.undo = record.undo.filter(item => item !== step)
   return next
 }
@@ -1977,7 +1997,7 @@ export async function markRecordingRestored(recordingId: string): Promise<void> 
 async function syncRecordBlocked(record: SessionRecord): Promise<void> {
   const entries = entriesOf(record.session)
   if (!entries.length) return
-  const blocked = await blockedRecordingsFor(record.userId, entries.map(entry => entry.trackId))
+  const blocked = await blockedQueueRecordings(record.userId, entries.map(entry => entry.trackId))
   const toBlock = [...new Set(entries.filter(entry => !entry.blocked && blocked.has(entry.trackId)).map(entry => entry.trackId))]
   const toUnblock = [...new Set(entries.filter(entry => entry.blocked && !blocked.has(entry.trackId)).map(entry => entry.trackId))]
   if (toBlock.length) applyServer(record, { type: 'setBlockedTracks', trackIds: toBlock, blocked: true })

@@ -90,12 +90,16 @@ const RELOAD_WAIT_MS = 1500
 
 /** Takes the named lock and holds it until the page goes away. Resolves false when it is taken elsewhere. */
 function hold(locks: LockManager, name: string, waitMs: number): Promise<boolean> {
-  return new Promise(resolve => {
+  return new Promise((resolve, reject) => {
     const options: LockOptions = waitMs ? { signal: AbortSignal.timeout(waitMs) } : { ifAvailable: true }
     locks.request(name, options, lock => {
       resolve(lock !== null)
       return lock ? new Promise<never>(() => {}) : undefined
-    }).catch(() => resolve(false))
+    }).catch((error: unknown) => {
+      // A reload that timed out can try another slot. Denied access affects every slot.
+      if (waitMs && (options.signal?.aborted || (error instanceof DOMException && error.name === 'TimeoutError'))) resolve(false)
+      else reject(error)
+    })
   })
 }
 
@@ -110,8 +114,8 @@ function hold(locks: LockManager, name: string, waitMs: number): Promise<boolean
  */
 export function claimTabDevice(): Promise<TabDevice> {
   if (claim) return claim
+  const base = webDevice()
   const claiming: Promise<TabDevice> = (async () => {
-    const base = webDevice()
     const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
     if (!locks) return { device: base, slot: 1 }
     const nav = typeof performance === 'undefined'
@@ -124,7 +128,10 @@ export function claimTabDevice(): Promise<TabDevice> {
         return { device: { ...base, id }, slot }
       }
     }
-  })()
+  })().catch(() => {
+    // A browser may expose the API but deny access. Use the same fallback as a browser without it.
+    return { device: base, slot: 1 }
+  })
   // React's `use` reads a promise marked settled this way without suspending, so a page that
   // claimed its device before rendering does not stop at the splash screen first.
   void claiming.then(value => Object.assign(claiming, { status: 'fulfilled', value }), () => {})

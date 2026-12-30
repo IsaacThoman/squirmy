@@ -78,31 +78,23 @@ describe('backgroundHoldState', () => {
 });
 
 describe('canCarPlayPlay', () => {
-  const base = createInitialSession();
+  const session = { ...createInitialSession(), current: entry() };
 
-  it('allows CarPlay Play when unowned even if the socket is briefly reconnecting', () => {
-    expect(canCarPlayPlay(
-      { connection: 'connecting', isActiveDevice: false, session: { ...base, activeDeviceId: null } },
-      false,
-    )).toBe(true);
+  it.each(['phone', 'web', null])('waits for confirmation even if the saved owner was %s', activeDeviceId => {
+    const saved = { ...session, activeDeviceId };
+    expect(canCarPlayPlay({ session: saved, connection: 'connecting' }, false)).toBe(false);
+    expect(canCarPlayPlay({ session: saved, connection: 'connecting' }, true)).toBe(false);
+    expect(canCarPlayPlay({ session: saved, connection: 'offline' }, false)).toBe(false);
+    expect(canCarPlayPlay({ session: saved, connection: 'offline' }, true)).toBe(true);
+    expect(canCarPlayPlay({ session: saved, connection: 'online' }, false)).toBe(true);
   });
 
-  it('allows CarPlay Play when this phone is active, online, or offline, and blocks stealing another device while reconnecting', () => {
-    expect(canCarPlayPlay(
-      { connection: 'connecting', isActiveDevice: true, session: { ...base, activeDeviceId: 'phone' } },
-      false,
-    )).toBe(true);
-    expect(canCarPlayPlay(
-      { connection: 'online', isActiveDevice: false, session: { ...base, activeDeviceId: 'web' } },
-      false,
-    )).toBe(true);
-    expect(canCarPlayPlay(
-      { connection: 'offline', isActiveDevice: false, session: { ...base, activeDeviceId: 'web' } },
-      true,
-    )).toBe(true);
-    expect(canCarPlayPlay(
-      { connection: 'connecting', isActiveDevice: false, session: { ...base, activeDeviceId: 'web' } },
-      false,
-    )).toBe(false);
+  it('leaves a running session alone, and does not advance failed or blocked songs', () => {
+    const running = { ...session, playing: true, activeDeviceId: 'web' };
+    expect(canCarPlayPlay({ session: running, connection: 'online' }, false)).toBe(false);
+    expect(canCarPlayPlay({ session: running, connection: 'offline' }, true)).toBe(false);
+    for (const current of [null, entry({ blocked: true }), entry({ state: 'failed' })]) {
+      expect(canCarPlayPlay({ session: { ...session, current }, connection: 'online' }, false)).toBe(false);
+    }
   });
 });

@@ -24,7 +24,7 @@ export function useCollectionStart() {
     (current.current === null && store !== null && libraryStoreOf(queryClient) === store);
   const run = <T>(
     key: string, load: (api: Api, live: () => boolean) => Promise<T>, ready: (result: T) => void,
-    failure: string | (() => void), intent: 'play' | 'enqueue' = 'play',
+    failure: string | (() => void), intent: 'play' | 'enqueue' | 'snapshot' = 'play',
   ) => {
     const { api, starts } = session;
     if (!api || current.current !== session || starts.pending(key)) return;
