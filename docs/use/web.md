@@ -40,6 +40,7 @@ See [Playback](../server/playback.md) and [Acquisition](../server/acquisition.md
 
 - **Gapless playback** works in Chromium browsers (Chrome, Edge); Firefox and Safari have a short gap between tracks.
 - **Browser-local sound** in **Settings → Playback** includes **Crossfade** (2–12 s), **Smart transitions**, a 10-band **Equalizer**, and an **Output** picker (Chrome/Edge). The loudness true-peak limiter requires **HTTPS** or `localhost`.
+- **Songs still to be fetched**: if you may fetch music, a small cloud after a song's title means it is not on this server yet; playing it fetches it. Its row then says **Waiting**, **Getting**, and **Ready** or **Failed**. An album with only some of its songs here says how many, such as **5 of 17 on this server**.
 - **Continue from here**: when the playing song appears in another list, choose **Continue from here** to play that list next without interrupting playback.
 - **Pop-out player**: in Chrome and Edge, click **Pop out player** in the player bar for an always-on-top mini window (unavailable in Safari and Firefox).
 - **Multi-select and drag-and-drop**: select tracks with `Click`, `Ctrl/⌘-click`, `Shift-click`, or `Ctrl/⌘+A` to use the bottom action bar. Drag songs, albums, playlists, or mixes onto a sidebar playlist, **Liked Songs**, the queue, or the player bar (**Drop to play next**).

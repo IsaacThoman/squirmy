@@ -16,11 +16,12 @@ import { TRACK_ROW_HEIGHT, useDensity } from '@/lib/density'
 import { formatDuration, formatRelative } from '@/lib/format'
 import { useEventCallback } from '@/lib/use-event-callback'
 import { cn } from '@/lib/utils'
-import { useViewer } from '@/player/on-demand-context'
-import { PlayerControlsContext, useCurrentElsewhere, useTrackPlayback } from '@/player/player-context'
+import { useFetchStatus, useViewer } from '@/player/on-demand-context'
+import { PlayerControlsContext, useCurrentElsewhere, useTrackPlayback, useTrackSound } from '@/player/player-context'
 import { ArtistLinks } from './ArtistLinks'
 import { Cover } from './Cover'
 import { Equalizer } from './Equalizer'
+import { FetchMark } from './FetchMark'
 import { SaveHeart } from './LibrarySave'
 import { PrefetchLink } from './PrefetchLink'
 import { onControl, SelectionContext, useSelected, useSelectionSize } from './selection'
@@ -234,8 +235,9 @@ function TrackRowMenuHost({ menuProps, track, index, selected, picked, unavailab
 }
 
 /**
- * One song. A song that plays looks the same wherever its file is (on the server, or fetched
- * as it plays); one that does not is gray and says "Not available".
+ * One song. One on the server, the normal state, says nothing of it; one that playing would
+ * fetch has a small cloud, and says how its fetch is going. One that does not play is gray and
+ * says "Not available".
  */
 export function TrackRow({ track, index, selectionKey, number, movementName, addedAt, addedByName, variant = 'album', wanted, cachePinned, onPlay, onAction, playlists, ratings, extraMenu, reorder, dropSide, style, albumCredit, canShare, canDownloadFile, canBlock, forceUnavailable, context, onContinue, setSize, onFocusRow, onDragRow, onMenuRow, contained = true }: TrackRowProps) {
   const { rowProps, trigger, menuProps, present } = useTrackRowMenu()
@@ -252,12 +254,15 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
   // Only this row's part of the session: it renders again when it becomes or stops being the current track, or that track plays, pauses or waits.
   const playback = useTrackPlayback(track.id)
   const { liked } = track
-  const unavailable = Boolean(forceUnavailable) || playback === 'failed' || !isPlayable(track, viewer)
+  const fetch = useFetchStatus(track, useTrackSound(track.id))
+  const playable = isPlayable(track, viewer)
+  const unavailable = Boolean(forceUnavailable) || playback === 'failed' || !playable
   // A song that failed to play says so; one gray for being explicit or blocked says that.
-  const unavailableText = forceUnavailable ?? (playback === 'failed' ? UNAVAILABLE_LABEL : unavailableLabel(track, viewer))
+  const unavailableText = forceUnavailable ?? (playback === 'failed' ? (fetch === 'failed' && playable ? 'Failed' : UNAVAILABLE_LABEL) : unavailableLabel(track, viewer))
   const current = playback !== null && playback !== 'failed'
   const playing = playback === 'playing' || playback === 'loading'
-  const loading = playback === 'loading'
+  // A song still being fetched is not playing yet, so its row does not look as if it were.
+  const loading = playback === 'loading' || (playback === 'playing' && (fetch === 'waiting' || fetch === 'getting'))
   // The song playing, from another list: this list starts from it, rather than the row pausing it.
   const elsewhere = useCurrentElsewhere(track.id, context)
   const play = current && !elsewhere ? controls?.togglePlay ?? onPlay : onPlay
@@ -324,6 +329,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
     <div className="flex min-w-0 items-center gap-1.5">
       <span title={track.title} className={cn('truncate text-sm', unavailable && 'text-muted-foreground')}>{movementName ?? track.title}</span>
       <DownloadedBadge track={track} />
+      {!unavailable && <FetchMark status={fetch} />}
       {track.explicit && <ExplicitBadge />}
       {unavailable && <span className="sr-only">({unavailableText})</span>}
       {selected && <span className="sr-only">(selected)</span>}

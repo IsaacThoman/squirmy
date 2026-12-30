@@ -281,10 +281,11 @@ export const PlaybackVisibilityContext = createContext(true)
 /**
  * The session's current track as a song row shows it. `loading`: its music is on its way (a
  * fetch looks like buffering). `failed`: its music could not be had, so that row is unavailable
- * rather than current, before the track's own availability reaches the list. `context`: where
+ * rather than current, before the track's own availability reaches the list. `waiting`: it is
+ * meant to play and has no sound yet, from the first moment (`loading` is a wait that lingers). `context`: where
  * the session plays from, so the row of that track in another list knows it is elsewhere.
  */
-export type NowPlaying = { trackId: string; playing: boolean; loading: boolean; failed?: boolean; context?: ContextKey | null }
+export type NowPlaying = { trackId: string; playing: boolean; loading: boolean; waiting?: boolean; failed?: boolean; context?: ContextKey | null }
 
 type ContextKey = Pick<PlaybackContext, 'type' | 'id'>
 
@@ -292,7 +293,7 @@ type ContextKey = Pick<PlaybackContext, 'type' | 'id'>
 export type TrackPlayback = 'playing' | 'paused' | 'loading' | 'failed' | null
 
 const sameNowPlaying = (a: NowPlaying | null, b: NowPlaying | null) => a === b || (a !== null && b !== null
-  && a.trackId === b.trackId && a.playing === b.playing && a.loading === b.loading && Boolean(a.failed) === Boolean(b.failed)
+  && a.trackId === b.trackId && a.playing === b.playing && a.loading === b.loading && Boolean(a.waiting) === Boolean(b.waiting) && Boolean(a.failed) === Boolean(b.failed)
   && a.context?.type === b.context?.type && (a.context?.id ?? null) === (b.context?.id ?? null))
 
 /**
@@ -328,6 +329,7 @@ export function nowPlayingOf(state: Pick<PlayerState, 'current' | 'playing' | 'w
     trackId: state.current.track.id,
     playing: state.playing,
     loading,
+    waiting: state.waiting,
     failed: readsUnavailable(state.current.entry, state.outage),
     context: state.context && { type: state.context.type, id: state.context.id },
   }
@@ -357,6 +359,16 @@ function playbackOf(now: NowPlaying | null, trackId: string): TrackPlayback {
 export function useTrackPlayback(trackId: string): TrackPlayback {
   const store = useContext(NowPlayingContext)
   return useSyncExternalStore(store.subscribe, () => playbackOf(store.get(), trackId))
+}
+
+/** Whether `trackId` is the current track and playing: `waiting` before it has sound, then `audible`. */
+export function useTrackSound(trackId: string): 'waiting' | 'audible' | null {
+  const store = useContext(NowPlayingContext)
+  return useSyncExternalStore(store.subscribe, () => {
+    const now = store.get()
+    if (now?.trackId !== trackId || now.failed) return null
+    return now.waiting || now.loading ? 'waiting' : now.playing ? 'audible' : null
+  })
 }
 
 /**

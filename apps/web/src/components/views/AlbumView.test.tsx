@@ -6,7 +6,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
 import { album, artistDetail, similarMixDetail, summary } from '@/fixtures/catalog'
 import { currentUser, users } from '@/fixtures/server'
-import { LOADING_SPINNER_DELAY_MS } from '@/player/use-still-loading'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
 import { TRACK_LIST_WAIT_MS } from './AlbumView'
@@ -232,31 +231,36 @@ describe('album page', () => {
   })
 
   describe('for someone the server fetches music for', () => {
-    it('looks like any album, with nothing about where its music is', async () => {
+    it('plays like any album, and marks each song that is still to be fetched', async () => {
       renderWithApp(<AppRoutes />, `/album/${lowTide.id}`)
       const tracks = await screen.findByRole('list', { name: 'Low Tide tracks' })
       expect(document.body.textContent).not.toMatch(machinery)
       expect(within(tracks).getAllByRole('listitem').filter(row => row.getAttribute('aria-disabled'))).toHaveLength(0)
+      expect(within(tracks).getAllByRole('img', { name: 'Not on this server yet' })).toHaveLength(lowTide.trackCount)
+      expect(screen.queryByText(/on this server$/)).toBeNull()
       expect(screen.queryByRole('button', { name: /Wantlist/ })).toBeNull()
       expect(await albumMenuItem('Play')).not.toHaveAttribute('aria-disabled', 'true')
     })
 
-    it('plays a song that is not on the server yet and waits six seconds before showing the loading spinner', async () => {
-      vi.useFakeTimers({ shouldAdvanceTime: true })
-      try {
-        const { services, socket } = fakeServices()
-        renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, services)
-        const edit = lowTide.discs[0].tracks[1]
-        await userEvent.click(await screen.findByRole('button', { name: `Play ${edit.title}` }))
-        await waitFor(() => expect(socket.session.current?.trackId).toBe(edit.id))
-        const row = within(screen.getByRole('list', { name: 'Low Tide tracks' })).getAllByRole('listitem')[1]!
-        expect(within(row).queryByRole('status', { name: 'Loading' })).toBeNull()
-        act(() => { vi.advanceTimersByTime(LOADING_SPINNER_DELAY_MS) })
-        expect(within(row).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
-        expect(document.body.textContent).not.toMatch(/preparing/i)
-      } finally {
-        vi.useRealTimers()
-      }
+    it('says how many songs of a part-owned album are on the server', async () => {
+      renderWithApp(<AppRoutes />, `/album/${blueHour.id}`)
+      const tracks = await screen.findByRole('list', { name: 'Blue Hour tracks' })
+      expect(screen.getByText('5 of 7 on this server')).toBeInTheDocument()
+      expect(within(tracks).getAllByRole('img', { name: 'Not on this server yet' })).toHaveLength(1)
+    })
+
+    it('shows a song that is not on the server yet as on its way from the moment it is played, and follows its fetch', async () => {
+      const { services, socket } = fakeServices()
+      renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, services)
+      const edit = lowTide.discs[0].tracks[1]
+      await userEvent.click(await screen.findByRole('button', { name: `Play ${edit.title}` }))
+      await waitFor(() => expect(socket.session.current?.trackId).toBe(edit.id))
+      const row = within(screen.getByRole('list', { name: 'Low Tide tracks' })).getAllByRole('listitem')[1]!
+      expect(await within(row).findByRole('status', { name: 'Loading' })).toBeInTheDocument()
+      expect(within(row).getByText('Waiting')).toBeInTheDocument()
+      act(() => socket.serverEmit('event', { type: 'acquisition.updated', jobId: '00000000-0000-4000-8b00-000000000001', trackId: edit.id, status: 'downloading' }))
+      expect(within(row).getByText('Getting')).toBeInTheDocument()
+      expect(document.body.textContent).not.toMatch(/preparing/i)
     })
 
     it('saves the album with the heart at once, and takes it out again', async () => {

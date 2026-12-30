@@ -82,8 +82,8 @@ export function canFetch(user: Viewer | null | undefined): boolean {
  * one a provider keeps as part of the collection (`remote`); `on_demand` plays for a
  * requester, and nothing else plays; a song the viewer blocked, or one by an
  * artist they blocked (`isTrackBlocked`), or an explicit song for someone who has explicit
- * content off (`explicitBlocked`) never plays. A playable track looks the same wherever its
- * file is.
+ * content off (`explicitBlocked`) never plays. A playable track is never gray,
+ * wherever its file is.
  */
 export function isPlayable(
   track: Pick<TrackSummary, 'availability'> & { explicit?: boolean | null } & Blockable,
@@ -135,7 +135,8 @@ export function albumPresentation(
 
 /**
  * The one line an album page shows about what is missing: "8 of 13 songs available" for a
- * viewer who cannot fetch the rest. Requesters never see counts, and a fully available or
+ * viewer who cannot fetch the rest. Requesters get no line here (the
+ * web app has its own for how much is on the server), and a fully available or
  * dimmed album needs no line.
  */
 export function albumNote(

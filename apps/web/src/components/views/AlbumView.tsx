@@ -21,7 +21,7 @@ import { Badge, EmptyState } from '@/components/ui/feedback'
 import { DropdownMenu, type MenuEntry } from '@/components/ui/menu'
 import { useDownloadMenu } from '@/offline/use-download-menu'
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
-import { albumNote, albumPresentation, albumTypeLabel, artistBlocked, awaitsTrackList, isPlayable, relatedAlbums } from '@/lib/catalog'
+import { albumNote, albumPresentation, albumTypeLabel, artistBlocked, awaitsTrackList, canFetch, isPlayable, relatedAlbums } from '@/lib/catalog'
 import { formatReleaseDate } from '@/lib/format'
 import { useEngine } from '@/player/engine/engine-context'
 import { useLibrary } from '@/player/library-context'
@@ -103,7 +103,9 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
   const cachePinned = library.isCachePinned('album', album.id)
   const toggleCachePin = () => library.setCachePinned({ type: 'album', id: album.id, title: album.title }, !cachePinned)
   const enqueue = (placement: 'next' | 'last') => controls.enqueue(playable, placement)
+  // Someone who may not fetch the rest is told what plays; a requester, for whom it all does, what is here.
   const note = albumNote(album, viewer)
+    ?? (album.availability === 'partial' && canFetch(viewer) ? `${album.ownedTrackCount} of ${album.trackCount} on this server` : null)
 
   return (
     <div>

@@ -9,6 +9,7 @@ import { SaveHeart } from '@/components/music/LibrarySave'
 import { SelectionContext, useSelected, useSelectionSize, type Selection } from '@/components/music/selection'
 import { SelectionBar, type BarAction } from '@/components/music/SelectionBar'
 import { songsLabel } from '@/components/music/track-menu'
+import { FetchMark } from '@/components/music/FetchMark'
 import { useTrackRowMenu, type AnchoredMenuState } from '@/components/music/TrackRowMenu'
 import { commandKey, focusRow, useListSelection } from '@/components/music/use-list-selection'
 import { useVirtualRows } from '@/components/music/use-virtual-rows'
@@ -21,7 +22,7 @@ import { Switch } from '@/components/ui/switch'
 import { draggedMusic } from '@/lib/drag'
 import { dropIndex } from '@/lib/reorder'
 import { blockedLabel, explicitBlocked, isPlayable, isTrackBlocked, TRACK_BLOCKED_LABEL, UNAVAILABLE_LABEL, unavailableLabel } from '@/lib/catalog'
-import { useViewer } from '@/player/on-demand-context'
+import { useFetchStatus, useViewer } from '@/player/on-demand-context'
 import { cn } from '@/lib/utils'
 import { errorMessage } from '@/api/errors'
 import { LibraryContext } from '@/player/library-context'
@@ -223,7 +224,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
                 {/* Now Playing already shows the current song, its menu and the transport. */}
                 {modes && state.current && (
                   <section aria-label="Now playing">
-                    <QueueRow item={state.current} current playing={state.playing} loading={loading} outage={state.outage} onNavigate={onNavigate} />
+                    <QueueRow item={state.current} current playing={state.playing} waiting={state.waiting} loading={loading} outage={state.outage} onNavigate={onNavigate} />
                   </section>
                 )}
               </div>
@@ -418,6 +419,8 @@ type QueueRowProps = {
   outage?: SessionOutage | null
   current?: boolean
   playing?: boolean
+  /** The current entry has no sound yet (`PlayerState.waiting`). */
+  waiting?: boolean
   /** Waiting long enough to show a spinner (`useLoadingSpinner`): the current row spins. */
   loading?: boolean
   onPlay?: () => void
@@ -462,11 +465,11 @@ function QueueRowMenuHost({ menuProps, track, unavailable, queued, joins, onNavi
 }
 
 /**
- * A song in the queue. Songs still being fetched look like any other: only the current one,
- * while its music is on its way, shows the spinner. One that could not be had is gray, says
+ * A song in the queue. One still to be fetched has a small cloud and says how its fetch is
+ * going, as in a track list; the current one shows the spinner while its music is on its way. One that could not be had is gray, says
  * "Not available" and does not play.
  */
-function QueueRow({ item, current, playing = false, loading = false, outage = null, onPlay: play, queued, joins = false, onNavigate, onRemove, rowButton, selected = false, menu, longPress = true, onPick }: QueueRowProps) {
+function QueueRow({ item, current, playing = false, waiting = false, loading = false, outage = null, onPlay: play, queued, joins = false, onNavigate, onRemove, rowButton, selected = false, menu, longPress = true, onPick }: QueueRowProps) {
   const { track, entry } = item
   const guest = useContext(GuestQueueContext)
   const library = useContext(LibraryContext)
@@ -481,7 +484,10 @@ function QueueRow({ item, current, playing = false, loading = false, outage = nu
   const failed = readsUnavailable(entry, outage) || blocked || explicitBlocked(track, viewer) || Boolean(guest && !isPlayable(track, viewer))
   // The session marks an entry blocked a moment before the song's own flag arrives: it is the song's block then.
   const failedText = blocked ? blockedLabel(track, viewer) ?? TRACK_BLOCKED_LABEL : readsUnavailable(entry, outage) ? UNAVAILABLE_LABEL : unavailableLabel(track, viewer)
-  const showSpinner = Boolean(current && loading)
+  // A ready entry's file is on the server, whatever the song's summary said when it was queued.
+  const status = useFetchStatus(entry.state === 'ready' ? { id: track.id, availability: 'server' } : track, current && playing ? (waiting ? 'waiting' : 'audible') : null)
+  const fetch = guest || failed ? null : status
+  const showSpinner = Boolean(current && (loading || (playing && (fetch === 'waiting' || fetch === 'getting'))))
   const onPlay = failed ? undefined : play
   const body = (
     <>
@@ -494,7 +500,10 @@ function QueueRow({ item, current, playing = false, loading = false, outage = nu
         )}
       </div>
       <span className="min-w-0 flex-1 text-left">
-        <span title={track.title} className={cn('block truncate text-sm', failed && 'text-muted-foreground')}>{track.title}</span>
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span title={track.title} className={cn('truncate text-sm', failed && 'text-muted-foreground')}>{track.title}</span>
+          <FetchMark status={fetch} />
+        </span>
         <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
           {addedBy && <span title={`Added by ${addedBy}`} className="flex shrink-0"><MemberAvatar name={addedBy} className="size-4 text-[8px]" /><span className="sr-only">Added by {addedBy}, </span></span>}
           <span className="truncate">{failed ? failedText : track.artistCredit}</span>

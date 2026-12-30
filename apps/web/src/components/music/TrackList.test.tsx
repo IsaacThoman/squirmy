@@ -1,10 +1,11 @@
 import type { PlaybackContext, TrackSummary } from '@squirmy/contracts'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState, type ReactNode } from 'react'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { track } from '@/fixtures/catalog'
 import type { Viewer } from '@/lib/catalog'
+import { FetchStatusStore } from '@/player/fetch-status'
 import { OnDemandContext } from '@/player/on-demand-context'
 import { NowPlayingContext, NowPlayingStore, PlayerControlsContext, usePlayerControls, type NowPlaying } from '@/player/player-context'
 import { renderWithApp } from '@/test/render'
@@ -13,7 +14,7 @@ import { TrackList, TrackRow } from './TrackList'
 const requester: Viewer = { role: 'member', canAcquire: true }
 const member: Viewer = { role: 'member', canAcquire: false }
 
-type RowOptions = { nowPlaying?: NowPlaying; onTogglePlay?: () => void; viewer?: Viewer; wanted?: boolean; canDownloadFile?: boolean; track?: TrackSummary; context?: PlaybackContext; onContinue?: (index: number) => void }
+type RowOptions = { nowPlaying?: NowPlaying; onTogglePlay?: () => void; viewer?: Viewer; fetches?: FetchStatusStore; wanted?: boolean; canDownloadFile?: boolean; track?: TrackSummary; context?: PlaybackContext; onContinue?: (index: number) => void }
 
 /** The fixture player's commands, with play and pause going to `onTogglePlay`. */
 function TogglePlay({ onTogglePlay, children }: { onTogglePlay?: () => void; children: ReactNode }) {
@@ -21,11 +22,11 @@ function TogglePlay({ onTogglePlay, children }: { onTogglePlay?: () => void; chi
   return <PlayerControlsContext value={onTogglePlay ? { ...controls, togglePlay: onTogglePlay } : controls}>{children}</PlayerControlsContext>
 }
 
-function renderRow(slug: string, { viewer = requester, nowPlaying, onTogglePlay, ...props }: RowOptions = {}) {
+function renderRow(slug: string, { viewer = requester, fetches, nowPlaying, onTogglePlay, ...props }: RowOptions = {}) {
   const onPlay = vi.fn()
   const onAction = vi.fn()
   renderWithApp(
-    <OnDemandContext value={{ viewer }}>
+    <OnDemandContext value={{ viewer, fetches }}>
       <NowPlayingContext value={new NowPlayingStore(nowPlaying ?? null)}>
         <TogglePlay onTogglePlay={onTogglePlay}>
           <ul><TrackRow track={track(slug)} index={0} variant="album" onPlay={onPlay} onAction={onAction} {...props} /></ul>
@@ -141,22 +142,75 @@ describe('TrackRow', () => {
     expect(within(row).getByText('1')).toHaveClass('pointer-events-none')
   })
 
-  it('looks the same for a requester whether the file is on the server or fetched as it plays', async () => {
-    const { row: here, onPlay } = renderRow('soft-signal')
-    const look = (row: HTMLElement, title: string) => ({
-      title: row.getAttribute('title'),
-      disabled: row.getAttribute('aria-disabled'),
-      name: within(row).getByText(title).className,
-      play: within(row).queryByRole('button', { name: `Play ${title}` }) !== null,
-    })
-    const onServer = look(here, 'Soft Signal')
+  it('marks a song playing would fetch for a requester, and says nothing of one on the server', () => {
+    const { row: here } = renderRow('soft-signal')
+    expect(within(here).queryByRole('img', { name: 'Not on this server yet' })).toBeNull()
     here.remove()
-    const { row: fetched } = renderRow('night-swimming-demo')
-    expect(look(fetched, 'Night Swimming (Demo)')).toEqual(onServer)
-    expect(fetched.textContent).not.toMatch(/on demand|library|preparing|not available/i)
-    expect(within(fetched).queryByLabelText(/on demand/i)).toBeNull()
-    await userEvent.click(within(fetched).getByRole('button', { name: 'Play Night Swimming (Demo)' }))
-    expect(onPlay).not.toHaveBeenCalled()
+    const { row } = renderRow('night-swimming-demo')
+    expect(within(row).getByRole('img', { name: 'Not on this server yet' })).toBeInTheDocument()
+    // It plays like any other: not gray, with its play button.
+    expect(row).not.toHaveAttribute('title')
+    expect(within(row).getByText('Night Swimming (Demo)')).not.toHaveClass('text-muted-foreground')
+    expect(within(row).getByRole('button', { name: 'Play Night Swimming (Demo)' })).toBeInTheDocument()
+  })
+
+  it('gives a member who may not fetch no mark: the song is gray', () => {
+    const { row } = renderRow('night-swimming-demo', { viewer: member })
+    expect(within(row).queryByRole('img', { name: 'Not on this server yet' })).toBeNull()
+  })
+
+  describe('while the server fetches its song', () => {
+    const song = track('night-swimming-demo')
+    const status = (row: HTMLElement) => row.querySelector('[data-slot=fetch-status]')?.textContent ?? null
+    const heard = (...updates: ('queued' | 'downloading' | 'completed' | 'failed')[]) => {
+      const fetches = new FetchStatusStore()
+      const hear = (next: typeof updates[number]) => fetches.update({ type: 'acquisition.updated', jobId: 'job', trackId: song.id, status: next })
+      updates.forEach(hear)
+      return { fetches, hear }
+    }
+    const current = (part: Partial<NowPlaying>): NowPlaying => ({ trackId: song.id, playing: true, loading: false, ...part })
+
+    it('says how it is going in place of the mark', () => {
+      const { fetches, hear } = heard('queued')
+      const { row } = renderRow('night-swimming-demo', { fetches })
+      expect(status(row)).toBe('Waiting')
+      expect(within(row).queryByRole('img', { name: 'Not on this server yet' })).toBeNull()
+      for (const [next, word] of [['downloading', 'Getting'], ['completed', 'Ready'], ['failed', 'Failed']] as const) {
+        act(() => hear(next))
+        expect(status(row)).toBe(word)
+      }
+      expect(within(row).getByRole('button', { name: `Play ${song.title}` })).toBeInTheDocument()
+    })
+
+    it('does not look as if it were playing before it has sound', () => {
+      const { row } = renderRow('night-swimming-demo', { fetches: heard('downloading').fetches, nowPlaying: current({ waiting: true }) })
+      expect(within(row).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+      expect(status(row)).toBe('Getting')
+      row.remove()
+      // Before the server has said anything of it.
+      const { row: asked } = renderRow('night-swimming-demo', { nowPlaying: current({ waiting: true }) })
+      expect(within(asked).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+      expect(status(asked)).toBe('Waiting')
+    })
+
+    it('is ready, with no spinner, once it is heard', () => {
+      const { row } = renderRow('night-swimming-demo', { fetches: heard('downloading').fetches, nowPlaying: current({}) })
+      expect(within(row).queryByRole('status', { name: 'Loading' })).toBeNull()
+      expect(status(row)).toBe('Ready')
+      expect(within(row).queryByRole('img', { name: 'Not on this server yet' })).toBeNull()
+    })
+
+    it('says a song that could not be fetched failed, once', () => {
+      const { row } = renderRow('night-swimming-demo', { fetches: heard('failed').fetches, nowPlaying: current({ failed: true }) })
+      expect(row).toHaveAttribute('title', 'Failed')
+      expect(status(row)).toBeNull()
+      expect(row.textContent).not.toMatch(/not available/i)
+    })
+
+    it('is ready once its file is on the server, though its import has not ended', () => {
+      const { row } = renderRow('night-swimming-demo', { fetches: heard('downloading').fetches, track: { ...song, availability: 'server' } })
+      expect(status(row)).toBe('Ready')
+    })
   })
 
   it.each([

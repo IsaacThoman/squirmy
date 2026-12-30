@@ -3,6 +3,8 @@ import { act, fireEvent, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { track } from '@/fixtures/catalog'
+import { FetchStatusStore } from '@/player/fetch-status'
+import { OnDemandContext } from '@/player/on-demand-context'
 import type { QueueItem } from '@/player/player-context'
 import { renderWithApp } from '@/test/render'
 import { type Player, type PlayerControls, type PlayerState } from '@/player/player-context'
@@ -121,12 +123,27 @@ describe('SortableQueue', () => {
     expect(onPlay).toHaveBeenCalledWith('e2')
   })
 
-  it('shows upcoming songs that wait to be fetched like any other', () => {
+  it('marks upcoming songs that wait to be fetched, for a requester only', () => {
     const waiting = items.map(item => ({ ...item, track: { ...item.track, availability: 'on_demand' as const }, entry: { ...item.entry, state: 'preparing' as const } }))
-    renderWithApp(<SortableQueue items={waiting} onMove={vi.fn()} onRemove={vi.fn()} onPlay={vi.fn()} />)
+    const fetches = new FetchStatusStore()
+    const queue = <SortableQueue items={waiting} onMove={vi.fn()} onRemove={vi.fn()} onPlay={vi.fn()} />
+    const { unmount } = renderWithApp(<OnDemandContext value={{ viewer: { role: 'member', canAcquire: false }, fetches }}>{queue}</OnDemandContext>)
+    expect(screen.queryByRole('img', { name: 'Not on this server yet' })).toBeNull()
+    unmount()
+    renderWithApp(<OnDemandContext value={{ viewer: { role: 'member', canAcquire: true }, fetches }}>{queue}</OnDemandContext>)
+    expect(screen.getAllByRole('img', { name: 'Not on this server yet' })).toHaveLength(items.length)
+    act(() => fetches.update({ type: 'acquisition.updated', jobId: 'job', trackId: waiting[1]!.track.id, status: 'downloading' }))
+    expect(screen.getByText('Getting')).toBeInTheDocument()
+    expect(screen.getAllByRole('img', { name: 'Not on this server yet' })).toHaveLength(items.length - 1)
     expect(screen.queryByRole('status')).toBeNull()
     expect(screen.queryByText(/preparing|on demand/i)).toBeNull()
     expect(screen.getByRole('button', { name: 'Play Amber' })).toHaveTextContent('Amber')
+  })
+
+  it('has no mark for a song whose file arrived after it was queued', () => {
+    const arrived = items.map(item => ({ ...item, track: { ...item.track, availability: 'on_demand' as const }, entry: { ...item.entry, state: 'ready' as const } }))
+    renderWithApp(<OnDemandContext value={{ viewer: { role: 'member', canAcquire: true } }}><SortableQueue items={arrived} onMove={vi.fn()} onRemove={vi.fn()} onPlay={vi.fn()} /></OnDemandContext>)
+    expect(screen.queryByRole('img', { name: 'Not on this server yet' })).toBeNull()
   })
 
   it('grays out a song that could not be had and says “Not available”', () => {
@@ -327,6 +344,14 @@ describe('QueueContent', () => {
     act(() => setState({ ...baseState, shuffle: true }))
     expect(titleReads).toBeGreaterThan(afterMount)
     expect(screen.getByRole('button', { name: 'Shuffle' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('spins the current row at once while its song is being fetched, and says so', () => {
+    const current = { ...items[0], track: { ...items[0].track, availability: 'on_demand' as const }, entry: { ...items[0].entry, id: 'e-fetch', state: 'preparing' as const } }
+    const controls = new Proxy({}, { get: () => vi.fn() }) as PlayerControls
+    renderWithApp(<OnDemandContext value={{ viewer: { role: 'member', canAcquire: true } }}><QueueContent player={{ state: queueState({ current, playing: true, waiting: true }), controls }} /></OnDemandContext>)
+    expect(screen.getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+    expect(screen.getByText('Waiting')).toBeInTheDocument()
   })
 
   it('waits six seconds before spinning the current row in the queue and clears immediately when playback starts', () => {
