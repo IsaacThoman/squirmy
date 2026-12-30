@@ -3913,7 +3913,185 @@ describe('SessionClient sleep timer', () => {
     await vi.advanceTimersByTimeAsync(1500)
     expect(client.getSnapshot().session.playing).toBe(false)
     expect(engine.getStatus().state).toBe('paused')
+    expect(engine.loaded!.gain).toBe(1)
+    expect(client.getSnapshot().session.sleepTimer).toBeUndefined()
   })
+
+  it.each(['play', 'next'] as const)(
+    'lets a deliberate offline %s resume audibly after a server-set timer expires and supports replacing the timer',
+    async action => {
+      const context = setup({ fading: false })
+      await context.settle()
+      context.client.dispatch({ type: 'playTracks', tracks: seeds(1, 2, 3), seed: 1 })
+      await context.settle()
+      context.client.dispatch({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: 60_000 } })
+      await context.settle()
+      context.transport.disconnect()
+
+      await vi.advanceTimersByTimeAsync(62_500)
+      expect(context.client.getSnapshot().session.playing).toBe(false)
+      expect(context.client.getSnapshot().session.sleepTimer).toBeUndefined()
+      expect(context.engine.getStatus().state).toBe('paused')
+      expect(context.engine.loaded!.gain).toBe(1)
+
+      context.client.dispatch({ type: action })
+      await context.settle()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(context.client.getSnapshot().session.playing).toBe(true)
+      expect(context.client.getSnapshot().session.sleepTimer).toBeUndefined()
+      expect(context.engine.getStatus().state).toBe('playing')
+      expect(context.engine.loaded!.gain).toBe(1)
+      if (action === 'next') expect(trackOf(context.client.getSnapshot().session.current)).toBe(2)
+
+      // Replacing with a new timer offline fades and expires normally.
+      context.client.dispatch({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: 10_000 } })
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(context.client.getSnapshot().session.sleepTimer?.kind).toBe('time')
+      expect(context.engine.loaded!.gain).toBeCloseTo(0.5, 1)
+      await vi.advanceTimersByTimeAsync(7_500)
+      expect(context.client.getSnapshot().session.playing).toBe(false)
+      expect(context.engine.getStatus().state).toBe('paused')
+      expect(context.engine.loaded!.gain).toBe(1)
+      context.client.dispose()
+    },
+  )
+
+  it('restores engine fade and stays audible on offline resume with a FadingEngine and an offline-queued timer', async () => {
+    const context = setup({ fading: true })
+    await context.settle()
+    context.client.dispatch({ type: 'playTracks', tracks: seeds(1, 2, 3), seed: 1 })
+    await context.settle()
+    const engine = context.engine as FadingEngine
+    context.transport.disconnect()
+
+    context.client.dispatch({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: 10_000 } })
+    await vi.advanceTimersByTimeAsync(11_000)
+    expect(engine.fades.at(-1)).toBe(0)
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(context.client.getSnapshot().session.playing).toBe(false)
+    expect(context.client.getSnapshot().session.sleepTimer).toBeUndefined()
+    expect(engine.getStatus().state).toBe('paused')
+    expect(engine.fades.at(-1)).toBe(1)
+
+    context.client.dispatch({ type: 'play' })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(context.client.getSnapshot().session.playing).toBe(true)
+    expect(engine.getStatus().state).toBe('playing')
+    expect(engine.fades.at(-1)).toBe(1)
+
+    // Replacing with a track timer offline still stops at end of song.
+    context.client.dispatch({ type: 'setSleepTimer', timer: { kind: 'track' } })
+    expect(context.client.getSnapshot().session.sleepTimer).toEqual({ kind: 'track' })
+    engine.finish()
+    await context.settle()
+    expect(context.client.getSnapshot().session.playing).toBe(false)
+    expect(context.client.getSnapshot().session.sleepTimer).toBeUndefined()
+    context.client.dispose()
+  })
+
+  it('preserves ordinary manual pause fade before deadline and lets Play resume audibly once past deadline', async () => {
+    const { client, transport, engine, settle } = await playingHere()
+    client.dispatch({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: 60_000 } })
+    await settle()
+    transport.disconnect()
+
+    // Pause manually during the fade window before the deadline: fade & timer stay intact.
+    await vi.advanceTimersByTimeAsync(55_000)
+    expect(engine.loaded!.gain).toBeCloseTo(0.5, 1)
+    client.dispatch({ type: 'pause' })
+    expect(client.getSnapshot().session.playing).toBe(false)
+    expect(client.getSnapshot().session.sleepTimer?.kind).toBe('time')
+    expect(engine.loaded!.gain).toBeCloseTo(0.5, 1)
+
+    // Resuming BEFORE the deadline keeps the timer and still fades.
+    await vi.advanceTimersByTimeAsync(2_000)
+    client.dispatch({ type: 'play' })
+    expect(client.getSnapshot().session.playing).toBe(true)
+    expect(client.getSnapshot().session.sleepTimer?.kind).toBe('time')
+    expect(engine.loaded!.gain).toBeCloseTo(0.3, 1)
+
+    // Pause manually again before deadline, wait PAST deadline, then resume audibly.
+    client.dispatch({ type: 'pause' })
+    await vi.advanceTimersByTimeAsync(10_000)
+    client.dispatch({ type: 'play' })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(client.getSnapshot().session.playing).toBe(true)
+    expect(client.getSnapshot().session.sleepTimer).toBeUndefined()
+    expect(engine.getStatus().state).toBe('playing')
+    expect(engine.loaded!.gain).toBe(1)
+    client.dispose()
+  })
+
+  it.each(['saved after expiry', 'saved before expiry then relaunched past deadline'] as const)(
+    'lets deliberate Play resume audibly after an offline relaunch past the timer deadline (%s)',
+    async mode => {
+      const first = await playingHere(3)
+      first.client.dispatch({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: 60_000 } })
+      await first.settle()
+      first.transport.disconnect()
+      if (mode === 'saved after expiry') {
+        await vi.advanceTimersByTimeAsync(62_500)
+        expect(first.client.getSnapshot().session.playing).toBe(false)
+      } else {
+        await vi.advanceTimersByTimeAsync(30_000)
+      }
+      const restore = JSON.parse(JSON.stringify(first.client.save())) as SavedSession
+      first.client.dispose()
+
+      if (mode !== 'saved after expiry') await vi.advanceTimersByTimeAsync(40_000)
+      const second = setup({ server: first.server, restore, connect: false })
+      await second.settle()
+      second.client.dispatch({ type: 'play' })
+      await second.settle()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(second.client.getSnapshot().session.playing).toBe(true)
+      expect(second.client.getSnapshot().session.sleepTimer).toBeUndefined()
+      expect(second.engine.getStatus().state).toBe('playing')
+      expect(second.engine.loaded!.gain).toBe(1)
+      second.client.dispose()
+    },
+  )
+
+  it.each(['new web timer', 'web takeover'] as const)(
+    'preserves server authority on reconnect after offline expiry and resume (%s)',
+    async mode => {
+      const { client, server, transport, engine, settle } = await playingHere()
+      client.dispatch({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: 60_000 } })
+      await settle()
+      transport.disconnect()
+
+      await vi.advanceTimersByTimeAsync(62_500)
+      expect(client.getSnapshot().session.playing).toBe(false)
+      client.dispatch({ type: 'play' })
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(engine.getStatus().state).toBe('playing')
+      expect(engine.loaded!.gain).toBe(1)
+      // No synthetic setSleepTimer(null) is queued.
+      expect(client.save().pending.some(item => item.command.type === 'setSleepTimer')).toBe(false)
+
+      if (mode === 'new web timer') {
+        server.apply({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: 30 * 60_000 } }, WEB)
+      } else {
+        server.apply({ type: 'transfer', deviceId: WEB, play: true }, WEB)
+        server.apply({ type: 'setSleepTimer', timer: { kind: 'queue' } }, WEB)
+      }
+      const expectedTimer = server.session.sleepTimer
+
+      transport.connect()
+      await settle()
+      expect(server.session.sleepTimer).toEqual(expectedTimer)
+      if (mode === 'new web timer') {
+        expect(server.session.playing).toBe(true)
+        expect(engine.getStatus().state).toBe('playing')
+        expect(engine.loaded!.gain).toBe(1)
+      } else {
+        expect(server.session.activeDeviceId).toBe(WEB)
+        expect(server.session.playing).toBe(true)
+        expect(engine.getStatus().state).toBe('idle')
+      }
+      client.dispose()
+    },
+  )
 })
 
 describe('SessionClient crossfade', () => {
