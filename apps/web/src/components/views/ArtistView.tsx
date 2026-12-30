@@ -1,13 +1,13 @@
 import { artistSongEmpty, artistSongKinds, artistSongTitles, type ArtistSongKind } from '@squirmy/client-core'
 import type { AlbumSummary, ArtistDetail, ArtistSectionKey, ArtistSummary } from '@squirmy/contracts'
-import { AudioWaveform, Ban, ChevronDown, ChevronLeft, Disc3, ExternalLink, MoreHorizontal } from 'lucide-react'
+import { AudioWaveform, Ban, ChevronDown, ChevronLeft, Disc3, ExternalLink } from 'lucide-react'
 import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { useIsExternal } from '@/auth/external'
 import { useArtistSongs, type MoreFailure } from '@/api/queries'
 import { Page, PageHeader } from '@/components/layout/Page'
 import { AlbumCard, ArtistCard, Monogram } from '@/components/music/Cards'
-import { CollectionHeader, PlayActions } from '@/components/music/CollectionHeader'
+import { CollectionHeader, CollectionMenu, PlayActions, PlayButtons } from '@/components/music/CollectionHeader'
 import { Cover } from '@/components/music/Cover'
 import { Rail, RailItem } from '@/components/music/Rail'
 import { SectionHeader } from '@/components/music/SectionHeader'
@@ -17,7 +17,6 @@ import { useArtworkTint } from '@/components/music/use-artwork-pixels'
 import { VirtualGrid } from '@/components/music/VirtualGrid'
 import { Button } from '@/components/ui/button'
 import { Badge, EmptyState, Spinner } from '@/components/ui/feedback'
-import { IconButton } from '@/components/ui/icon-button'
 import { DropdownMenu } from '@/components/ui/menu'
 import { LoadError } from '@/components/ui/query-state'
 import { ARTIST_BLOCKED_LABEL, artistAvailabilityNote, artistReleaseCounts, artistReleasesPath, artistSectionTitle, canFetch, isArtistBlocked, isPlayable } from '@/lib/catalog'
@@ -26,6 +25,7 @@ import { useEventCallback } from '@/lib/use-event-callback'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
+import { usePlayerControls } from '@/player/player-context'
 import { useAlbumWants, useTrackActions } from '@/player/use-track-actions'
 
 /** Prominent notice shown at the top of a blocked artist's profile and release pages. */
@@ -75,6 +75,9 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
   const personal = useArtistSongs(artist.id, kind, kind !== 'top')
   const songs = kind === 'top' ? artist.topTracks : personal.data?.tracks
   const title = artistSongTitles[kind]
+  const controls = usePlayerControls()
+  // As on iOS, Android and the TV: the artist plays the songs listed on their page, all of them and not just the first five.
+  const songsPlay = !blocked && Boolean(songs?.some(track => isPlayable(track, viewer)))
   const actions = useTrackActions(songs ?? [], context)
   const contributions = artist.composedOrProduced ?? []
   const creditActions = useTrackActions(contributions, context)
@@ -94,14 +97,20 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
         artist={artist}
         blocked={blocked}
         line={note ?? plural(total, 'release')}
+        playback={songsPlay && songs && (
+          <PlayButtons
+            context={context}
+            within={kind === 'top' ? undefined : songs}
+            onPlay={shuffle => controls.playTracks(songs, 0, context, { collection: true, shuffle })}
+          />
+        )}
         actions={(
           <PlayActions
             id={artist.id}
             liked={artist.liked}
             onLike={() => library.setSaved({ type: 'artist', id: artist.id, title: artist.name }, !artist.liked)}
           >
-            <DropdownMenu
-              align="start"
+            <CollectionMenu
               entries={[
                 {
                   label: 'Similar songs',
@@ -116,7 +125,6 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
                   done: blocked ? 'Artist unblocked' : 'Artist blocked',
                 }] : []),
               ]}
-              trigger={<IconButton label="More options" size="lg"><MoreHorizontal /></IconButton>}
             />
           </PlayActions>
         )}
@@ -246,7 +254,7 @@ function ArtistAbout({ artist }: { artist: ArtistDetail }) {
  * The top of an artist page. `line` says how much of them is in the library; a preview drawn from a
  * summary leaves it out. The disambiguation leads the line, so two artists of one name can be told apart.
  */
-export function ArtistHeader({ artist, blocked = false, line, actions }: { artist: ArtistSummary & { disambiguation?: string | null }; blocked?: boolean; line?: string; actions?: ReactNode }) {
+export function ArtistHeader({ artist, blocked = false, line, playback, actions }: { artist: ArtistSummary & { disambiguation?: string | null }; blocked?: boolean; line?: string; playback?: ReactNode; actions?: ReactNode }) {
   const tint = useArtworkTint(artist.image)
   return (
     <CollectionHeader
@@ -255,6 +263,7 @@ export function ArtistHeader({ artist, blocked = false, line, actions }: { artis
       tint={tint}
       art={artist.image ? <Cover artwork={artist.image} round dimmed={blocked} size={300} alt={artist.name} /> : <Monogram name={artist.name} className={cn('text-6xl', blocked && 'opacity-55')} />}
       meta={[artist.disambiguation, line]}
+      playback={playback}
       actions={actions}
     />
   )

@@ -343,9 +343,7 @@ for (const [viewport, size] of [['small phone', { width: 320, height: 640 }], ['
   // Playing: the player, Devices, Now Playing with its queue and lyrics.
   await step(`${viewport}: player`, async () => {
     await visit(`/album/${album.id}`, () => main.getByRole('list', { name: `${album.title} tracks` }).waitFor())
-    // An album plays as a whole from the collection menu.
-    await tapButton('Play & more', main)
-    await page.getByRole('menuitem', { name: 'Play', exact: true }).tap()
+    await main.locator('[data-collection-playback]').getByRole('button', { name: /^Play / }).tap()
     await page.getByRole('button', { name: /^Pause/ }).first().waitFor()
     await audited(page, 'playing', viewport)
     // On the narrowest phone local playback has Devices in Now Playing.

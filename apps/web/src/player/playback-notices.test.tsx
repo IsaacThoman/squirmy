@@ -5,16 +5,11 @@ import { describe, expect, it, type Mock } from 'vitest'
 import { AppRoutes } from '@/App'
 import { album } from '@/fixtures/catalog'
 import { fakeServices } from '@/test/fake-services'
+import { playCollection } from '@/test/collection'
 import { renderWithApp } from '@/test/render'
 
 /** What the player's status line says, wherever it shows (the bar, Now Playing). */
 const lines = () => [...new Set([...document.querySelectorAll('p[data-tone]')].map(line => line.textContent ?? ''))]
-
-/** Plays the album on the page as a whole, from its ⋯ menu. */
-async function playAlbum() {
-  await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
-  await userEvent.click(await screen.findByRole('menuitem', { name: 'Play' }))
-}
 
 describe('telling failures', () => {
   const lowTide = album('low-tide')
@@ -24,7 +19,7 @@ describe('telling failures', () => {
   async function playLowTide() {
     const fake = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, fake.services)
-    await playAlbum()
+    await playCollection()
     await waitFor(() => expect(fake.socket.session.current?.state).toBe('preparing'))
     return fake
   }
@@ -112,7 +107,7 @@ describe('telling failures', () => {
     const blueHour = album('blue-hour')
     const tracks = blueHour.discs[0].tracks
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, fake.services)
-    await playAlbum()
+    await playCollection()
     await waitFor(() => expect(fake.socket.session.current).not.toBeNull())
     // Seeded as on demand, so each is still to be fetched.
     act(() => fake.socket.serverSet(session => ({ ...session, current: session.current && { ...session.current, state: 'preparing' }, queue: session.queue.map(entry => ({ ...entry, state: 'preparing' as const })) })))
@@ -138,7 +133,7 @@ describe('fresh track details', () => {
     const lowTide = album('low-tide')
     const [song, edit] = lowTide.discs[0].tracks
     renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, services)
-    await playAlbum()
+    await playCollection()
     await waitFor(() => expect(socket.session.current?.state).toBe('preparing'))
     const asked = () => api.catalog.trackSummaries.mock.calls.flatMap(([request]) => request.tracks.map(track => track.id))
     const before = asked().length
@@ -173,7 +168,7 @@ describe('a track the server refuses to stream', () => {
       refuse = () => reject(new ApiError(404, 'not_found', 'Not found'))
     }))
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await playAlbum()
+    await playCollection()
     await waitFor(() => expect(api.streaming.playback).toHaveBeenCalledWith(first.id, expect.anything()))
     const entry = socket.session.current
     act(() => socket.serverApply({ type: 'pause' }))
@@ -196,7 +191,7 @@ describe('a track the server refuses to stream', () => {
     const [first] = blueHour.discs[0].tracks
     api.streaming.playback.mockRejectedValueOnce(new ApiError(404, 'not_found', 'Not found'))
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await playAlbum()
+    await playCollection()
     // Played as a whole, as streaming apps play a list with a grayed-out first song.
     await waitFor(() => expect(socket.session.current?.trackId).not.toBe(first.id))
     expect(lines().join(' ')).not.toMatch(/Couldn’t play “.*”\. It isn’t available/)
@@ -214,7 +209,7 @@ describe('a track the server refuses to stream', () => {
       throw trackId === refused.id ? new ApiError(404, 'not_found', 'Not found') : new Error('No audio in tests')
     })
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await playAlbum()
+    await playCollection()
     await waitFor(() => expect(socket.session.current?.trackId).toBe(first.id))
     await userEvent.click(screen.getAllByRole('button', { name: 'Next' })[0]!)
     expect(await screen.findByText(`Couldn’t play “${refused.title}”. Skipped.`)).toBeInTheDocument()

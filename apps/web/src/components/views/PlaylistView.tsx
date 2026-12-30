@@ -2,20 +2,19 @@ import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { useDownloadMenu } from '@/offline/use-download-menu'
 import type { Artwork, MixDetail, PlaybackContext, PlaylistDetail, TrackSummary } from '@squirmy/contracts'
 import { artistSongEmpty, describeMixSources, headingTitle, mixRefreshPhrase, mostPlayedEmptyDescription } from '@squirmy/client-core'
-import { ArrowDownUp, AudioLines, Globe, Heart, ListMusic, Lock, MoreHorizontal, Pencil, Play, SearchX, Share2, Shuffle, Trash2 } from 'lucide-react'
+import { ArrowDownUp, AudioLines, Globe, Heart, ListMusic, Lock, Pencil, SearchX, Share2, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { MoreFailure } from '@/api/queries'
 import { usePlaylistFields } from '@/auth/external'
 import { LikedCover, MadeCover, MixCover, PlaylistCover } from '@/components/music/CollectionArt'
 import { cachePinEntry } from '@/components/music/library-save-entry'
-import { IconButton } from '@/components/ui/icon-button'
-import { CollectionHeader, CollectionMenuButton, PlayActions } from '@/components/music/CollectionHeader'
+import { CollectionHeader, CollectionMenu, PlayActions, PlayButtons } from '@/components/music/CollectionHeader'
 import { VirtualTrackList } from '@/components/music/TrackList'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/feedback'
 import { FormError } from '@/components/ui/input'
-import { DropdownMenu, type MenuEntry } from '@/components/ui/menu'
+import type { MenuEntry } from '@/components/ui/menu'
 import { LoadError } from '@/components/ui/query-state'
 import { SearchField } from '@/components/ui/search-field'
 import { Select } from '@/components/ui/select'
@@ -103,6 +102,7 @@ export function PlaylistView({ playlist, owned, onEdit, onTogglePublic, onDelete
       getItemKey={getItemKey}
       durationMs={playlist.durationMs}
       context={context}
+      narrowed={!asStored}
       onMove={changesItems && asStored ? onMove : undefined}
       onRemove={changesItems ? handleRemove : undefined}
       onRemoveMany={changesItems ? handleRemoveMany : undefined}
@@ -237,7 +237,7 @@ type SongsViewProps = {
   emptyMessage?: string
   /** A Home or artist song row. */
   section: { id: string; title: string; tracks: TrackSummary[] }
-  /** The ⋯ menu's entries after Play and Shuffle, from `mixMenuEntries` (mix-menu.tsx). */
+  /** The ⋯ menu's entries, from `mixMenuEntries` (mix-menu.tsx). */
   menu: MenuEntry[]
 }
 
@@ -323,6 +323,8 @@ type TrackCollectionProps = {
   context: PlaybackContext
   /** Replaces playing `tracks` from a row, for lists that load the rest first. */
   onPlay?: (index: number, options?: PlayOptions) => void
+  /** `tracks` are only some of the collection's, or in another order: a find or a sort is on. */
+  narrowed?: boolean
   onMove?: (from: number, to: number) => void
   onRemove?: (index: number) => void
   onRemoveMany?: (indexes: number[]) => Promise<unknown>
@@ -335,7 +337,7 @@ type TrackCollectionProps = {
   likeId?: string
   liked?: boolean
   onLike?: () => void
-  /** After Play and Shuffle in the collection's menu. */
+  /** The collection's ⋯ menu; without any there is none. */
   menuEntries?: MenuEntry[]
   /** A message about the whole collection, above its songs. */
   notice?: ReactNode
@@ -343,22 +345,13 @@ type TrackCollectionProps = {
   failure?: string
 }
 
-function TrackCollection({ kind, title, art, backdrop, byline, description, meta, metaAction, tracks, addedAt, addedByNames, getItemKey, count, durationMs, context, onPlay, onMove, onRemove, onRemoveMany, onEndReached, moreFailure, toolbar, likeId, liked, onLike, menuEntries, notice, empty, failure }: TrackCollectionProps) {
+function TrackCollection({ kind, title, art, backdrop, byline, description, meta, metaAction, tracks, addedAt, addedByNames, getItemKey, count, durationMs, context, onPlay, narrowed, onMove, onRemove, onRemoveMany, onEndReached, moreFailure, toolbar, likeId, liked, onLike, menuEntries, notice, empty, failure }: TrackCollectionProps) {
   const controls = usePlayerControls()
   const viewer = useViewer()
   const play = onPlay ?? ((index: number, options?: PlayOptions) => controls.playTracks(tracks, index, context, options))
   const actions = useTrackActions(tracks, context, { onPlay: index => play(index), onMove, onRemove, onRemoveMany })
   // A list still loading (Liked Songs) plays once the rest is in, so its count says there is something to play.
   const playable = useMemo(() => tracks.some(track => isPlayable(track, viewer)) || (!!count && !!onPlay), [tracks, viewer, count, onPlay])
-  // Play and Shuffle act on the list in its current order, including filters.
-  const entries: MenuEntry[] = [
-    ...(tracks.length > 0 ? [
-      { label: 'Play', icon: <Play />, disabled: !playable, onSelect: () => play(0, { collection: true }) },
-      { label: 'Shuffle', icon: <Shuffle />, disabled: !playable, onSelect: () => play(0, { collection: true, shuffle: true }) },
-    ] : []),
-    ...(tracks.length > 0 && menuEntries?.length ? [{ kind: 'separator' as const }] : []),
-    ...(menuEntries ?? []),
-  ]
   const size = tracks.length || count ? [count ?? plural(tracks.length, 'song'), durationMs !== null && formatTotalDuration(durationMs)].filter(Boolean).join(', ') : 'No songs yet'
   return (
     <div>
@@ -371,11 +364,13 @@ function TrackCollection({ kind, title, art, backdrop, byline, description, meta
         meta={[size, ...(meta ?? [])]}
         metaAction={metaAction}
         description={description}
-        actions={(entries.length > 0 || onLike) && (
+        // They act on the list in its current order, including filters.
+        playback={tracks.length > 0 && playable && (
+          <PlayButtons context={context} within={narrowed ? tracks : undefined} onPlay={shuffle => play(0, { collection: true, shuffle })} />
+        )}
+        actions={(menuEntries?.length || onLike) && (
           <PlayActions id={likeId} liked={liked} onLike={onLike}>
-            {entries.length > 0 && (
-              <DropdownMenu align="start" entries={entries} trigger={tracks.length ? <CollectionMenuButton /> : <IconButton label="More options" size="lg"><MoreHorizontal /></IconButton>} />
-            )}
+            {menuEntries && menuEntries.length > 0 && <CollectionMenu entries={menuEntries} />}
           </PlayActions>
         )}
       />

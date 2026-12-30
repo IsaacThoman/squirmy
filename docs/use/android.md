@@ -18,7 +18,7 @@ During sign-in, **Back** hides the keyboard first. Press **Back** again to leave
 - **Library** holds your saved music and playlists, remembering the category you last opened.
 - **Search** searches your server and its catalog.
 
-Tap a song to play it, and tap the mini-player for **Now Playing**, the queue, lyrics, and playback controls. Pause, seek, or skip from Android's media notification or lock screen—and after a phone restart, tap **Play** on Android's media card to resume your last song.
+Tap a song to play it, or use **Play** and **Shuffle** on an album, playlist, mix, or artist page to play all of its songs. Tap the mini-player for **Now Playing**, the queue, lyrics, and playback controls. Pause, seek, or skip from Android's media notification or lock screen—and after a phone restart, tap **Play** on Android's media card to resume your last song.
 
 Use **Playback device** to transfer playback or control another active device (see [Playback](../server/playback.md)). In the account menu, **Sign in a device…** approves sign-in codes from an Apple TV, Apple Watch, or Squirmy speaker.
 

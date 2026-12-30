@@ -30,6 +30,7 @@ Home, Library, Search, pinning, saving with the heart, blocking, star ratings, p
 
 Key iOS gestures and device-local controls:
 
+- **Play and Shuffle** on an album, playlist, mix, or artist page play all of its songs (an artist's are the songs in the list shown there, such as **Top Songs**). **Play** becomes **Pause** while the page's music plays.
 - **Mini-player**: swipe left or right to skip. Tap the output button (showing the active playback device's icon) for **Playback Device** and touch and hold it for **AirPlay and Bluetooth** (reconfigure or disable either gesture in **Settings → Interface → Output Button**). Enable the shrinking tab bar in **Settings → Interface → Tab Bar → Minimize When Scrolling** (iPhone only, off by default).
 - **Now Playing**: tap or pull up the mini-player to expand, drag down to collapse, swipe left/right to skip, tap title/artist to jump to the album or artist, and drag along the progress bar to seek (tapping does not jump). Tap the bottom-center output button for **Playback Device** and touch and hold it for **AirPlay and Bluetooth** (reconfigure or disable either gesture in **Settings → Interface → Output Button**). Tap the format pill or **⋯ → Track Info** for stream details, BPM/key, and **Versions**; open **⋯** for **Playback Speed** (`0.5×`–`2×`, resets to `1×` on AirPlay) and **Sleep Timer**.
 - When the queue is empty, tap **Not Playing** in the expanded player or **Search Music** in Lyrics to start a search.

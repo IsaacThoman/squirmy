@@ -51,7 +51,7 @@ export function LoadedMix({ query }: { query: UseQueryResult<MixDetail> }) {
 
 /**
  * Time-range preference for the built-in Most played mix: inline picker on the header's meta
- * line plus a matching submenu in Play & more. Saves to `UserSettings.mostPlayedWindow` so
+ * line plus a matching submenu in the ⋯ menu. Saves to `UserSettings.mostPlayedWindow` so
  * Home, Library and every connected device update together.
  */
 function useMostPlayedWindow(mix: MixDetail, isExternal: boolean) {

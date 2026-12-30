@@ -2,8 +2,10 @@ import type { CSSProperties, ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
 /** Keep the art, title and actions in place while the collection loads. */
-export function CollectionFrame({ art, actions, children, className, style }: {
+export function CollectionFrame({ art, playback, actions, children, className, style }: {
   art: ReactNode
+  /** Play and Shuffle: a row of their own under the title on a phone, before `actions` elsewhere. */
+  playback?: ReactNode
   actions?: ReactNode
   children: ReactNode
   className?: string
@@ -21,7 +23,12 @@ export function CollectionFrame({ art, actions, children, className, style }: {
         <div className="contents min-w-0 max-w-full wrap-anywhere md:flex md:flex-col md:items-start md:gap-1.5">
           {children}
           {/* On a touch screen the 44 px targets of the 40 px buttons keep a gap between them. */}
-          {actions && <div data-collection-actions="" className="flex items-center gap-1 pointer-coarse:gap-2 max-md:absolute max-md:right-2 max-md:top-1 md:-ml-2 md:mt-3 short-landscape:absolute short-landscape:top-1 short-landscape:right-2 short-landscape:m-0!">{actions}</div>}
+          {(playback || actions) && (
+            <div className="contents md:mt-3 md:flex md:flex-wrap md:items-center md:gap-2 short-landscape:absolute short-landscape:right-2 short-landscape:top-1 short-landscape:m-0! short-landscape:flex! short-landscape:items-center short-landscape:gap-2">
+              {playback && <div data-collection-playback="" className="col-span-2 flex items-center gap-2 max-md:[&>*]:flex-1 short-landscape:[&>*]:flex-none!">{playback}</div>}
+              {actions && <div data-collection-actions="" className={cn('flex items-center gap-1 pointer-coarse:gap-2 max-md:absolute max-md:right-2 max-md:top-1 short-landscape:static!', !playback && 'md:-ml-2')}>{actions}</div>}
+            </div>
+          )}
         </div>
       </div>
     </header>

@@ -23,22 +23,17 @@ import { endTrackDrag, startTrackDrag } from '@/lib/drag'
 import { TRACK_ROW_HEIGHT } from '@/lib/density'
 import { dataTransfer } from '@/test/data-transfer'
 import { fakeServices } from '@/test/fake-services'
+import { playCollection } from '@/test/collection'
 import { renderWithApp } from '@/test/render'
 
 const blueHour = album('blue-hour')
 const availability = (trackId: string) => allTracks.find(track => track.id === trackId)?.availability
 
-/** Plays the album on the page as a whole, from its ⋯ menu. */
-async function playAlbum() {
-  await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
-  await userEvent.click(await screen.findByRole('menuitem', { name: 'Play' }))
-}
-
 describe('PlayerProvider', () => {
   it('plays an album through the session, never sending what cannot play', async () => {
     const { services, socket } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await playAlbum()
+    await playCollection()
 
     await waitFor(() => expect(socket.session.current).not.toBeNull())
     const { current, queue, context } = socket.session
@@ -54,7 +49,7 @@ describe('PlayerProvider', () => {
   it('shows the queue hydrated from track summaries, and edits it', async () => {
     const { services, socket } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await playAlbum()
+    await playCollection()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
 
     const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
@@ -107,7 +102,7 @@ describe('PlayerProvider', () => {
   it('offers Undo on the status line after a queue edit, and the server puts it back', async () => {
     const { services, socket } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await playAlbum()
+    await playCollection()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
     const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
     await waitFor(() => expect(within(panel).getByRole('button', { name: 'Remove Soft Signal from queue' })).toBeInTheDocument())
@@ -127,7 +122,7 @@ describe('PlayerProvider', () => {
     const first = blueHour.discs[0].tracks[0]
     expect(first.liked).toBe(true)
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await playAlbum()
+    await playCollection()
     const player = await screen.findByRole('region', { name: 'Player' })
     await userEvent.click(await within(player).findByRole('button', { name: `Remove ${first.title} from library` }))
     expect(api.userdata.unlike).toHaveBeenCalledWith('track', first.id)
@@ -139,10 +134,10 @@ describe('PlayerProvider', () => {
   it('asks before clearing the history, then clears it at once without removing Previous from', async () => {
     const { services, socket } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await playAlbum()
-    // Start the album a second time so the first song stays in History (not part of the new cycle),
-    // then advance once so Previous from: Blue Hour also has a song.
-    await playAlbum()
+    await playCollection()
+    // Start the album a second time so the first song stays in History (not part of the new cycle;
+    // Play is Pause now, and Shuffle starts it over), then advance once so Previous from: Blue Hour also has a song.
+    await playCollection('Shuffle')
     await userEvent.click(screen.getAllByRole('button', { name: 'Next' })[0]!)
     await waitFor(() => expect(socket.session.history).toHaveLength(2))
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
@@ -171,7 +166,7 @@ describe('PlayerProvider', () => {
     const tracks = blueHour.discs[0].tracks.filter(song => song.availability !== 'none')
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     // Play a track from another album first so History has a song from before Blue Hour.
-    await playAlbum()
+    await playCollection()
     await userEvent.click(screen.getAllByRole('button', { name: 'Next' })[0]!)
     await userEvent.click(screen.getAllByRole('button', { name: 'Next' })[0]!)
     await waitFor(() => expect(socket.session.current?.trackId).toBe(tracks[2]!.id))
@@ -197,7 +192,7 @@ describe('PlayerProvider', () => {
     const { queryClient } = renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     // This test exercises the status line. Leave retry and backoff to the query client's tests.
     queryClient.setQueryDefaults(queryKeys.album(target.id), { retry: false })
-    await playAlbum()
+    await playCollection()
     api.catalog.album.mockRejectedValue(new ApiError(503, 'unavailable', 'The server is busy.'))
     await userEvent.click(screen.getByRole('link', { name: 'Home' }))
     const rail = await screen.findByRole('region', { name: 'Recently played' })
@@ -252,7 +247,7 @@ describe('song menus in the queue and Now Playing', () => {
   it('queues a song of what plays from its menu, and moves a song queued by hand instead of queueing it again', async () => {
     const { services, socket } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await playAlbum()
+    await playCollection()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
     const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
     const next = within(panel).getByRole('region', { name: 'Next from: Blue Hour' })
@@ -287,7 +282,7 @@ describe('song menus in the queue and Now Playing', () => {
   it('moves a song queued by hand into Next from, offering Undo', async () => {
     const { services, socket } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await playAlbum()
+    await playCollection()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
     const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
     const next = within(panel).getByRole('region', { name: 'Next from: Blue Hour' })
@@ -312,7 +307,7 @@ describe('song menus in the queue and Now Playing', () => {
   it('has the playing song’s menu in Now Playing, which closes as it goes to the artist', async () => {
     const { services } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await playAlbum()
+    await playCollection()
     const player = await screen.findByRole('region', { name: 'Player' })
     await userEvent.click(within(player).getByRole('button', { name: 'Now Playing' }))
     const nowPlaying = await screen.findByRole('dialog', { name: 'Now Playing' })
@@ -492,7 +487,7 @@ describe('dragging music to the queue and the player', () => {
   it('puts songs dropped on the queue where the line shows, between the songs under the pointer', async () => {
     const { services, socket } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await playAlbum()
+    await playCollection()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
     const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
     await waitFor(() => expect(socket.session.queue.length).toBeGreaterThan(2))
@@ -519,7 +514,7 @@ describe('dragging music to the queue and the player', () => {
   it('takes a drop of many songs back with Undo when its moves have pushed it off the server\'s stack', async () => {
     const { services, socket } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await playAlbum()
+    await playCollection()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
     const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
     await waitFor(() => expect(socket.session.queue.length).toBeGreaterThan(2))
@@ -539,7 +534,7 @@ describe('dragging music to the queue and the player', () => {
   it('picks songs in Up next with Ctrl-click and takes them out from the bar', async () => {
     const { services, socket } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await playAlbum()
+    await playCollection()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
     const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
     const next = within(panel).getByRole('region', { name: 'Next from: Blue Hour' })
@@ -562,7 +557,7 @@ describe('dragging music to the queue and the player', () => {
   it('clears queue selection on empty space, History, or another queue section, never showing two bars', async () => {
     const { services, socket } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await playAlbum()
+    await playCollection()
     await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
     const panel = await screen.findByRole('dialog', { name: 'Now Playing' })
     await waitFor(() => expect(socket.session.queue.length).toBeGreaterThan(1))
@@ -591,7 +586,7 @@ describe('dragging music to the queue and the player', () => {
   it('plays next what is dropped on the player with Undo, and stays silent when nothing is playable', async () => {
     const { services, socket } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await playAlbum()
+    await playCollection()
     await waitFor(() => expect(socket.session.current).not.toBeNull())
     const songs = [track('amber'), track('riverside')]
     const transfer = dataTransfer()
@@ -692,7 +687,7 @@ describe('dragging music to the queue and the player', () => {
       dispose: vi.fn(),
     }
     renderWithApp(<EngineContext value={{ engine: fakeEngine, replace: vi.fn() }}><AppRoutes /></EngineContext>, `/album/${blueHour.id}`, services)
-    await playAlbum()
+    await playCollection()
     await waitFor(() => expect(socket.session.current).not.toBeNull())
     const failedEntry = socket.session.current!
     const fail = () => {
@@ -766,7 +761,7 @@ describe('dragging music to the queue and the player', () => {
       dispose: vi.fn(),
     }
     renderWithApp(<EngineContext value={{ engine: fakeEngine, replace: vi.fn() }}><AppRoutes /></EngineContext>, `/album/${blueHour.id}`, services)
-    await playAlbum()
+    await playCollection()
     await waitFor(() => expect(socket.session.playing).toBe(true))
     const currentId = socket.session.current!.id
 

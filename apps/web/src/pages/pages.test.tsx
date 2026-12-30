@@ -5,8 +5,9 @@ import userEvent from '@testing-library/user-event'
 import { useLocation } from 'react-router'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { AppRoutes } from '@/App'
-import { album, likedTracks, playlistDetail } from '@/fixtures/catalog'
+import { album, artistDetail, artists, likedTracks, playlistDetail } from '@/fixtures/catalog'
 import { fakeServices } from '@/test/fake-services'
+import { collectionButton, playCollection } from '@/test/collection'
 import { renderWithApp } from '@/test/render'
 
 const routes: [string, string | RegExp][] = [
@@ -113,7 +114,7 @@ describe('deleting a playlist', () => {
     api.userdata.playlist.mockResolvedValue({ ...afterDark, isPublic: false, ownerId: (await api.auth.me()).id })
     renderWithApp(<><AppRoutes /><Where /></>, `/playlist/${afterDark.id}`, services)
     await screen.findByRole('heading', { level: 1, name: afterDark.name })
-    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
+    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete playlist' }))
     const dialog = await screen.findByRole('dialog', { name: `Delete “${afterDark.name}”?` })
     expect(dialog.textContent).toMatch(/No songs are removed from your library or your other playlists/)
@@ -136,7 +137,7 @@ describe('deleting a playlist', () => {
     api.userdata.playlist.mockResolvedValue({ ...afterDark, isPublic: true, ownerId: (await api.auth.me()).id })
     renderWithApp(<AppRoutes />, `/playlist/${afterDark.id}`, services)
     await screen.findByRole('heading', { level: 1, name: afterDark.name })
-    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
+    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete playlist' }))
     expect((await screen.findByRole('dialog')).textContent).toMatch(/It is public, so it goes away for everyone who can see it/)
   })
@@ -147,7 +148,7 @@ describe('deleting a playlist', () => {
     Object.assign(api.userdata, { deletePlaylist: vi.fn(async () => { throw new ApiError(503, 'unavailable', 'The server is busy.') }) })
     renderWithApp(<><AppRoutes /><Where /></>, `/playlist/${afterDark.id}`, services)
     await screen.findByRole('heading', { level: 1, name: afterDark.name })
-    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
+    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete playlist' }))
     const dialog = await screen.findByRole('dialog', { name: `Delete “${afterDark.name}”?` })
     await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
@@ -156,7 +157,7 @@ describe('deleting a playlist', () => {
     // Cancelled, it asks afresh the next time.
     await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
+    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete playlist' }))
     expect(within(await screen.findByRole('dialog')).queryByRole('alert')).toBeNull()
   })
@@ -243,7 +244,7 @@ describe('adding to a playlist', () => {
     Object.assign(api.userdata, { addPlaylistItems })
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     await screen.findByRole('list', { name: 'Blue Hour tracks' })
-    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
+    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Add to playlist' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: afterDark.name }))
     const dialog = await screen.findByRole('dialog', { name: 'Already in playlist' })
@@ -324,20 +325,60 @@ describe('adding to a playlist', () => {
   })
 })
 
-describe('collection menu playback', () => {
+describe('collection playback', () => {
   it.each([
     ['Play', undefined],
     ['Shuffle', true],
-  ] as const)('starts a playlist from its menu with %s', async (action, shuffle) => {
+  ] as const)('starts a playlist from its header with %s', async (action, shuffle) => {
     const { services, socket } = fakeServices()
     const playlist = playlistDetail('00000000-0000-4000-8400-000000000001')!
     renderWithApp(<AppRoutes />, `/playlist/${playlist.id}`, services)
-    const header = (await screen.findByRole('heading', { name: playlist.name })).closest('header')!
-    await userEvent.click(within(header).getByRole('button', { name: 'Play & more' }))
-    await userEvent.click(await screen.findByRole('menuitem', { name: action }))
+    await playCollection(action)
     await waitFor(() => expect(socket.commands).toContainEqual(expect.objectContaining({
       type: 'playTracks', startedFrom: 'collection', shuffle,
       context: { type: 'playlist', id: playlist.id, title: playlist.name },
+    })))
+  })
+
+  it('turns Play into Pause while the playlist plays, and goes on from where it was', async () => {
+    const { services, socket } = fakeServices()
+    const playlist = playlistDetail('00000000-0000-4000-8400-000000000001')!
+    renderWithApp(<AppRoutes />, `/playlist/${playlist.id}`, services)
+    await playCollection()
+    await waitFor(() => expect(socket.session.playing).toBe(true))
+    await userEvent.click(await collectionButton('Pause'))
+    await waitFor(() => expect(socket.session.playing).toBe(false))
+    const current = socket.session.current?.id
+    await playCollection()
+    await waitFor(() => expect(socket.session.playing).toBe(true))
+    expect(socket.session.current?.id).toBe(current)
+    expect(socket.commands.filter(command => command.type === 'playTracks')).toHaveLength(1)
+    // Another collection's context, or one of Autoplay's suggestions, is not this playlist playing.
+    act(() => socket.serverSet(session => ({ ...session, current: session.current && { ...session.current, autoplay: true } })))
+    expect(await collectionButton('Play')).toBeEnabled()
+  })
+
+  it('plays what a search in a playlist leaves, rather than resume a song it hides', async () => {
+    const { services, socket } = fakeServices()
+    const playlist = playlistDetail('00000000-0000-4000-8400-000000000001')!
+    renderWithApp(<AppRoutes />, `/playlist/${playlist.id}`, services)
+    await playCollection()
+    await waitFor(() => expect(socket.session.playing).toBe(true))
+    await userEvent.click(await collectionButton('Pause'))
+    await waitFor(() => expect(socket.session.playing).toBe(false))
+    const wanted = playlist.items.map(item => item.track).find(track => track.availability === 'server' && track.id !== socket.session.current?.trackId)!
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Find in playlist' }), wanted.title)
+    await playCollection()
+    await waitFor(() => expect(socket.session.current?.trackId).toBe(wanted.id))
+  })
+
+  it('plays an artist’s listed songs, under the artist', async () => {
+    const { services, socket } = fakeServices()
+    const artist = artistDetail(artists[0]!.id)!
+    renderWithApp(<AppRoutes />, `/artist/${artist.id}`, services)
+    await playCollection('Shuffle')
+    await waitFor(() => expect(socket.commands).toContainEqual(expect.objectContaining({
+      type: 'playTracks', startedFrom: 'collection', shuffle: true, context: { type: 'artist', id: artist.id, title: artist.name },
     })))
   })
 
@@ -348,9 +389,9 @@ describe('collection menu playback', () => {
       cursor ? { items: rest, nextCursor: null } : { items: [first!], nextCursor: 'more' }
     )) as never)
     renderWithApp(<AppRoutes />, '/liked', services)
-    const header = (await screen.findByRole('heading', { name: 'Liked Songs' })).closest('header')!
-    await userEvent.click(within(header).getByRole('button', { name: 'Play & more' }))
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'Shuffle' }))
+    await playCollection('Shuffle')
+    // Everything else on Liked Songs is on its songs: no ⋯ with nothing in it.
+    expect(within(screen.getByRole('main')).queryByRole('button', { name: 'More options' })).toBeNull()
     await waitFor(() => expect(socket.commands).toContainEqual(expect.objectContaining({
       type: 'playTracks', startedFrom: 'collection', shuffle: true,
       tracks: expect.arrayContaining([{ trackId: rest[0]!.id, albumId: rest[0]!.album?.id ?? null, durationMs: rest[0]!.durationMs, state: 'ready' }]),

@@ -10,6 +10,7 @@ import { album, artists, home, libraryTracks, mixes, personalHome, similarMixDet
 import { userSettings } from '@/fixtures/server'
 import { fakeServices } from '@/test/fake-services'
 import { dataTransfer } from '@/test/data-transfer'
+import { playCollection } from '@/test/collection'
 import { renderWithApp } from '@/test/render'
 
 function renderHome(response: HomeResponse) {
@@ -141,9 +142,10 @@ describe('Home song rows', () => {
 
     await userEvent.click(within(list).getByRole('button', { name: `Play ${songs[6]!.title}` }))
     await waitFor(() => expect(fake.socket.commands.findLast(command => command.type === 'playTracks')).toMatchObject({ tracks: seeds, startIndex: 6, context }))
-    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
+    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
     expect(await screen.findByRole('menuitem', { name: 'Add to queue' })).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Shuffle' }))
+    await userEvent.keyboard('{Escape}')
+    await playCollection('Shuffle')
     await waitFor(() => expect(fake.socket.commands.findLast(command => command.type === 'playTracks')).toMatchObject({ context, shuffle: true, startedFrom: 'collection' }))
   })
 
@@ -230,21 +232,21 @@ describe('Home song rows', () => {
 })
 
 describe('mix page', () => {
-  it('shows the mix read-only and shuffles it from its menu', async () => {
+  it('shows the mix read-only and shuffles it from its header', async () => {
     const fake = fakeServices()
     const mix = mixes[0]!
     renderWithApp(<AppRoutes />, `/mix/${mix.id}`, fake.services)
-    const heading = await screen.findByRole('heading', { level: 1, name: mix.name })
+    await screen.findByRole('heading', { level: 1, name: mix.name })
     expect(screen.getByText('Mix', { selector: 'span' })).toBeInTheDocument()
     expect(screen.getByText(mix.description)).toBeInTheDocument()
     const list = screen.getByRole('list', { name: `${mix.name} tracks` })
     expect(within(list).getAllByRole('listitem')).toHaveLength(mix.tracks.length)
     // Read-only: no reordering or removing songs.
     expect(screen.queryByRole('button', { name: /^Move/ })).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
+    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
     expect(await screen.findByRole('menuitem', { name: 'Add to queue' })).toBeInTheDocument()
-    expect(within(heading.closest('header')!).queryByRole('button', { name: 'Shuffle' })).toBeNull()
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Shuffle' }))
+    await userEvent.keyboard('{Escape}')
+    await playCollection('Shuffle')
     await waitFor(() => expect(fake.socket.commands.find(command => command.type === 'playTracks')).toMatchObject({
       context: { type: 'mix', id: mix.id, title: mix.name },
       shuffle: true,
@@ -295,9 +297,10 @@ describe('mix page', () => {
     expect(socket.session.current).toBeNull()
     expect(socket.commands).not.toContainEqual(expect.objectContaining({ type: 'playTracks' }))
 
-    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
+    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
     expect(await screen.findByRole('menuitem', { name: 'Add to queue' })).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Play' }))
+    await userEvent.keyboard('{Escape}')
+    await playCollection()
     await waitFor(() => expect(socket.commands).toContainEqual(expect.objectContaining({
       type: 'playTracks', context: { type: 'mix', id: mix.id, title: mix.name }, startedFrom: 'collection',
     })))

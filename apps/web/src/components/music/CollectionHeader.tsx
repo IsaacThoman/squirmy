@@ -1,13 +1,15 @@
-import type { Artwork } from '@squirmy/contracts'
-import { BookmarkCheck, BookmarkPlus, ChevronDown } from 'lucide-react'
-import type { ComponentProps, CSSProperties, ReactNode } from 'react'
+import type { Artwork, PlaybackContext, TrackSummary } from '@squirmy/contracts'
+import { BookmarkCheck, BookmarkPlus, MoreHorizontal, Pause, Play, Shuffle } from 'lucide-react'
+import type { CSSProperties, ReactNode } from 'react'
 import { IconButton } from '@/components/ui/icon-button'
 import { usePageBackdrop } from '@/components/layout/page-backdrop'
 import { useAppearance } from '@/lib/appearance'
 import { headerTints } from '@/lib/color-themes'
 import { cn } from '@/lib/utils'
 import { useLibraryFailure } from '@/player/library-context'
+import { useCollectionPlayback, usePlayerControls } from '@/player/player-context'
 import { Button } from '@/components/ui/button'
+import { DropdownMenu, type MenuEntry } from '@/components/ui/menu'
 import { CollectionFrame } from './CollectionFrame'
 import { SaveHeart } from './LibrarySave'
 
@@ -32,16 +34,19 @@ type CollectionHeaderProps = {
    * album, a playlist, a mix, Liked Songs.
    */
   backdrop?: Artwork | null
+  /** `PlayButtons`, while there is something to play. */
+  playback?: ReactNode
   actions?: ReactNode
 }
 
 /**
  * Artwork beside the collection name on every screen. A phone has the actions above it,
- * opposite the sidebar and Back buttons, with long descriptions spanning the whole width.
+ * opposite the sidebar and Back buttons, with long descriptions and then Play and Shuffle
+ * spanning the whole width.
  * An artist tints the header. Albums, playlists, mixes and Liked Songs put the whole page
  * on the cover's colors, with text in white (black in light appearance) as on iOS.
  */
-export function CollectionHeader({ kind, title, art, byline, meta, metaAction, details, description, tint, backdrop, actions }: CollectionHeaderProps) {
+export function CollectionHeader({ kind, title, art, byline, meta, metaAction, details, description, tint, backdrop, playback, actions }: CollectionHeaderProps) {
   const { overrideBackdrop } = useAppearance()
   usePageBackdrop(backdrop)
   const tints = !backdrop && !overrideBackdrop && tint ? headerTints(tint) : null
@@ -49,7 +54,7 @@ export function CollectionHeader({ kind, title, art, byline, meta, metaAction, d
   const secondary = tints ? 'text-tint-muted-foreground' : 'text-muted-foreground'
   const style = tints ? { '--tint': tints.light, '--tint-dark': tints.dark } as CSSProperties : undefined
   return (
-    <CollectionFrame art={art} actions={actions} className={tints ? 'album-tint' : undefined} style={style}>
+    <CollectionFrame art={art} playback={playback} actions={actions} className={tints ? 'album-tint' : undefined} style={style}>
       <div className="flex min-w-0 flex-col items-start gap-1 md:gap-1.5 short-landscape:flex-row short-landscape:flex-wrap short-landscape:items-baseline short-landscape:gap-x-3! short-landscape:gap-y-1!">
         {kind && <span className={cn('text-[11px] font-medium uppercase tracking-wider', secondary)}>{kind}</span>}
         <h1 dir="auto" className={cn('text-balance font-bold tracking-tight md:font-semibold short-landscape:basis-full short-landscape:text-xl! short-landscape:leading-tight!', title.length > 40 ? 'text-lg leading-tight md:text-2xl lg:text-3xl' : 'text-xl leading-tight min-[375px]:text-2xl md:text-3xl lg:text-4xl')}>{title}</h1>
@@ -73,13 +78,42 @@ export function HeaderCaps({ children }: { children: ReactNode }) {
   return <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{children}</p>
 }
 
-/** One action menu, as on the phone. Make it clear where to start or shuffle the collection. */
-export function CollectionMenuButton(props: ComponentProps<'button'>) {
+type PlayButtonsProps = {
+  context: PlaybackContext
+  onPlay: (shuffle: boolean) => void
+  /** Nothing to play yet: the songs are on their way. */
+  disabled?: boolean
+  /** The songs shown, while they are only some of the collection (see client-core's `collectionPlayback`). */
+  within?: readonly TrackSummary[]
+}
+
+/**
+ * Play and Shuffle for a whole collection. While it is what plays, Play is Pause; paused, it goes
+ * on from where it was. Shuffle always starts it again, shuffled.
+ */
+export function PlayButtons({ context, onPlay, disabled, within }: PlayButtonsProps) {
+  const controls = usePlayerControls()
+  const playback = useCollectionPlayback(context, within)
+  return <PlaybackPair title={context.title ?? ''} playing={playback === 'playing'} disabled={disabled} onPlay={() => (playback ? controls.togglePlay() : onPlay(false))} onShuffle={() => onPlay(true)} />
+}
+
+/** The buttons alone: disabled, they keep their place on a page still loading. Their names say what they play, apart from the player's own. */
+export function PlaybackPair({ title, playing = false, disabled, onPlay, onShuffle }: { title: string; playing?: boolean; disabled?: boolean; onPlay?: () => void; onShuffle?: () => void }) {
   return (
-    <Button type="button" size="sm" className="rounded-full bg-accent/80 text-[13px] text-foreground hover:bg-accent" {...props}>
-      Play &amp; more <ChevronDown aria-hidden className="size-4" />
-    </Button>
+    <>
+      <Button variant="primary" size="lg" className="rounded-full" aria-label={`${playing ? 'Pause' : 'Play'} ${title}`} disabled={disabled} onClick={onPlay}>
+        {playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}{playing ? 'Pause' : 'Play'}
+      </Button>
+      <Button size="lg" className="rounded-full bg-accent/80 text-foreground hover:bg-accent" aria-label={`Shuffle ${title}`} disabled={disabled} onClick={onShuffle}>
+        <Shuffle />Shuffle
+      </Button>
+    </>
   )
+}
+
+/** The ⋯ menu beside a collection's heart: everything but Play and Shuffle. */
+export function CollectionMenu({ entries, open, onOpenChange }: { entries: MenuEntry[]; open?: boolean; onOpenChange?: (open: boolean) => void }) {
+  return <DropdownMenu open={open} onOpenChange={onOpenChange} align="start" entries={entries} trigger={<IconButton label="More options" size="lg"><MoreHorizontal /></IconButton>} />
 }
 
 type PlayActionsProps = {
@@ -93,7 +127,7 @@ type PlayActionsProps = {
   children?: ReactNode
 }
 
-/** The collection's heart and Want, with room for playback and overflow controls. */
+/** The collection's heart and Want, with room for the ⋯ menu. */
 export function PlayActions({ liked = false, onLike, wanted, onWant, id, children }: PlayActionsProps) {
   const wantFailure = useLibraryFailure(id === undefined ? undefined : `want:${id}`)
   return (

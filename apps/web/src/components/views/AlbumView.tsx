@@ -8,7 +8,7 @@ import { useCurrentUser } from '@/auth/session'
 import { FixMatch } from '@/components/admin/FixMatch'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
 import { AlbumCard } from '@/components/music/Cards'
-import { CollectionHeader, CollectionMenuButton, HeaderCaps, PlayActions } from '@/components/music/CollectionHeader'
+import { CollectionHeader, CollectionMenu, HeaderCaps, PlayActions, PlayButtons } from '@/components/music/CollectionHeader'
 import { Cover } from '@/components/music/Cover'
 import { albumMenuEntries } from '@/components/music/album-menu'
 import { Rail, RailItem } from '@/components/music/Rail'
@@ -18,7 +18,7 @@ import { TrackList } from '@/components/music/TrackList'
 import { useAlbumFormatMenuEntries } from '@/components/music/VersionsMenu'
 import { Button } from '@/components/ui/button'
 import { Badge, EmptyState } from '@/components/ui/feedback'
-import { DropdownMenu, type MenuEntry } from '@/components/ui/menu'
+import type { MenuEntry } from '@/components/ui/menu'
 import { useDownloadMenu } from '@/offline/use-download-menu'
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { albumNote, albumPresentation, albumTypeLabel, artistBlocked, awaitsTrackList, isPlayable, relatedAlbums } from '@/lib/catalog'
@@ -54,7 +54,7 @@ type AlbumViewProps = {
 
 /**
  * One layout for every album, wherever its music is: the header, the heart (which saves it to
- * the library), the menu (which plays or shuffles it), and the full track list. Nothing says what is on the server; a member who may not
+ * the library), Play and Shuffle, the ⋯ menu, and the full track list. Nothing says what is on the server; a member who may not
  * fetch music sees gray rows and, for a partial album, one line of how much plays.
  */
 export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: AlbumViewProps) {
@@ -79,7 +79,7 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
   const wanted = library.isWanted(album.id, album.wanted)
   const playable = tracks.filter(track => isPlayable(track, viewer))
   const dimmed = albumPresentation(album, viewer) === 'dimmed'
-  // The songs are on their way. Play can be pressed already, for music that plays; it starts once they arrive.
+  // The songs are on their way: Play and Shuffle keep their place, disabled until they arrive.
   const awaiting = awaitsTrackList(album)
   const overdue = useOverdue(awaiting, album.id)
   const [checking, setChecking] = useState(false)
@@ -115,6 +115,7 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
         // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
         meta={[album.type !== 'album' && albumTypeLabel(album.type), album.genres[0], album.year ? String(album.year) : null]}
         details={<AlbumDetails album={album} songs={tracks.length} note={note} audioFormats={settings?.audioFormats} atmosCapable={atmosCapable} />}
+        playback={(playable.length > 0 || (awaiting && !dimmed)) && <PlayButtons context={context} onPlay={play} disabled={!playable.length} />}
         actions={(
           <PlayActions
             id={album.id}
@@ -123,16 +124,13 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
             wanted={wanted}
             onWant={library.wantlistEnabled && dimmed && !artistBlocked(album, viewer) ? want : undefined}
           >
-            <DropdownMenu
+            <CollectionMenu
               open={menuOpen}
               onOpenChange={setMenuOpen}
-              align="start"
               entries={[
                 ...albumMenuEntries({
                   artists: album.artists,
                   playable: playable.length > 0,
-                  onPlay: () => play(false),
-                  onShuffle: () => play(true),
                   onSimilarSongs: () => void navigate(`/similar/album/${album.id}`),
                   onEnqueue: enqueue,
                   playlists: library.playlists,
@@ -151,7 +149,6 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
                 ...download,
                 ...(user.role === 'admin' && owned ? [{ kind: 'separator' }, { label: 'Fix match…', icon: <Wand2 />, onSelect: () => setFixing(true) }, { label: 'Edit tags…', icon: <Tags />, onSelect: () => setEditingTags(true) }] satisfies MenuEntry[] : []),
               ]}
-              trigger={<CollectionMenuButton />}
             />
           </PlayActions>
         )}

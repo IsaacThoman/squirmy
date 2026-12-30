@@ -282,9 +282,7 @@ await step('the queue shows fetching as loading, on the current song only', asyn
   }
   if (!album) throw new Error('no on-demand album with five tracks')
   await page.goto(`${base}/album/${album.id}`)
-  // The album as a whole plays from its ⋯ menu.
-  await button('Play & more', page.getByRole('main')).click()
-  await page.getByRole('menuitem', { name: 'Play', exact: true }).click()
+  await page.locator('[data-collection-playback]').getByRole('button', { name: /^Play / }).click()
   await button('Queue').click()
   const queue = page.getByRole('dialog', { name: 'Now Playing' })
   const upNext = queue.getByRole('region', { name: /^(Continue Playing|Up Next|Next from:)/ })

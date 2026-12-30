@@ -5,6 +5,7 @@ import { AppRoutes } from '@/App'
 import { album } from '@/fixtures/catalog'
 import { currentUser } from '@/fixtures/server'
 import { fakeServices } from '@/test/fake-services'
+import { playCollection } from '@/test/collection'
 import { renderWithApp } from '@/test/render'
 
 const blueHour = album('blue-hour')
@@ -14,8 +15,7 @@ describe('a host’s shared queue', () => {
   it('names guest additions, keeps the host’s own unmarked and lets the host manage both', async () => {
     const { socket, services } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'Play' }))
+    await playCollection()
     await waitFor(() => expect(socket.session.queue.length).toBeGreaterThan(2))
     act(() => socket.serverSet(session => ({
       ...session,

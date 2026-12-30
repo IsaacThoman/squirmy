@@ -15,18 +15,18 @@ const member = users[1]!
 const entries = () => screen.getAllByRole('menuitem').map(item => item.textContent)
 
 describe('album menu', () => {
-  it('is the album page’s on its cards, Play and Shuffle included', async () => {
+  it('is the album page’s on its cards, after Play and Shuffle, which the page has as buttons', async () => {
     const { services } = fakeServices({ user: member })
     const page = renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
     const onPage = entries()
     page.unmount()
 
     renderWithApp(<AlbumCard album={summary(blueHour)} onPlay={() => {}} />, '/', services)
     await userEvent.click(screen.getByRole('button', { name: 'More options for Blue Hour' }))
     await screen.findByRole('menuitem', { name: 'Remove from library' })
-    expect(onPage.slice(0, 2)).toEqual(['Play', 'Shuffle'])
-    expect(entries()).toEqual(onPage)
+    expect(onPage).not.toContain('Play')
+    expect(entries()).toEqual(['Play', 'Shuffle', ...onPage])
   })
 
   it('shuffles the album from a card’s Shuffle', async () => {

@@ -280,6 +280,7 @@ describe('the artist page', () => {
     await screen.findByRole('heading', { level: 1, name: 'Mira Vale' })
     // Prominent banner with Unblock button.
     expect(screen.getByText('You’ve blocked this artist')).toBeInTheDocument()
+    expect(document.querySelector('[data-collection-playback]')).toBeNull()
 
     // Every song (Top songs and Composed / Produced) is grayed out with no play button.
     const topSongs = screen.getByRole('list', { name: 'Top songs' })

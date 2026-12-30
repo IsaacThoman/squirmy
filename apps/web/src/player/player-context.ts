@@ -1,4 +1,4 @@
-import { type AwayDevice, deviceLabel, isOtherContext, listedDevices, playingOnText, readsUnavailable, reconnectingText, type DeviceLabel, type JamResult, type SessionMoveResult, type SessionOutage, type SleepView } from '@squirmy/client-core'
+import { type AwayDevice, collectionPlayback, deviceLabel, isOtherContext, listedDevices, playingOnText, readsUnavailable, reconnectingText, type DeviceLabel, type JamResult, type SessionMoveResult, type SessionOutage, type SleepView } from '@squirmy/client-core'
 import type { DeviceInfo, JamInfo, JamRequest, Lyrics, PlaybackContext, QueueEntry, QueueMoveList, RepeatMode, SignalPath, SleepTimer, SleepTimerRequest, TrackSummary } from '@squirmy/contracts'
 import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import { thisDeviceLabel } from '@/lib/device'
@@ -283,8 +283,9 @@ export const PlaybackVisibilityContext = createContext(true)
  * fetch looks like buffering). `failed`: its music could not be had, so that row is unavailable
  * rather than current, before the track's own availability reaches the list. `context`: where
  * the session plays from, so the row of that track in another list knows it is elsewhere.
+ * `autoplay`: it is one of Autoplay's suggestions, not the context's.
  */
-export type NowPlaying = { trackId: string; playing: boolean; loading: boolean; failed?: boolean; context?: ContextKey | null }
+export type NowPlaying = { trackId: string; playing: boolean; loading: boolean; failed?: boolean; autoplay?: boolean; context?: ContextKey | null }
 
 type ContextKey = Pick<PlaybackContext, 'type' | 'id'>
 
@@ -292,7 +293,7 @@ type ContextKey = Pick<PlaybackContext, 'type' | 'id'>
 export type TrackPlayback = 'playing' | 'paused' | 'loading' | 'failed' | null
 
 const sameNowPlaying = (a: NowPlaying | null, b: NowPlaying | null) => a === b || (a !== null && b !== null
-  && a.trackId === b.trackId && a.playing === b.playing && a.loading === b.loading && Boolean(a.failed) === Boolean(b.failed)
+  && a.trackId === b.trackId && a.playing === b.playing && a.loading === b.loading && Boolean(a.failed) === Boolean(b.failed) && Boolean(a.autoplay) === Boolean(b.autoplay)
   && a.context?.type === b.context?.type && (a.context?.id ?? null) === (b.context?.id ?? null))
 
 /**
@@ -329,6 +330,7 @@ export function nowPlayingOf(state: Pick<PlayerState, 'current' | 'playing' | 'w
     playing: state.playing,
     loading,
     failed: readsUnavailable(state.current.entry, state.outage),
+    autoplay: state.current.entry.autoplay,
     context: state.context && { type: state.context.type, id: state.context.id },
   }
 }
@@ -370,6 +372,22 @@ export function useCurrentElsewhere(trackId: string, list: PlaybackContext | und
   return useSyncExternalStore(store.subscribe, () => {
     const now = store.get()
     return now?.trackId === trackId && isOtherContext(list, now.context)
+  })
+}
+
+/**
+ * How `list`, a page's collection, stands in the session, for its Play button (client-core's
+ * `collectionPlayback`). The caller re-renders only when that changes, not with every song.
+ */
+export function useCollectionPlayback(list: PlaybackContext, within?: readonly TrackSummary[]): 'playing' | 'paused' | null {
+  const store = useContext(NowPlayingContext)
+  return useSyncExternalStore(store.subscribe, () => {
+    const now = store.get()
+    return now && collectionPlayback(list, {
+      context: now.context,
+      playing: now.playing,
+      current: { trackId: now.trackId, state: now.failed ? 'failed' : 'ready', autoplay: now.autoplay || undefined },
+    }, within)
   })
 }
 

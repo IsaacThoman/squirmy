@@ -34,6 +34,8 @@ In **Settings → Library**, you can also enable **Show star ratings**, toggle *
 
 With a mouse, **double-click** a song (or click its play button) to play it; a single click selects rows in albums, playlists, and library lists so you can act on several songs at once. On Search and in the queue, a single click plays immediately. On touchscreens, tap any song to play it.
 
+**Play** and **Shuffle** on an album, playlist, mix, or artist page play all of its songs. On an artist's page those are the songs in the list shown there, such as **Top songs**. **Play** becomes **Pause** while the page's music plays. Everything else is in the **⋯** menu.
+
 From the player bar, open **Now Playing**, **Lyrics** (click synced lines to seek; toggle **Translation** and **Romanization** when available), **Queue**, **Sleep timer** (moon icon), **Playback speed** (`0.5×`–`2×` in **⋯**), or **Full screen** (`F`). Click the format badge or **⋯ → Track info** for stream details and to switch **Versions**; use **⋯ → Audio format** on an album to pick a preferred edition or format.
 
 See [Playback](../server/playback.md) and [Acquisition](../server/acquisition.md) for queue rules, format priority, loudness normalization, adaptive quality, and on-demand fetching. Web-specific details:

@@ -57,7 +57,8 @@ export function CollectionSkeleton({ round }: { round?: boolean }) {
     <div role="status" aria-label="Loading">
       <CollectionFrame
         art={<Skeleton className={cn('aspect-square w-full', round ? 'rounded-full' : 'rounded-cover')} />}
-        actions={<><Skeleton className="size-10 rounded-full" /><Skeleton className="h-9 w-28 rounded-full" /></>}
+        playback={<><Skeleton className="h-10 w-24 rounded-full pointer-coarse:h-11" /><Skeleton className="h-10 w-28 rounded-full pointer-coarse:h-11" /></>}
+        actions={<><Skeleton className="size-10 rounded-full" /><Skeleton className="size-10 rounded-full" /></>}
       >
         <div className="flex min-w-0 flex-col items-start gap-3 md:w-[min(26rem,100%)] short-landscape:gap-2">
           <Skeleton className="h-3 w-16 short-landscape:hidden" />

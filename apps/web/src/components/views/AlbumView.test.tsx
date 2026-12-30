@@ -8,6 +8,7 @@ import { album, artistDetail, similarMixDetail, summary } from '@/fixtures/catal
 import { currentUser, users } from '@/fixtures/server'
 import { LOADING_SPINNER_DELAY_MS } from '@/player/use-still-loading'
 import { fakeServices } from '@/test/fake-services'
+import { playCollection } from '@/test/collection'
 import { renderWithApp } from '@/test/render'
 import { TRACK_LIST_WAIT_MS } from './AlbumView'
 import { AlbumPreview } from './Previews'
@@ -20,11 +21,14 @@ const robin = users[2]!
 const machinery = /on demand|library yet|get this album|preparing|not on the server|in your library|fetch/i
 /** What the heart says beside itself when the server refused it. */
 const heartSays = async () => (await screen.findByRole('tooltip')).textContent
-/** Opens the album's ⋯ menu, which plays and shuffles the album as a whole, and finds an entry in it. */
+/** Opens the page's ⋯ menu and finds an entry in it. */
 const albumMenuItem = async (name: string) => {
-  await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
   return screen.findByRole('menuitem', { name })
 }
+
+/** The header's Play or Shuffle: a song can be named like its album. */
+const playback = (action: string) => within(document.querySelector<HTMLElement>('[data-collection-playback]')!).getByRole('button', { name: `${action} Low Tide` })
 
 const lp = {
   id: '00000000-0000-4000-8000-000000000101:hi_res_lossless', title: 'Blue Hour', disambiguation: null, releaseDate: '2025-03-01',
@@ -43,7 +47,7 @@ const atmos: AcquirableFormat = {
   ...aac, tier: 'dolby_atmos', quality: { tier: 'dolby_atmos', codec: 'eac3', sampleRate: 48_000, bitDepth: null, bitrate: null },
 }
 const openFormats = async () => {
-  await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
   await userEvent.click(await screen.findByRole('menuitem', { name: 'Audio format' }))
   const menus = await screen.findAllByRole('menu')
   return within(menus.at(-1)!)
@@ -74,7 +78,7 @@ describe('album page', () => {
     expect(api.radio.trackMix).toHaveBeenCalledWith(track.id)
     expect(socket.session.current).toBeNull()
 
-    await userEvent.click(await albumMenuItem('Play'))
+    await playCollection()
     await waitFor(() => expect(socket.commands).toContainEqual(expect.objectContaining({ type: 'playTracks' })))
   })
 
@@ -174,7 +178,7 @@ describe('album page', () => {
       renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
       await screen.findByRole('list', { name: 'Blue Hour tracks' })
       expect(screen.queryByRole('button', { name: 'Audio format for Blue Hour' })).toBeNull()
-      await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
+      await userEvent.click(screen.getByRole('button', { name: 'More options' }))
       expect(screen.queryByRole('menuitem', { name: 'Audio format' })).toBeNull()
       expect(api.acquisition.albumFormats).not.toHaveBeenCalled()
     })
@@ -187,7 +191,7 @@ describe('album page', () => {
       renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
       await screen.findByRole('list', { name: 'Blue Hour tracks' })
       expect(screen.queryByRole('button', { name: 'Audio format for Blue Hour' })).toBeNull()
-      await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
+      await userEvent.click(screen.getByRole('button', { name: 'More options' }))
       expect(screen.queryByRole('menuitem', { name: 'Audio format' })).toBeNull()
     })
 
@@ -238,7 +242,7 @@ describe('album page', () => {
       expect(document.body.textContent).not.toMatch(machinery)
       expect(within(tracks).getAllByRole('listitem').filter(row => row.getAttribute('aria-disabled'))).toHaveLength(0)
       expect(screen.queryByRole('button', { name: /Wantlist/ })).toBeNull()
-      expect(await albumMenuItem('Play')).not.toHaveAttribute('aria-disabled', 'true')
+      expect(playback('Play')).toBeEnabled()
     })
 
     it('plays a song that is not on the server yet and waits six seconds before showing the loading spinner', async () => {
@@ -275,7 +279,7 @@ describe('album page', () => {
       renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, services)
       await screen.findByRole('list', { name: 'Low Tide tracks' })
       expect(screen.queryByRole('button', { name: /Add to library|Like Low Tide/ })).toBeNull()
-      await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
+      await userEvent.click(screen.getByRole('button', { name: 'More options' }))
       const entries = (await screen.findAllByRole('menuitem')).map(item => item.textContent)
       expect(entries.filter(entry => /library|like/i.test(entry ?? ''))).toEqual(['Save to library'])
       await userEvent.click(screen.getByRole('menuitem', { name: 'Save to library' }))
@@ -284,7 +288,7 @@ describe('album page', () => {
       expect(await screen.findByRole('menuitem', { name: 'Saved to library' })).toBeInTheDocument()
       await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
       expect(screen.getByRole('button', { name: 'Remove from library' })).toBeInTheDocument()
-      await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
+      await userEvent.click(screen.getByRole('button', { name: 'More options' }))
       expect(await screen.findByRole('menuitem', { name: 'Remove from library' })).toBeInTheDocument()
     })
 
@@ -439,18 +443,17 @@ describe('album page', () => {
       api.catalog.album.mockResolvedValue({ ...lowTide, discs: [], trackCount: 0, ownedTrackCount: 0, durationMs: 0, detailPending: true })
       renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, services)
       await screen.findByRole('status', { name: 'Loading songs' })
-      await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
+      await userEvent.click(screen.getByRole('button', { name: 'More options' }))
       expect(await screen.findByRole('menuitem', { name: 'Add to playlist' })).toHaveAttribute('aria-disabled', 'true')
     })
 
-    it('cannot be played before its songs are known, and has no Play or Shuffle button', async () => {
+    it('keeps Play and Shuffle in place, disabled, until its songs are known', async () => {
       const { services, api } = fakeServices()
       api.catalog.album.mockResolvedValue({ ...lowTide, discs: [], trackCount: 0, ownedTrackCount: 0, durationMs: 0, detailPending: true })
       renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, services)
       await screen.findByRole('status', { name: 'Loading songs' })
-      expect(screen.queryByRole('button', { name: /^(Play|Shuffle) Low Tide$/ })).toBeNull()
-      expect(await albumMenuItem('Play')).toHaveAttribute('aria-disabled', 'true')
-      expect(screen.getByRole('menuitem', { name: 'Shuffle' })).toHaveAttribute('aria-disabled', 'true')
+      expect(playback('Play')).toBeDisabled()
+      expect(playback('Shuffle')).toBeDisabled()
     })
   })
 
@@ -464,7 +467,7 @@ describe('album page', () => {
       expect(await screen.findByText('No songs listed')).toBeInTheDocument()
       expect(screen.queryByRole('status', { name: 'Loading songs' })).toBeNull()
       expect(screen.queryByText(/0 songs/)).toBeNull()
-      expect(await albumMenuItem('Play')).toHaveAttribute('aria-disabled', 'true')
+      expect(document.querySelector('[data-collection-playback]')).toBeNull()
     })
 
     it('stops showing the list as loading after a minute, and can check again', async () => {
@@ -504,18 +507,17 @@ describe('album page', () => {
     expect(screen.queryByText('Artist', { selector: 'span' })).toBeNull()
   })
 
-  it('plays the album as a whole from its menu, and a song by name from its row', async () => {
+  it('plays the album as a whole from its header, and a song by name from its row', async () => {
     const { services, socket } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     await screen.findByRole('list', { name: 'Blue Hour tracks' })
     const startedFrom = () => socket.commands.filter(command => command.type === 'playTracks').map(command => command.type === 'playTracks' && command.startedFrom)
+    // The header: past a first song that cannot be had, as streaming apps do.
+    await playCollection()
+    await playCollection('Shuffle')
     // A row: that song, which stays put if it cannot be had.
     await userEvent.click(screen.getByRole('button', { name: `Play ${blueHour.discs[0].tracks[2]!.title}` }))
-    // The menu: past a first song that cannot be had, as streaming apps do.
-    expect(screen.queryByRole('button', { name: /^(Play|Shuffle) Blue Hour$/ })).toBeNull()
-    await userEvent.click(await albumMenuItem('Play'))
-    await userEvent.click(await albumMenuItem('Shuffle'))
-    await waitFor(() => expect(startedFrom()).toEqual(['song', 'collection', 'collection']))
+    await waitFor(() => expect(startedFrom()).toEqual(['collection', 'collection', 'song']))
   })
 
   describe('blocking a song', () => {
@@ -569,7 +571,7 @@ describe('album page', () => {
       // Its row offers no Play, and a double-click does nothing, as a blocked artist's song.
       expect(screen.queryByRole('button', { name: `Play ${first!.title}` })).toBeNull()
       expect(screen.getByRole('button', { name: `Play ${second!.title}` })).toBeInTheDocument()
-      await userEvent.click(await albumMenuItem('Play'))
+      await playCollection()
       await waitFor(() => expect(socket.session.current?.trackId).toBe(second!.id))
       const sent = socket.commands.findLast(command => command.type === 'playTracks')
       expect(sent?.type === 'playTracks' && sent.tracks[0]).toMatchObject({ trackId: first!.id, blocked: true })
@@ -716,7 +718,7 @@ describe('album page', () => {
       await screen.findByRole('list', { name: 'Low Tide tracks' })
       expect(screen.getByRole('button', { name: /Wantlist/ })).toBeInTheDocument()
       expect(document.body.textContent).not.toMatch(machinery)
-      expect(await albumMenuItem('Play')).toHaveAttribute('aria-disabled', 'true')
+      expect(document.querySelector('[data-collection-playback]')).toBeNull()
     })
 
     it('says nothing of the Wantlist while the server has it off', async () => {
@@ -729,14 +731,14 @@ describe('album page', () => {
 
   it('opens Fix match from the menu for admins', async () => {
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`)
-    await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Fix match…' }))
     expect(await screen.findByRole('heading', { name: 'Fix match' })).toBeInTheDocument()
   })
 
   it('has no Fix match for members', async () => {
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, fakeServices({ user: users[1] }).services)
-    await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
     expect(await screen.findByRole('menuitem', { name: 'Play next' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'Fix match…' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'Keep in server cache' })).toBeNull()
@@ -745,7 +747,7 @@ describe('album page', () => {
   it('offers Keep in server cache when cache pinning is enabled', async () => {
     const { services, api } = fakeServices({ status: { cachePinsEnabled: true } })
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Keep in server cache' }))
     expect(api.userdata.pinCache).toHaveBeenCalledWith('album', blueHour.id)
   })

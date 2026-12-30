@@ -180,8 +180,6 @@ await step('album playback', async () => {
   // Quiet: the tones are near silent already; the volume goes down to 20% as well.
   await page.locator('body').click({ position: { x: 5, y: 5 } })
   for (let press = 0; press < 16; press += 1) await page.keyboard.press('ArrowDown')
-  // The album as a whole plays from its ⋯ menu.
-  await page.getByRole('main').getByRole('button', { name: 'Play & more', exact: true }).click()
   // A normal start shows Pause without flashing a spinner. Only waits of six seconds spin.
   const watched = page.evaluate(() => new Promise(resolve => {
     const start = performance.now()
@@ -196,9 +194,11 @@ await step('album playback', async () => {
     }
     tick()
   }))
-  await page.getByRole('menuitem', { name: 'Play', exact: true }).click()
+  // The album as a whole plays from its header, where Play then turns into Pause.
+  await page.getByRole('button', { name: 'Play Blue Hour', exact: true }).click()
   await page.getByRole('link', { name: 'Night Swimming', exact: true }).waitFor()
   check('playing an album starts its first track', true, await page.title())
+  check('the album’s Play is Pause while it plays', await page.getByRole('button', { name: 'Pause Blue Hour', exact: true }).waitFor({ timeout: 5000 }).then(() => true, () => false))
   const start = await watched
   check('audio starts without an early spinner', start.at !== null && start.at <= 8000 && (start.spinner === null || start.spinner >= 6000), `sound after ${start.at} ms, spinner ${start.spinner === null ? 'hidden' : `at ${start.spinner} ms`}`)
   check('the audio element is advancing', await advancing(page))
