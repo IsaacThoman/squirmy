@@ -129,8 +129,9 @@ private final class LifecycleProtocol: URLProtocol, @unchecked Sendable {
   }
 }
 
-private final class HydrationRetryGate: Sendable {
+private final class SleepGate: Sendable {
   struct Wait: Sendable {
+    let id: UUID
     let start: ContinuousClock.Instant
     let delay: Duration
     let entered: ContinuousClock.Instant
@@ -145,8 +146,13 @@ private final class HydrationRetryGate: Sendable {
   private let state = Mutex(State())
 
   var waits: [Wait] { state.withLock { $0.waits } }
+  var heldWaits: [Wait] { state.withLock { state in state.waits.filter { state.held[$0.id] != nil } } }
   var heldCount: Int { state.withLock { $0.held.count } }
   var cancelledCount: Int { state.withLock { $0.cancelled } }
+
+  func isHeld(_ id: UUID) -> Bool {
+    state.withLock { $0.held[id] != nil }
+  }
 
   @discardableResult
   func releaseAll() -> Int {
@@ -157,6 +163,10 @@ private final class HydrationRetryGate: Sendable {
     }
     for action in actions { action() }
     return actions.count
+  }
+
+  func sleep(for delay: Duration) async throws {
+    try await sleep(from: ContinuousClock.now, delay: delay)
   }
 
   func sleep(from start: ContinuousClock.Instant, delay: Duration) async throws {
@@ -171,7 +181,7 @@ private final class HydrationRetryGate: Sendable {
       }
     }
     state.withLock { state in
-      state.waits.append(Wait(start: start, delay: delay, entered: entered))
+      state.waits.append(Wait(id: id, start: start, delay: delay, entered: entered))
       state.held[id] = {
         continuation.yield()
         continuation.finish()
@@ -258,7 +268,15 @@ struct JamClientLifecycleTests {
     }
     defer { session.invalidateAndCancel() }
 
-    let client = JamClient(invite(), memory: env.memory, session: session, heartSettleDelay: .milliseconds(120))
+    let gate = SleepGate()
+    defer { gate.releaseAll() }
+    let client = JamClient(
+      invite(),
+      memory: env.memory,
+      session: session,
+      heartSettleDelay: .milliseconds(120),
+      heartCleanupSleep: { try await gate.sleep(for: $0) }
+    )
     // Scope the poll to the test so cancellation finishes before the session is invalidated.
     async let _: Void = client.follow()
     try await eventually { client.canEditLibrary }
@@ -268,11 +286,16 @@ struct JamClientLifecycleTests {
     let second = JamSave.track(TrackSummary(id: songB, title: "Two", artistCredit: "Band", liked: false))
 
     client.toggle(first)
-    try await eventually { client.libraryRevision == 1 }
+    try await eventually { client.libraryRevision == 1 && gate.heldCount == 1 }
+    let firstWait = try #require(gate.heldWaits.first)
+    #expect(firstWait.delay == .milliseconds(120))
     #expect(client.liked(first))
 
     client.toggle(second)
-    try await eventually { client.libraryRevision == 2 }
+    try await eventually { client.libraryRevision == 2 && !gate.isHeld(firstWait.id) && gate.heldCount == 1 }
+    let secondWait = try #require(gate.heldWaits.first)
+    #expect(secondWait.id != firstWait.id)
+    #expect(secondWait.delay == .milliseconds(120))
     // Forward race fix: completing the second heart write must NOT wipe the first confirmed heart.
     #expect(client.liked(first))
     #expect(client.liked(second))
@@ -287,9 +310,12 @@ struct JamClientLifecycleTests {
     // Both confirmed overrides stay intact during the settle window.
     #expect(client.liked(first))
     #expect(client.liked(second))
+    #expect(gate.isHeld(secondWait.id))
 
     // Once the settle window elapses, confirmed overrides clean up cleanly instead of sticking.
+    #expect(gate.releaseAll() == 1)
     try await eventually { client.heartStore.value(for: first.key) == nil && client.heartStore.value(for: second.key) == nil }
+    #expect(gate.heldCount == 0)
 
     // An unrelated external server bump (libraryVersion 11) still bumps libraryRevision normally.
     try await eventually { LifecycleProtocol.held.withLock { $0.contains { $0.request.path == "/api/v1/jam/session" } } }
@@ -315,7 +341,15 @@ struct JamClientLifecycleTests {
     }
     defer { session.invalidateAndCancel() }
 
-    let client = JamClient(invite(), memory: env.memory, session: session, heartSettleDelay: .milliseconds(80))
+    let gate = SleepGate()
+    defer { gate.releaseAll() }
+    let client = JamClient(
+      invite(),
+      memory: env.memory,
+      session: session,
+      heartSettleDelay: .milliseconds(80),
+      heartCleanupSleep: { try await gate.sleep(for: $0) }
+    )
     async let _: Void = client.follow()
     try await eventually { client.canEditLibrary }
 
@@ -333,19 +367,25 @@ struct JamClientLifecycleTests {
     try await eventually { client.libraryRevision == 1 }
     // In-flight heart write is preserved while PUT is still pending.
     #expect(client.liked(track))
+    #expect(gate.heldCount == 0)
 
     // Now PUT /likes returns 200 OK.
     #expect(LifecycleProtocol.releaseFirst(
       matching: { $0.path.contains("/library/likes/") },
       with: .json(#"{"ok":true}"#)
     ))
-    try await Task.sleep(for: .milliseconds(25))
-    // No second libraryRevision bump!
+    try await eventually { gate.heldCount == 1 }
+    let settleWait = try #require(gate.heldWaits.first)
+    #expect(settleWait.delay == .milliseconds(80))
+    // No second libraryRevision bump, and the confirmed override stays intact until settled.
     #expect(client.libraryRevision == 1)
+    #expect(client.liked(track))
 
     // After the settle window, the override is cleaned up instead of sticking forever.
+    #expect(gate.releaseAll() == 1)
     try await eventually { client.heartStore.value(for: track.key) == nil }
     #expect(client.libraryRevision == 1)
+    #expect(gate.heldCount == 0)
   }
 
   @Test("external superseding libraryVersion clears confirmed heart overrides immediately")
@@ -362,13 +402,23 @@ struct JamClientLifecycleTests {
     }
     defer { session.invalidateAndCancel() }
 
-    let client = JamClient(invite(), memory: env.memory, session: session, heartSettleDelay: .seconds(5))
+    let gate = SleepGate()
+    defer { gate.releaseAll() }
+    let client = JamClient(
+      invite(),
+      memory: env.memory,
+      session: session,
+      heartSettleDelay: .seconds(5),
+      heartCleanupSleep: { try await gate.sleep(for: $0) }
+    )
     async let _: Void = client.follow()
     try await eventually { client.canEditLibrary }
 
     let track = JamSave.track(TrackSummary(id: songA, title: "One", artistCredit: "Band", liked: false))
     client.toggle(track)
-    try await eventually { client.libraryRevision == 1 }
+    try await eventually { client.libraryRevision == 1 && gate.heldCount == 1 }
+    let settleWait = try #require(gate.heldWaits.first)
+    #expect(settleWait.delay == .seconds(5))
     #expect(client.heartStore.value(for: track.key) == true)
 
     // Host makes a separate edit (libraryVersion 10 > anticipated 9): overrides clear immediately.
@@ -379,6 +429,71 @@ struct JamClientLifecycleTests {
     ))
     try await eventually { client.libraryRevision == 2 }
     #expect(client.heartStore.value(for: track.key) == nil)
+    try await eventually { !gate.isHeld(settleWait.id) && gate.heldCount == 0 && gate.cancelledCount >= 1 }
+  }
+
+  @Test("deinit cancels a held heart cleanup sleep without retaining JamClient")
+  func deinitCancelsHeldHeartCleanup() async throws {
+    let env = isolatedMemory()
+    defer { env.cleanup(); LifecycleProtocol.reset() }
+    let gate = SleepGate()
+    defer { gate.releaseAll() }
+    let session = LifecycleProtocol.session { req in
+      switch req.path {
+      case "/api/v1/jam/join": return .json(joinJSON())
+      case "/api/v1/jam/session": return .hold
+      case let path where path.hasPrefix("/api/v1/jam/library/likes/"): return .json(#"{"ok":true}"#)
+      default: return .json(#"{"ok":true}"#)
+      }
+    }
+    defer { session.invalidateAndCancel() }
+
+    let track = JamSave.track(TrackSummary(id: songA, title: "One", artistCredit: "Band", liked: false))
+    weak var weakClient: JamClient?
+    do {
+      let client = JamClient(
+        invite(),
+        memory: env.memory,
+        session: session,
+        heartSettleDelay: .seconds(5),
+        heartCleanupSleep: { try await gate.sleep(for: $0) }
+      )
+      weakClient = client
+      async let _: Void = client.follow()
+      try await eventually { client.canEditLibrary }
+      client.toggle(track)
+      try await eventually { client.libraryRevision == 1 && gate.heldCount == 1 }
+    }
+
+    try await eventually { weakClient == nil }
+    try await eventually { gate.heldCount == 0 && gate.cancelledCount >= 1 }
+  }
+
+  @Test("confirmed heart override cleans up under the default settle sleep")
+  func confirmedHeartCleansUpUnderDefaultSleep() async throws {
+    let env = isolatedMemory()
+    defer { env.cleanup(); LifecycleProtocol.reset() }
+    let session = LifecycleProtocol.session { req in
+      switch req.path {
+      case "/api/v1/jam/join": return .json(joinJSON())
+      case "/api/v1/jam/session": return .hold
+      case let path where path.hasPrefix("/api/v1/jam/library/likes/"): return .json(#"{"ok":true}"#)
+      default: return .json(#"{"ok":true}"#)
+      }
+    }
+    defer { session.invalidateAndCancel() }
+
+    let client = JamClient(invite(), memory: env.memory, session: session, heartSettleDelay: .milliseconds(60))
+    async let _: Void = client.follow()
+    try await eventually { client.canEditLibrary }
+
+    let track = JamSave.track(TrackSummary(id: songA, title: "One", artistCredit: "Band", liked: false))
+    let started = ContinuousClock.now
+    client.toggle(track)
+    try await eventually(timeoutMs: 3_000) {
+      client.libraryRevision == 1 && client.heartStore.value(for: track.key) == nil
+    }
+    #expect(started.duration(to: ContinuousClock.now) >= .milliseconds(60))
   }
 
   @Test("no-op library edit clears anticipation after a subsequent poll returns the unchanged libraryVersion")
@@ -1169,7 +1284,7 @@ struct JamClientLifecycleTests {
     defer { env.cleanup(); LifecycleProtocol.reset() }
     let failSummaries = Mutex(true)
     let summaryRequests = Mutex(0)
-    let gate = HydrationRetryGate()
+    let gate = SleepGate()
     defer { gate.releaseAll() }
     let session = LifecycleProtocol.session { req in
       switch req.path {
@@ -1252,7 +1367,7 @@ struct JamClientLifecycleTests {
   func deinitCancelsHeldHydrationRetry() async throws {
     let env = isolatedMemory()
     defer { env.cleanup(); LifecycleProtocol.reset() }
-    let gate = HydrationRetryGate()
+    let gate = SleepGate()
     defer { gate.releaseAll() }
     let session = LifecycleProtocol.session { req in
       switch req.path {
