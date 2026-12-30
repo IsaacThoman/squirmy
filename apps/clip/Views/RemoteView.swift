@@ -3,13 +3,15 @@ import SwiftUI
 struct RemoteView: View {
   private let invitation: JamInvitation
   private let close: (() -> Void)?
+  private let onEnd: (() -> Void)?
   @State private var confirmed: Bool
   @State private var suspended = false
   @State private var attempt = 0
 
-  init(invitation: JamInvitation, close: (() -> Void)? = nil) {
+  init(invitation: JamInvitation, close: (() -> Void)? = nil, onEnd: (() -> Void)? = nil) {
     self.invitation = invitation
     self.close = close
+    self.onEnd = onEnd
     _confirmed = State(initialValue: !invitation.bridged || JamMemory().isTrusted(invitation.origin))
   }
 
@@ -26,7 +28,7 @@ struct RemoteView: View {
           if let close { Button("Cancel", action: close) }
         }
       } else {
-        RemoteSession(invitation: invitation, suspended: suspended, close: close) {
+        RemoteSession(invitation: invitation, suspended: suspended, close: close, onEnd: onEnd) {
           attempt += 1
         }
         .id(attempt)
@@ -48,14 +50,16 @@ struct RemoteView: View {
 private struct RemoteSession: View {
   let suspended: Bool
   let close: (() -> Void)?
+  let onEnd: (() -> Void)?
   let onRetry: () -> Void
   @StateObject private var client: JamClient
   @State private var retrying = false
 
-  init(invitation: JamInvitation, suspended: Bool, close: (() -> Void)?, onRetry: @escaping () -> Void) {
+  init(invitation: JamInvitation, suspended: Bool, close: (() -> Void)?, onEnd: (() -> Void)?, onRetry: @escaping () -> Void) {
     _client = StateObject(wrappedValue: JamClient(invitation))
     self.suspended = suspended
     self.close = close
+    self.onEnd = onEnd
     self.onRetry = onRetry
   }
 
@@ -101,6 +105,9 @@ private struct RemoteSession: View {
         }
         .padding(24)
       }
+    }
+    .onChange(of: client.ended) { _, failure in
+      if failure != nil { onEnd?() }
     }
     .onReceive(client.heartStore.announcements) { message in
       UIAccessibility.post(notification: .announcement, argument: message)

@@ -12,6 +12,27 @@ func invite(_ text: String = link) -> JamInvitation {
 
 @Suite("Listen Together invocation")
 struct InvocationTests {
+  @Test("rescanning an invitation after leaving opens a new remote, but a duplicate live activity keeps the current one")
+  func rescan() {
+    var invocation = JamInvocation()
+    invocation.open(invite())
+    let first = invocation.id
+    invocation.open(invite("\(link)/"))
+    #expect(invocation.id == first)
+
+    invocation.endedID = first
+    invocation.open(invite())
+    let second = invocation.id
+    #expect(second != first)
+    invocation.open(invite())
+    #expect(invocation.id == second)
+
+    let other = invite("https://second.example.test/jam/\(code)")
+    invocation.open(other)
+    #expect(invocation.id != second)
+    #expect(invocation.invitation == other)
+  }
+
   @Test("only associated HTTPS origins and one exact URL-safe code")
   func urls() {
     let target = invite("https://Music.Example.Test:443/jam/\(code)?ref=ignored#name")

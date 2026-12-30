@@ -147,6 +147,20 @@ struct JamInvitation: Equatable, Sendable {
   }
 }
 
+/// SwiftUI can deliver the same activity again while its remote is open.
+struct JamInvocation {
+  private(set) var invitation: JamInvitation?
+  private(set) var id = UUID()
+  var endedID: UUID?
+
+  mutating func open(_ next: JamInvitation) {
+    // Leaving doesn't rotate the host's link. Only a live remote can reuse it.
+    guard invitation != next || endedID == id else { return }
+    invitation = next
+    id = UUID()
+  }
+}
+
 struct JamGuest: Decodable, Equatable, Sendable {
   let userId: String
   let name: String

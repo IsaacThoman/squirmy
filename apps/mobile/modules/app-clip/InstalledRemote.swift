@@ -84,7 +84,10 @@ final class InstalledRemote {
     }
     switch next {
     case .invitation(let invite):
-      overlay.rootViewController = UIHostingController(rootView: RemoteView(invitation: invite, close: close))
+      let remote = RemoteView(invitation: invite, close: close, onEnd: { [weak self] in
+        if self?.presentation == next { self?.presentation = nil }
+      })
+      overlay.rootViewController = UIHostingController(rootView: remote)
     case .unavailable:
       overlay.rootViewController = UIHostingController(rootView: UnavailableRemoteView(close: close))
     }
