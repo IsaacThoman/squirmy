@@ -684,6 +684,380 @@ struct SessionClientEngineTests {
     #expect(!c.snapshot.isActiveDevice)
   }
 
+  @Test("leaves an unrelated unclaimed replacement entry paused on reconnect", arguments: [false, true])
+  func leavesUnclaimedReplacementPaused(sameTrack: Bool) async {
+    let c = await playingHere()
+    let watchEntryId = c.snapshot.session.current!.id
+    c.transport.disconnect()
+    await c.advance(5000)
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.server.apply(.playTracks(tracks: seeds(sameTrack ? 1 : 4), seed: 2), webId)
+    await c.advance(23_000)
+    c.server.apply(.pause, webId)
+    c.server.apply(.deviceLost(deviceId: webId))
+    let replacementId = c.server.session.current!.id
+    #expect(replacementId != watchEntryId)
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == nil)
+    #expect(!c.server.session.playing)
+    #expect(c.server.session.current?.id == replacementId)
+    #expect(c.server.session.positionMs == 23_000)
+    #expect(!c.snapshot.isActiveDevice)
+    #expect(!c.snapshot.session.playing)
+    #expect(c.engine.status.state == .idle)
+  }
+
+  @Test(
+    "does not replay offline Previous after 3s onto an unrelated unclaimed replacement",
+    arguments: [(false, false), (false, true), (true, false), (true, true)]
+  )
+  func dropsStaleOfflinePreviousRestartOnReplacement(sameTrack: Bool, previousAfterWeb: Bool) async {
+    let c = await playingHere()
+    let watchEntryId = c.snapshot.session.current!.id
+    c.transport.disconnect()
+    await c.advance(5000)
+    c.server.apply(.deviceLost(deviceId: phoneId))
+
+    if !previousAfterWeb {
+      c.client.dispatch(.previous())
+      await c.advance(2000)
+    }
+    c.server.apply(.playTracks(tracks: seeds(sameTrack ? 1 : 4), seed: 2), webId)
+    await c.advance(23_000)
+    c.server.apply(.pause, webId)
+    c.server.apply(.deviceLost(deviceId: webId))
+    if previousAfterWeb {
+      c.client.dispatch(.previous())
+      await c.advance(2000)
+    }
+    let replacementId = c.server.session.current!.id
+    #expect(replacementId != watchEntryId)
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == nil)
+    #expect(!c.server.session.playing)
+    #expect(c.server.session.current?.id == replacementId)
+    #expect(c.server.session.positionMs == 23_000)
+    #expect(!c.snapshot.isActiveDevice)
+    #expect(!c.snapshot.session.playing)
+    #expect(c.engine.status.state == .idle)
+  }
+
+  @Test("does not step an unrelated unclaimed replacement back into its history on offline Previous")
+  func dropsStaleOfflinePreviousStepBackOnReplacement() async {
+    let c = await playingHere(3)
+    c.client.dispatch(.next)
+    await c.settle()
+    #expect(trackOf(c.snapshot.session.current) == 2)
+
+    c.transport.disconnect()
+    await c.advance(1000)
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.client.dispatch(.previous())
+    await c.settle()
+    #expect(trackOf(c.snapshot.session.current) == 1)
+
+    c.server.apply(.playTracks(tracks: seeds(4, 5), seed: 2), webId)
+    c.server.apply(.next, webId)
+    await c.advance(1000)
+    c.server.apply(.pause, webId)
+    c.server.apply(.deviceLost(deviceId: webId))
+    let replacementId = c.server.session.current!.id
+    #expect(trackOf(c.server.session.current) == 5)
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == nil)
+    #expect(!c.server.session.playing)
+    #expect(c.server.session.current?.id == replacementId)
+    #expect(c.server.session.positionMs == 1000)
+    #expect(c.engine.status.state == .idle)
+  }
+
+  @Test("does not reclaim an unrelated unclaimed replacement after a natural song end offline")
+  func leavesReplacementPausedAfterOfflineTrackEnd() async {
+    let c = await playingHere(3)
+    c.transport.disconnect()
+    await c.advance(5000)
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.engine.finish()
+    await c.advance(1000)
+    #expect(trackOf(c.snapshot.session.current) == 2)
+
+    c.server.apply(.playTracks(tracks: seeds(4), seed: 2), webId)
+    await c.advance(23_000)
+    c.server.apply(.pause, webId)
+    c.server.apply(.deviceLost(deviceId: webId))
+    let replacementId = c.server.session.current!.id
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == nil)
+    #expect(!c.server.session.playing)
+    #expect(c.server.session.current?.id == replacementId)
+    #expect(c.server.session.positionMs == 23_000)
+    #expect(c.engine.status.state == .idle)
+  }
+
+  @Test("keeps queue edits but drops old playback controls on a replacement", arguments: [SessionCommand.previous(), .seek(positionMs: 7000)])
+  func keepsQueueEditsOnReplacement(command: SessionCommand) async {
+    let c = await playingHere()
+    c.transport.disconnect()
+    await c.advance(5000)
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.client.dispatch(command)
+    c.client.dispatch(.enqueue(tracks: seeds(9), placement: .last))
+
+    c.server.apply(.playTracks(tracks: seeds(4), seed: 2), webId)
+    await c.advance(23_000)
+    c.server.apply(.pause, webId)
+    c.server.apply(.deviceLost(deviceId: webId))
+    let replacementId = c.server.session.current!.id
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == nil)
+    #expect(!c.server.session.playing)
+    #expect(c.server.session.current?.id == replacementId)
+    #expect(c.server.session.positionMs == 23_000)
+    #expect(c.server.session.manual.map { trackOf($0) } == [9])
+  }
+
+  @Test("preserves an explicit offline Play selection after an unclaimed replacement and stale Previous")
+  func preservesExplicitOfflinePlaySelection() async {
+    let c = await playingHere()
+    c.transport.disconnect()
+    await c.advance(5000)
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.server.apply(.playTracks(tracks: seeds(4), seed: 2), webId)
+    await c.advance(23_000)
+    c.server.apply(.pause, webId)
+    c.server.apply(.deviceLost(deviceId: webId))
+
+    c.client.dispatch(.previous())
+    c.client.dispatch(.playTracks(tracks: seeds(8), seed: 3))
+    await c.settle()
+    await c.advance(12_000)
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == phoneId)
+    #expect(c.server.session.playing)
+    #expect(trackOf(c.server.session.current) == 8)
+    #expect(positionAt(c.server.session, c.server.now()) == 12_000)
+    #expect(c.engine.status.state == .playing)
+    #expect(c.engine.status.positionMs == 12_000)
+  }
+
+  @Test("preserves legitimate offline Previous restart on the same unclaimed entry")
+  func preservesLegitimateOfflinePreviousRestart() async {
+    let c = await playingHere()
+    c.transport.disconnect()
+    await c.advance(5000)
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.client.dispatch(.previous())
+    await c.advance(4000)
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == phoneId)
+    #expect(c.server.session.playing)
+    #expect(trackOf(c.server.session.current) == 1)
+    #expect(positionAt(c.server.session, c.server.now()) == 4000)
+    #expect(c.engine.status.positionMs == 4000)
+  }
+
+  @Test("preserves legitimate offline Previous history step-back on an unchanged unclaimed session")
+  func preservesLegitimateOfflinePreviousHistory() async {
+    let c = await playingHere(3)
+    c.client.dispatch(.next)
+    c.client.dispatch(.next)
+    await c.settle()
+    #expect(trackOf(c.snapshot.session.current) == 3)
+
+    c.transport.disconnect()
+    let lostAt = c.server.now()
+    await c.advance(1000)
+    c.server.apply(.deviceLost(deviceId: phoneId), now: lostAt)
+    c.client.dispatch(.previous())
+    c.client.dispatch(.previous())
+    await c.settle()
+    await c.advance(6000)
+    #expect(trackOf(c.snapshot.session.current) == 1)
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == phoneId)
+    #expect(c.server.session.playing)
+    #expect(trackOf(c.server.session.current) == 1)
+    #expect(positionAt(c.server.session, c.server.now()) == 6000)
+    #expect(c.engine.status.positionMs == 6000)
+  }
+
+  @Test("keeps playing when the server skips a blocked song offline", arguments: [false, true])
+  func reconnectAfterAutomaticSkip(heardNext: Bool) async {
+    let c = await playingHere()
+    c.transport.disconnect()
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.server.apply(.setBlockedTracks(trackIds: [track(1)], blocked: true))
+    if heardNext {
+      c.engine.finish()
+      await c.settle()
+    }
+    await c.advance(10_000)
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == phoneId)
+    #expect(trackOf(c.server.session.current) == 2)
+    #expect(c.engine.status.state == .playing)
+    #expect(c.engine.status.positionMs == (heardNext ? 10_000 : 0))
+  }
+
+  @Test("keeps playing through automatic skips to newly queued songs", arguments: ["repeat", "autoplay", "enqueue"])
+  func reconnectAfterNewAutomaticEntry(source: String) async {
+    let c = await playingHere(source == "repeat" ? 2 : 1)
+    if source == "repeat" {
+      c.client.dispatch(.setRepeat(.all))
+      c.client.dispatch(.next)
+      await c.settle()
+    }
+    let old = c.server.session.current!
+    c.transport.disconnect()
+    if source == "autoplay" { c.server.apply(.appendAutoplayQueue(seeds(9))) }
+    if source == "enqueue" { c.server.apply(.enqueue(tracks: seeds(9), placement: .next), webId) }
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.server.apply(.setBlockedTracks(trackIds: [old.trackId], blocked: true))
+    #expect(trackOf(c.server.session.current) == (source == "repeat" ? 1 : 9))
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == phoneId)
+    #expect(c.server.session.playing)
+    #expect(c.engine.status.state == .playing)
+  }
+
+  @Test("keeps playing when the clock advanced after an automatic skip during grace")
+  func reconnectAfterTimedAutomaticSkip() async {
+    let c = await playingHere()
+    c.transport.disconnect()
+    c.server.apply(.setBlockedTracks(trackIds: [track(1)], blocked: true))
+    await c.advance(5000)
+    c.server.apply(.setRate(1.25), webId)
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    #expect(c.server.session.positionMs == 5000)
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == phoneId)
+    #expect(trackOf(c.server.session.current) == 2)
+    #expect(c.engine.status.state == .playing)
+  }
+
+  @Test("does not replay an interrupted position change on a replacement", arguments: [SessionCommand.previous(), .seek(positionMs: 1000)])
+  func reconnectAfterInterruptedPositionChange(command: SessionCommand) async {
+    let c = await playingHere()
+    await c.advance(5000)
+    c.client.dispatch(command)
+    c.transport.dropConnection()
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.server.apply(.playTracks(tracks: seeds(4), seed: 2), webId)
+    await c.advance(23_000)
+    c.server.apply(.pause, webId)
+    c.server.apply(.deviceLost(deviceId: webId))
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == nil)
+    #expect(!c.server.session.playing)
+    #expect(c.server.session.positionMs == 23_000)
+    #expect(c.engine.status.state == .idle)
+  }
+
+  @Test("keeps offline Previous when the server skips a failed preparation")
+  func reconnectAfterAutomaticSkipOfPreparingSong() async {
+    let c = await playingHere()
+    c.server.apply(.setEntryState(trackId: track(2), state: .preparing))
+    await c.settle()
+    c.client.dispatch(.next)
+    await c.settle()
+    #expect(c.snapshot.session.current?.state == .preparing)
+    c.transport.disconnect()
+    c.client.dispatch(.previous())
+    await c.advance(10_000)
+    c.server.apply(.setEntryState(trackId: track(2), state: .failed))
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    #expect(trackOf(c.server.session.current) == 3)
+
+    c.transport.connect()
+    await c.settle()
+    #expect(trackOf(c.server.session.current) == 1)
+    #expect(c.engine.status.state == .playing)
+    #expect(c.engine.status.positionMs == 10_000)
+  }
+
+  @Test("leaves the next song paused when another device advanced the same queue", arguments: [0.0, 23_000.0])
+  func reconnectAfterRemoteNext(position: Double) async {
+    let c = await playingHere()
+    c.transport.disconnect()
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.server.apply(.next, webId)
+    await c.advance(position)
+    c.server.apply(.pause, webId)
+    c.server.apply(.deviceLost(deviceId: webId))
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == nil)
+    #expect(!c.server.session.playing)
+    #expect(trackOf(c.server.session.current) == 2)
+    #expect(c.server.session.positionMs == position)
+    #expect(c.engine.status.state == .idle)
+  }
+
+  @Test("keeps playing after a catalog merge updates the same queue entry offline")
+  func keepsPlayingAfterCatalogMerge() async {
+    let c = await playingHere()
+    let entry = c.snapshot.session.current!.id
+    c.transport.disconnect()
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.server.apply(.updateTracks(tracks: [.init(trackId: track(1), id: track(99), durationMs: 200_000)], albums: []))
+    await c.advance(5000)
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.current?.id == entry)
+    #expect(trackOf(c.server.session.current) == 99)
+    #expect(c.server.session.activeDeviceId == phoneId)
+    #expect(c.server.session.playing)
+    #expect(c.engine.status.state == .playing)
+  }
+
+  @Test("a lost Next reply is not another device replacing the queue", arguments: [false, true])
+  func keepsPendingNextAfterRelease(ended: Bool) async {
+    let c = await playingHere(4)
+    c.client.dispatch(.next)
+    c.transport.flushToServer()
+    c.transport.disconnect()
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    await c.settle()
+    if ended {
+      c.engine.finish()
+      await c.settle()
+    }
+    await c.advance(8000)
+    let heard = c.snapshot.session.current?.id
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == phoneId)
+    #expect(c.server.session.playing)
+    #expect(c.server.session.current?.id == heard)
+    if ended { #expect(c.engine.status.positionMs == 8000) }
+  }
+
   @Test("saves and restores the session with its unsent commands, paused where it was")
   func savesAndRestores() async throws {
     let first = await playingHere(3)
