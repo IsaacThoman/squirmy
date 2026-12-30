@@ -917,6 +917,66 @@ struct SessionClientEngineTests {
     #expect(c.engine.status.positionMs == (heardNext ? 10_000 : 0))
   }
 
+  @Test("keeps playing through automatic skips to newly queued songs", arguments: ["repeat", "autoplay", "enqueue"])
+  func reconnectAfterNewAutomaticEntry(source: String) async {
+    let c = await playingHere(source == "repeat" ? 2 : 1)
+    if source == "repeat" {
+      c.client.dispatch(.setRepeat(.all))
+      c.client.dispatch(.next)
+      await c.settle()
+    }
+    let old = c.server.session.current!
+    c.transport.disconnect()
+    if source == "autoplay" { c.server.apply(.appendAutoplayQueue(seeds(9))) }
+    if source == "enqueue" { c.server.apply(.enqueue(tracks: seeds(9), placement: .next), webId) }
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.server.apply(.setBlockedTracks(trackIds: [old.trackId], blocked: true))
+    #expect(trackOf(c.server.session.current) == (source == "repeat" ? 1 : 9))
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == phoneId)
+    #expect(c.server.session.playing)
+    #expect(c.engine.status.state == .playing)
+  }
+
+  @Test("keeps playing when the clock advanced after an automatic skip during grace")
+  func reconnectAfterTimedAutomaticSkip() async {
+    let c = await playingHere()
+    c.transport.disconnect()
+    c.server.apply(.setBlockedTracks(trackIds: [track(1)], blocked: true))
+    await c.advance(5000)
+    c.server.apply(.setRate(1.25), webId)
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    #expect(c.server.session.positionMs == 5000)
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == phoneId)
+    #expect(trackOf(c.server.session.current) == 2)
+    #expect(c.engine.status.state == .playing)
+  }
+
+  @Test("does not replay an interrupted position change on a replacement", arguments: [SessionCommand.previous(), .seek(positionMs: 1000)])
+  func reconnectAfterInterruptedPositionChange(command: SessionCommand) async {
+    let c = await playingHere()
+    await c.advance(5000)
+    c.client.dispatch(command)
+    c.transport.dropConnection()
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.server.apply(.playTracks(tracks: seeds(4), seed: 2), webId)
+    await c.advance(23_000)
+    c.server.apply(.pause, webId)
+    c.server.apply(.deviceLost(deviceId: webId))
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == nil)
+    #expect(!c.server.session.playing)
+    #expect(c.server.session.positionMs == 23_000)
+    #expect(c.engine.status.state == .idle)
+  }
+
   @Test("keeps offline Previous when the server skips a failed preparation")
   func reconnectAfterAutomaticSkipOfPreparingSong() async {
     let c = await playingHere()
