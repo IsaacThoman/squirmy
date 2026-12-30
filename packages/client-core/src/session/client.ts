@@ -593,7 +593,6 @@ export class SessionClient {
     this.settleMove({ ok: false, error: 'disposed' })
     this.stopEngine(true)
     this.followFade(false)
-    this.offlineExpiredTimer = null
     this.connection = 'offline'
     this.syncing = false
     this.localFile = null
@@ -601,6 +600,7 @@ export class SessionClient {
     // belong to the previous run, even across a StrictMode cleanup and remount.
     this.discardCommands(pending => !pending.restored)
     if (this.stopped) this.stopped.holdEngine = true
+    // Keep the expired timer marker so rebasing on remount cannot revive it.
     this.local = this.rebase()
     if (!this.stopped && this.isActive() && this.local.playing) {
       this.stopped = { at: this.serverNow(), holdEngine: true }
@@ -1730,7 +1730,8 @@ export class SessionClient {
     const next = appended && !this.rebaseNeeded && !first?.pausedEntry
       ? this.replay(this.local, appended)
       : this.rebase()
-    if (this.connection !== 'online' && !previous.playing && next.playing
+    const wasPlayingHere = previous.playing && previous.activeDeviceId === this.device.id
+    if (this.connection !== 'online' && !wasPlayingHere && next.playing
       && Boolean(this.player) && next.activeDeviceId === this.device.id
       && next.sleepTimer?.kind === 'time' && this.serverNow() >= next.sleepTimer.endsAt) {
       this.offlineExpiredTimer = { endsAt: next.sleepTimer.endsAt, durationMs: next.sleepTimer.durationMs }
