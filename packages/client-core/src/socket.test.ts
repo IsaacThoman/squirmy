@@ -16,13 +16,20 @@ async function start() {
   const http = createServer()
   const server = new Server<ClientToServerEvents, ServerToClientEvents>(http)
   const reports: EngineReport[] = []
+  let resolveReport: (() => void) | undefined
+  const reportReceived = new Promise<void>(resolve => {
+    resolveReport = resolve
+  })
   server.on('connection', socket => {
     socket.on('time:sync', (clientTime, ack) => ack({ clientTime, serverTime: 42 }))
     socket.on('session:command', (_envelope, ack) => {
       ack({ ok: true, version: 2 })
       socket.emit('session:state', { version: 2, state: splitSession(createInitialSession()).state })
     })
-    socket.on('session:report', report => void reports.push(report))
+    socket.on('session:report', report => {
+      reports.push(report)
+      resolveReport?.()
+    })
     // Never acked, to exercise the timeout.
     socket.on('session:hello', () => undefined)
   })
@@ -30,12 +37,12 @@ async function start() {
   cleanup.push(() => {
     void server.close()
   })
-  return { url: `http://localhost:${(http.address() as AddressInfo).port}`, reports }
+  return { url: `http://localhost:${(http.address() as AddressInfo).port}`, reports, reportReceived }
 }
 
 describe.each(['websocket', 'polling'])('createSocketTransport over %s', mode => {
   it('connects, acks in order with events, reports and times out', async () => {
-    const { url, reports } = await start()
+    const { url, reports, reportReceived } = await start()
     const socket = io(url, { transports: [mode], forceNew: true })
     cleanup.push(() => socket.close())
     const transport = createSocketTransport(socket)
@@ -69,6 +76,7 @@ describe.each(['websocket', 'polling'])('createSocketTransport over %s', mode =>
       error => resolve(error),
     ))
     expect(timedOut).toBeInstanceOf(Error)
+    await reportReceived
     expect(reports).toEqual([{ entryId: 'e', status: 'playing', positionMs: 1, at: 2 }])
 
     const disconnected = new Promise<boolean>(resolve => transport.onConnectionChange(resolve))
