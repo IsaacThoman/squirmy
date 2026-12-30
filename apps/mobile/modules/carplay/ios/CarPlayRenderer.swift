@@ -22,12 +22,14 @@ final class CarPlayRenderer {
     var model: CarPlayList?
     var sections: [RenderedSection] = []
     var headerActions: [CarPlayRow] = []
+    var retryHeader = false
   }
 
   /// Tracks in-flight batched tile updates on a `CPListImageRowItem` so 8 covers arriving together
   /// emit 1–2 XPC updates instead of 8 full-array re-serializations.
   private final class ImageRowState {
     var pendingImages: [Int: UIImage] = [:]
+    var failed: [Int: URL] = [:]
     var flushScheduled = false
   }
 
@@ -132,7 +134,8 @@ final class CarPlayRenderer {
       template.tabTitle = model.title
       template.tabImage = model.tabIcon.flatMap { UIImage(systemName: $0) }
     }
-    if #available(iOS 26.4, *), oldModel?.header != model.header || state.headerActions != actions {
+    if #available(iOS 26.4, *), oldModel?.header != model.header || state.headerActions != actions || state.retryHeader {
+      state.retryHeader = false
       template.listHeader = model.header.map { makeHeader($0, actions: actions, templateId: model.id, list: template) }
     }
     state.sections = sections
@@ -143,7 +146,17 @@ final class CarPlayRenderer {
   private func render(_ model: CarPlayRow, previous: RenderedRow?, templateId: String) -> RenderedRow {
     let existing = previous?.item as? CPListItem
     let retryImage = existing != nil && model.imageUrl != nil && existing?.userInfo == nil
-    if let previous, previous.model == model, !retryImage { return previous }
+    if let previous, previous.model == model, !retryImage {
+      // A cover can become available without a change to its URL. Keep successful tiles
+      // and any batch already scheduled for this row.
+      if let row = previous.item as? CPListImageRowItem, let state = row.userInfo as? ImageRowState, !state.failed.isEmpty {
+        let pixels = model.chips == true ? chipImagePixels : imageRowImagePixels
+        let failed = state.failed
+        state.failed.removeAll()
+        for (index, url) in failed { loadTile(url, index: index, into: row, state: state, pixels: pixels) }
+      }
+      return previous
+    }
     let limit = model.chips == true ? maximumImageRowItems : min(4, maximumImageRowItems)
     if let tiles = model.images?.prefix(limit), !tiles.isEmpty {
       let existingRow = previous?.model.chips == model.chips ? (previous?.item as? CPListImageRowItem) : nil
@@ -259,23 +272,28 @@ final class CarPlayRenderer {
 
     for (index, tile) in tiles.enumerated() {
       guard let url = tile.imageUrl, artwork.cached(url, pixels: pixels, scale: scale) == nil else { continue }
-      artwork.load(url, pixels: pixels, scale: scale) { [weak row, weak state] image in
-        guard let image, let row, let state, (row.userInfo as? ImageRowState) === state else { return }
-        state.pendingImages[index] = image
-        guard !state.flushScheduled else { return }
-        state.flushScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak row, weak state] in
-          guard let row, let state, (row.userInfo as? ImageRowState) === state else { return }
-          state.flushScheduled = false
-          let updates = state.pendingImages
-          state.pendingImages.removeAll(keepingCapacity: true)
-          guard !updates.isEmpty else { return }
-          let elements = row.elements
-          for (index, image) in updates where elements.indices.contains(index) {
-            elements[index].image = image
-          }
-          row.elements = elements
+      loadTile(url, index: index, into: row, state: state, pixels: pixels)
+    }
+  }
+
+  private func loadTile(_ url: URL, index: Int, into row: CPListImageRowItem, state: ImageRowState, pixels: Int) {
+    artwork.load(url, pixels: pixels, scale: scale) { [weak row, weak state] image in
+      guard let row, let state, (row.userInfo as? ImageRowState) === state else { return }
+      guard let image else { state.failed[index] = url; return }
+      state.pendingImages[index] = image
+      guard !state.flushScheduled else { return }
+      state.flushScheduled = true
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak row, weak state] in
+        guard let row, let state, (row.userInfo as? ImageRowState) === state else { return }
+        state.flushScheduled = false
+        let updates = state.pendingImages
+        state.pendingImages.removeAll(keepingCapacity: true)
+        guard !updates.isEmpty else { return }
+        let elements = row.elements
+        for (index, image) in updates where elements.indices.contains(index) {
+          elements[index].image = image
         }
+        row.elements = elements
       }
     }
   }
@@ -305,9 +323,10 @@ final class CarPlayRenderer {
     header.wantsAdaptiveBackgroundStyle = true
     if let url = model.imageUrl, artwork.cached(url, pixels: pixels, scale: scale) == nil {
       artwork.load(url, pixels: pixels, scale: scale) { [weak list, weak header] image in
-        guard let header, let image else { return }
+        guard let list, let header, list.listHeader === header else { return }
+        guard let image else { (list.userInfo as? ListState)?.retryHeader = true; return }
         header.thumbnail = CPThumbnailImage(image: image)
-        if let list, list.listHeader === header { list.listHeader = header }
+        list.listHeader = header
       }
     }
     return header
