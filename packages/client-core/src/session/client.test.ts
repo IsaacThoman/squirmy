@@ -3690,6 +3690,9 @@ describe('SessionClient detaching', () => {
 
     transport.connect()
     await phone.settle()
+    // Keep the player's progress without sending a revision from the old session.
+    expect(server.hellos.at(-1)?.playing).toBeDefined()
+    expect(server.hellos.at(-1)?.playing?.revision).toBeUndefined()
     expect(result).toEqual({ ok: true })
     expect(client.getSnapshot()).toMatchObject({ detached: true, isActiveDevice: true, session: { repeat: 'one' } })
     expect(server.own.get(PHONE)!.session.repeat).toBe('one')
