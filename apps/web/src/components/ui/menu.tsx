@@ -50,8 +50,8 @@ export type MenuItem = {
   label: string
   icon?: ReactNode
   onSelect: () => void | Promise<unknown>
-  /** What the item says once it worked, when nothing else shows it: "Added to queue". */
-  done?: string
+  /** What the item says once it worked, when nothing else shows it: "Added to queue". A function is asked then, when the words depend on the outcome. */
+  done?: string | (() => string)
   disabled?: boolean
   danger?: boolean
   shortcut?: string
@@ -104,7 +104,7 @@ function useMenuState(given: { open?: boolean; onOpenChange?: (open: boolean) =>
       if (round.current !== at) return
       if (entry.keepOpen) return setFeedback(null)
       if (!entry.done) return onOpenChange(false)
-      setFeedback({ key, state: 'done', text: entry.done })
+      setFeedback({ key, state: 'done', text: typeof entry.done === 'function' ? entry.done() : entry.done })
       timer.current = setTimeout(() => { if (round.current === at) onOpenChange(false) }, MENU_DONE_MS)
     }
     if (!(result instanceof Promise)) return done()
