@@ -380,14 +380,15 @@ export function libraryPage(items: readonly LibraryItem[], ui: BrowsePresentatio
   return { ...page(libraryTab, [{ rows }], ui, { title: 'Your library is empty' }), offset };
 }
 
-export type DownloadCollection = { route: Exclude<BrowseRoute, { type: 'mix' }>; detail: string; artwork?: Artwork };
+export type DownloadCollection = { route: Exclude<BrowseRoute, { type: 'mix' }>; detail: string; artwork?: Artwork; album?: AlbumSummary };
 const downloadIcon: Record<DownloadCollection['route']['type'], string> = {
   album: 'music.note', playlist: 'music.note.list', artist: 'person.crop.circle', liked: 'heart.fill', 'downloaded-songs': 'music.note',
 };
 
 export function downloadsPage(collections: readonly DownloadCollection[], ui: BrowsePresentation, paging: Paging): BrowsePage {
-  const { rows, offset } = pagedWindow(collections, ui, paging, [], ({ route, detail, artwork }) =>
-    routeRow(route, routeHeader(route).id, detail, downloadIcon[route.type], artwork, ui));
+  const { rows, offset } = pagedWindow(collections, ui, paging, [], ({ route, detail, artwork, album }) =>
+    routeRow(route, routeHeader(route).id, detail, downloadIcon[route.type], artwork, ui,
+      artistBlocked(album, ui.viewer) ? ARTIST_BLOCKED_LABEL : undefined));
   return { ...page(downloadsTab, [{ rows }], ui, { title: 'No downloads yet' }), offset };
 }
 
@@ -433,7 +434,10 @@ export type ArtistRelease = AlbumRef | AlbumSummary | { section: ArtistSectionKe
 
 export function artistPage(
   route: ArtistRoute,
-  artist: { id: string; name: string; topTracks: readonly TrackSummary[]; albums: readonly ArtistRelease[] },
+  artist: {
+    id: string; name: string; topTracks: readonly TrackSummary[]; albums: readonly ArtistRelease[];
+    savedAlbum?: (id: string) => AlbumSummary | undefined;
+  },
   ui: BrowsePresentation,
   paging: Paging,
 ): BrowsePage {
@@ -446,7 +450,10 @@ export function artistPage(
     if ('section' in album) return more(album.section, `All ${album.title}`, String(album.total));
     const id = `album:${album.id}`;
     if ('availability' in album) return albumRow(album, id, ui, releaseSubtitle(album));
-    return routeRow({ type: 'album', id: album.id, title: album.title }, id, 'Album', 'music.note', album.artwork, ui);
+    // A cached song carries an album reference without credits. Resolve only visible rows.
+    const blocked = ui.viewer?.blockedArtistIds?.length && artistBlocked(artist.savedAlbum?.(album.id), ui.viewer);
+    return routeRow({ type: 'album', id: album.id, title: album.title }, id, 'Album', 'music.note', album.artwork, ui,
+      blocked ? ARTIST_BLOCKED_LABEL : undefined);
   };
   const header = { ...routeHeader(route), title: route.section ? route.title : artist.name };
   const empty = { title: 'No songs or releases yet' };

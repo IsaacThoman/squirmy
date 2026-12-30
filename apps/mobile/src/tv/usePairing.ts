@@ -1,5 +1,5 @@
 import { ApiError } from '@squirmy/client-core';
-import type { TvPairing } from '@squirmy/contracts';
+import type { AuthResponse, TvPairing } from '@squirmy/contracts';
 import { useEffect, useEffectEvent, useState } from 'react';
 import { useAccount } from '../account/AccountProvider';
 import { clientDevice } from '../account/storage';
@@ -8,7 +8,9 @@ type Pairing = { code?: TvPairing; error?: string; finishing?: boolean };
 
 export function usePairing(attempt: number) {
   const { api, acceptTvSession } = useAccount();
-  const accept = useEffectEvent(acceptTvSession);
+  const accept = useEffectEvent((source: typeof api, session: AuthResponse, signal: AbortSignal) => {
+    if (source === api) return acceptTvSession(session, signal);
+  });
   const [pairing, setPairing] = useState<Pairing>({});
   useEffect(() => {
     if (!api) return;
@@ -58,7 +60,7 @@ export function usePairing(attempt: number) {
       if (response.status === 'approved') {
         setPairing({ finishing: true });
         try {
-          await accept(response.session);
+          await accept(api, response.session, signal);
         } catch (error) {
           failed(error);
         }

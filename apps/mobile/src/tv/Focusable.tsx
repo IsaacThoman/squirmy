@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref, type RefObject } from 'react';
 import {
   Animated, Easing, Pressable, StyleSheet, type PressableProps, type StyleProp, type ViewStyle,
 } from 'react-native';
@@ -15,7 +15,28 @@ type FocusTarget = { requestTVFocus?: () => void };
  * The last thing focused on a page (not the sidebar's pill or its tabs, which pass `remember={false}`),
  * for the sidebar to give focus back to when Menu collapses it.
  */
-export const focusMemory: { last: FocusTarget | null } = { last: null };
+export const focusMemory: { last: FocusTarget | null; restoring: FocusTarget | null } = { last: null, restoring: null };
+
+function forget(target: FocusTarget | null) {
+  if (focusMemory.last === target) focusMemory.last = null;
+  if (focusMemory.restoring === target) focusMemory.restoring = null;
+}
+
+/** The sidebar needs the time and target of a page focus move, including one onto the scrubber. */
+export function usePageFocus(node: RefObject<FocusTarget | null>, remember = true) {
+  useLayoutEffect(() => {
+    // Capture the mounted view. React clears its ref before passive cleanup runs.
+    const target = node.current;
+    return () => forget(target);
+  }, [node]);
+  return () => {
+    focusClock.previous = focusClock.last;
+    if (remember) {
+      focusClock.last = Date.now();
+      focusMemory.last = node.current;
+    }
+  };
+}
 
 type Props = Omit<PressableProps, 'children' | 'style' | 'ref'> & {
   ref?: Ref<ComponentRef<typeof Pressable>>;
@@ -42,6 +63,7 @@ export function Focusable(
   { ref, children, style, liftStyle, scale = tv.focusScale, shadow = true, onFocus, onBlur, onFocusChange, onPressIn, onPressOut, hasTVPreferredFocus, remember = true, ...props }: Props,
 ) {
   const node = useRef<FocusTarget | null>(null);
+  const recordFocus = usePageFocus(node, remember);
   const [focused, setFocused] = useState(false);
   // Preferred focus places the first focus on a screen; held on after that, it pulls focus back
   // from whatever opens later, such as the sidebar or a menu.
@@ -54,16 +76,12 @@ export function Focusable(
   const didMount = useRef(false);
   const target = !scales ? 1 : pressed ? (focused ? 1 + (scale - 1) * 0.35 : 0.97) : focused ? scale : 1;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!props.disabled) return;
     setPressed(false);
     setFocused(false);
-    if (focusMemory.last === node.current) focusMemory.last = null;
+    forget(node.current);
   }, [props.disabled]);
-
-  useEffect(() => () => {
-    if (focusMemory.last && focusMemory.last === node.current) focusMemory.last = null;
-  }, []);
 
   useEffect(() => {
     if (!scales || !growth.current) return;
@@ -94,11 +112,7 @@ export function Focusable(
     style={style}
     hasTVPreferredFocus={focusable && hasTVPreferredFocus && !placed}
     onFocus={event => {
-      focusClock.previous = focusClock.last;
-      if (remember) {
-        focusClock.last = Date.now();
-        focusMemory.last = node.current;
-      }
+      recordFocus();
       setFocused(true);
       setPlaced(true);
       onFocusChange?.(true);
