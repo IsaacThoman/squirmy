@@ -736,12 +736,16 @@ The watch's side is `App/Connectivity/PhoneLink.swift`, the iPhone's `apps/mobil
 | Direction | Message | Answer |
 |---|---|---|
 | watch → phone | `{t:"signIn.server"}` | `{ok, serverUrl, userId, username, displayName}` or `{ok:false, error:"signed_out"}` |
-| watch → phone | `{t:"signIn.approve", userCode}` | `{ok}`; the watch then polls its pairing |
+| watch → phone | `{t:"signIn.approve", userCode, accountKey}` | `{ok}` or `{ok:false, error:"account_changed"}` if the account changed |
 | watch → phone | `{t:"phone.wake"}` | `{ok, deviceId, name}` once the phone's session is connected |
 | watch → phone (context) | `{t:"watch.status", signedIn, accountKey, serverUrl, username, deviceId, deviceName, downloads:[{kind,id,title,done,total,bytes,state}], storageBytes}` | |
 | phone → watch (context) | `{t:"phone.context", signedIn, accountKey, serverUrl, userId, username, deviceId, deviceName}` | a watch signed in through the phone signs out with it |
 | phone → watch (user info, and a message while the watch app is open) | `{t:"download.add", accountKey, kind, id, title, sentAt, deliveryId}`, `{t:"download.remove", accountKey, kind, id, title, sentAt, deliveryId}`, `{t:"signOut", accountKey, sentAt, deliveryId}` | ignored for another account |
 | watch → phone (user info, and a message when reachable) | `{t:"watch.delivery", deliveryId, result}` (`accepted`, `held` or `ignored`) | |
+
+The watch sends the account from `signIn.server` with the code. The phone checks it before lookup and again
+before approval. Older watches omit the key, so the phone checks that its account stays the same during lookup.
+The watch also checks the session returned by polling, since older phones ignore the key.
 
 The two copies of a command carry the same `sentAt` (seconds since 1970). `PhoneInbox` carries out each one once
 and drops one older than what it already took for the same item, so a queued download cannot undo a later removal. The iPhone outbox keeps the same `deliveryId` and `sentAt` when it retries.

@@ -173,6 +173,46 @@ final class CarPlayRendererTests: XCTestCase {
     await fulfillment(of: [retried], timeout: 3)
   }
 
+  func testMissingTileAndHeaderCoversRecoverWhenAnotherRowChanges() async throws {
+    guard #available(iOS 26.4, *) else { throw XCTSkip("Details header requires iOS 26.4") }
+    let url = try cover(.green)
+    let data = try Data(contentsOf: url)
+    try FileManager.default.removeItem(at: url)
+    let tiles = [["id": "one", "title": "One", "imageUrl": url.absoluteString]]
+    func model(_ title: String) throws -> CarPlayList {
+      var page = try home([
+        ["id": "chips", "title": "", "chips": true, "images": tiles],
+        ["id": "rail", "title": "Rail", "images": tiles],
+        ["id": "other", "title": title],
+      ])
+      page.header = CarPlayHeader(title: "Album", imageUrl: url, actionIds: [])
+      return page
+    }
+    func waitForCovers(available: Bool) async {
+      let completed = expectation(description: "All cover sizes settled")
+      completed.expectedFulfillmentCount = 3
+      for pixels in [renderer.chipImagePixels, renderer.imageRowImagePixels, renderer.headerImagePixels] {
+        renderer.artwork.load(url, pixels: pixels, scale: renderer.scale) { image in
+          XCTAssertEqual(image != nil, available)
+          completed.fulfill()
+        }
+      }
+      await fulfillment(of: [completed], timeout: 4)
+    }
+    let list = renderer.make(try model("Before"))
+    let rows = try XCTUnwrap(list.sections.first).items.compactMap { $0 as? CPListImageRowItem }
+    XCTAssertEqual(rows.count, 2)
+    await waitForCovers(available: false)
+    try data.write(to: url)
+    renderer.render(try model("After"), into: list)
+    await waitForCovers(available: true)
+    try await Task.sleep(for: .milliseconds(80))
+    for row in rows {
+      XCTAssertEqual(try color(row.elements.first?.image), [0, 255, 0, 255])
+    }
+    XCTAssertEqual(try color(list.listHeader?.thumbnail.image), [0, 255, 0, 255])
+  }
+
   func testResetCancelsOldReceiversAndPurgesDecodedCovers() async throws {
     let url = try cover(.purple)
     let artwork = renderer.artwork

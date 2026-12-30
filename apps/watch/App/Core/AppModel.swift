@@ -175,22 +175,11 @@ final class AppModel {
     // The command may be what launched the app: the account comes first.
     await launch()
     guard let account else {
-      if phone.accept(command) { phone.hold(command) }
-      let delivery: PhoneLink.Delivery = if case .download = command.action {
-        phone.isHeld(command) ? .held : .ignored
-      } else { .accepted }
-      return phone.recordReceipt(command, delivery)
+      phone.receiveSignedOut(command)
+      return
     }
-    // Inspect a copy of the saved inbox. Advance the real watermark only after committing the edit.
-    var inbox = recordedPhoneInbox
-    let isNew = inbox.accept(command)
-    guard account.key == command.accountKey,
-          command.action != .signOut || account.method == .phone else {
-      _ = phone.accept(command)
-      return phone.recordReceipt(command, .ignored)
-    }
-    guard isNew else {
-      return phone.acknowledge(command, phone.isHeld(command) ? .held : .accepted)
+    guard phone.prepareSignedIn(command, accountKey: account.key, allowsSignOut: account.method == .phone) == .execute else {
+      return
     }
     let generation = accountGeneration
     switch command.action {
@@ -201,25 +190,8 @@ final class AppModel {
     case .signOut: break
     }
     guard generation == accountGeneration else { return }
-    _ = phone.accept(command)
-    if command.action == .signOut || inbox.waiting.contains(where: { $0.target == command.target }) {
-      clearHeldCommand(for: command)
-    }
+    phone.completeSignedIn(command)
     if command.action == .signOut { signOutLocally() }
-    phone.recordReceipt(command, .accepted)
-  }
-
-  /// The inbox's removal operation clears one held target. Other requests keep their place.
-  private func clearHeldCommand(for command: PhoneCommand) {
-    var removal = command
-    if case .download(let kind, let id, _) = command.action { removal.action = .removeDownload(kind: kind, id: id) }
-    phone.hold(removal)
-  }
-
-  /// PhoneLink owns the persisted inbox. A snapshot lets us inspect or stage an edit without
-  /// acknowledging delivery or consuming its waiting list ahead of the disk write.
-  private var recordedPhoneInbox: PhoneInbox {
-    UserDefaults.standard.data(forKey: "phoneInbox").flatMap { try? JSONDecoder().decode(PhoneInbox.self, from: $0) } ?? PhoneInbox()
   }
 
   private func resumeHeldDownloads(accountKey: String, generation: Int) {
@@ -228,14 +200,13 @@ final class AppModel {
       await previous?.value
       guard generation == accountGeneration else { return }
       var retry = false
-      for command in recordedPhoneInbox.waiting where command.accountKey == accountKey {
+      for command in phone.downloadsForSignIn(accountKey: accountKey) {
         guard generation == accountGeneration else { return }
         guard case .download(let kind, let id, let title) = command.action else { continue }
         do {
           try await downloads.request(kind, id, title: title)
           guard generation == accountGeneration else { return }
-          clearHeldCommand(for: command)
-          phone.acknowledge(command, .accepted)
+          phone.completeHeld(command)
         } catch {
           retry = true
         }
@@ -401,7 +372,7 @@ final class AppModel {
       signIn = .failed("Enter your server’s address, like music.example.com.")
       return
     }
-    await pair(with: url, method: .pairing, attempt: attempt, approve: nil)
+    await pair(with: url, attempt: attempt, phoneAccountKey: nil)
   }
 
   /// Signs in through the paired iPhone: the phone names its server and approves this watch's pairing code itself.
@@ -411,7 +382,8 @@ final class AppModel {
     do {
       let server = try await phone.requestServer()
       guard isCurrentAttempt(attempt) else { return }
-      await pair(with: server.serverURL, method: .phone, attempt: attempt) { [phone] code in try await phone.approve(userCode: code) }
+      let key = accountKey(serverURL: server.serverURL, userId: server.userId)
+      await pair(with: server.serverURL, attempt: attempt, phoneAccountKey: key)
     } catch {
       guard isCurrentAttempt(attempt) else { return }
       signIn = .failed((error as? LocalizedError)?.errorDescription ?? error.asAPIError.userMessage)
@@ -434,7 +406,7 @@ final class AppModel {
     signInAttempt == attempt && !Task.isCancelled
   }
 
-  private func pair(with server: URL, method: SignInMethod, attempt: Int, approve: (@MainActor (String) async throws -> Void)?) async {
+  private func pair(with server: URL, attempt: Int, phoneAccountKey: String?) async {
     signIn = .working("Getting a code…")
     let api = APIClient(baseURL: server, token: { nil })
     let pairing: Pairing
@@ -446,10 +418,10 @@ final class AppModel {
       return
     }
     guard isCurrentAttempt(attempt) else { return }
-    signIn = .pairing(PairingInfo(pairing, server: server, viaPhone: approve != nil))
-    if let approve {
+    signIn = .pairing(PairingInfo(pairing, server: server, viaPhone: phoneAccountKey != nil))
+    if let phoneAccountKey {
       do {
-        try await approve(pairing.userCode)
+        try await phone.approve(userCode: pairing.userCode, accountKey: phoneAccountKey)
       } catch {
         guard isCurrentAttempt(attempt) else { return }
         signIn = .failed((error as? LocalizedError)?.errorDescription ?? error.asAPIError.userMessage)
@@ -474,7 +446,16 @@ final class AppModel {
           case .pending(let next): interval = Double(max(1, next))
           case .slowDown(let next): interval = Double(max(1, next))
           case .approved(let auth):
-            await self.complete(auth, server: server, method: method)
+            // An older phone may not check the account before approving.
+            let session = auth.checkedPairingSession(on: server, phoneAccountKey: phoneAccountKey) { token in
+              let rejected = APIClient(baseURL: server, token: { token })
+              Task { _ = try? await rejected.call(.logout) }
+            }
+            guard let session else {
+              self.signIn = .failed(PhoneLink.LinkError.refused("account_changed").localizedDescription)
+              return
+            }
+            await self.complete(session, server: server, method: phoneAccountKey == nil ? .pairing : .phone)
             return
           }
         } catch {
@@ -542,6 +523,8 @@ final class AppModel {
   private func start(_ account: Account, token: String) -> Task<Void, Never> {
     self.account = account
     accountGeneration += 1
+    // Drop and persist other accounts' held downloads synchronously so signing out before async setup cannot revive them.
+    _ = phone.downloadsForSignIn(accountKey: account.key)
     let generation = accountGeneration
     let api = APIClient(baseURL: account.serverURL, token: { token }, onUnauthorized: { [weak self] in
       Task { @MainActor in

@@ -514,11 +514,11 @@ struct NowPlayingView: View {
           .accessibilityLabel(HomeView.title)
         Button {
           Task {
-            guard let page = await app.fetch(.likedTracks(limit: 500)) else { return }
-            if page.items.isEmpty {
+            guard let songs = await app.fetchLikedSongs() else { return }
+            if songs.isEmpty {
               app.notice = Notice("No liked songs yet", symbol: "heart")
             } else {
-              app.play(page.items, context: .liked, shuffle: true)
+              app.play(songs, context: .liked, shuffle: true)
             }
           }
         } label: {

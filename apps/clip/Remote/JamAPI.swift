@@ -97,7 +97,7 @@ struct JamInvitation: Equatable, Sendable {
 
   init?(_ url: URL?, domains: [String] = Bundle.main.object(forInfoDictionaryKey: "SquirmyClipDomains") as? [String] ?? []) {
     guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-          let host = parts.host?.lowercased(), parts.user == nil, parts.password == nil else { return nil }
+          let host = parts.encodedHost?.lowercased(), parts.user == nil, parts.password == nil else { return nil }
     let associated = parts.scheme?.lowercased() == "https" && (parts.port == nil || parts.port == 443) && domains.contains(host)
     var allowedDirect = associated
     #if targetEnvironment(simulator)
@@ -144,6 +144,20 @@ struct JamInvitation: Equatable, Sendable {
     }
 
     return nil
+  }
+}
+
+/// SwiftUI can deliver the same activity again while its remote is open.
+struct JamInvocation {
+  private(set) var invitation: JamInvitation?
+  private(set) var id = UUID()
+  var endedID: UUID?
+
+  mutating func open(_ next: JamInvitation) {
+    // Leaving doesn't rotate the host's link. Only a live remote can reuse it.
+    guard invitation != next || endedID == id else { return }
+    invitation = next
+    id = UUID()
   }
 }
 

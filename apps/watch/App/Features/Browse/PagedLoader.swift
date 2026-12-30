@@ -8,7 +8,7 @@ import SwiftUI
  * Libraries run to thousands of songs, so a list never asks for all of them up front.
  *
  * ```swift
- * @State private var albums = PagedLoader<AlbumSummary> { .collectionAlbums(sort: .title, limit: 100, cursor: $0) }
+ * @State private var albums = PagedLoader<AlbumSummary> { .albumListPage(cursor: $0) }
  * List { ForEach(albums.items) { … }.onAppear(…); LoadMoreRow(loader: albums) }
  *   .task { await albums.load(app) }
  * ```

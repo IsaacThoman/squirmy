@@ -465,6 +465,7 @@ final class JamClient: ObservableObject {
   private var hydrationBackoffUntil: ContinuousClock.Instant?
   private var failingTracks = Set<JamTrackKey>()
   private var pending = Set<JamTrackKey>()
+  private var hydrating = Set<JamTrackKey>()
   private var stale = Set<JamTrackKey>()
   private var heartWrites = Set<String>()
   private var heartTasks: [String: Task<Void, Never>] = [:]
@@ -773,34 +774,32 @@ final class JamClient: ObservableObject {
     publish()
     if complete.allowLibraryEdits != true, playlistPicker != nil { playlistPicker = nil }
 
-    // Refresh both current and upcoming manual/queue entries that transitioned .preparing -> .ready.
-    if let previousConfirmed {
-      var preparing = Set<String>()
-      if let prevCurrent = previousConfirmed.state.current, prevCurrent.state == .preparing {
-        preparing.insert(prevCurrent.id)
+    if let previousConfirmed { refreshPreparedEntries(from: previousConfirmed, to: complete) }
+  }
+
+  /// A prepared song can gain an album and artwork, even while it is still an
+  /// autoplay suggestion. State-only polls reuse the queue, so check just the current entry.
+  private func refreshPreparedEntries(from previous: JamSnapshot, to next: JamSnapshot) {
+    let queueChanged = previous.queueVersion != next.queueVersion
+    var preparing = Set<String>()
+    if let current = previous.state.current, current.state == .preparing { preparing.insert(current.id) }
+    if queueChanged, let queue = previous.queue {
+      for list in UpcomingList.allCases {
+        for entry in list.entries(in: queue) where entry.state == .preparing { preparing.insert(entry.id) }
       }
-      if let prevQueue = previousConfirmed.queue {
-        for entry in prevQueue.manual where entry.state == .preparing { preparing.insert(entry.id) }
-        for entry in prevQueue.queue where entry.state == .preparing { preparing.insert(entry.id) }
-      }
-      if !preparing.isEmpty {
-        var readyEntries = [QueueEntry]()
-        if let current = complete.state.current, current.state == .ready, preparing.contains(current.id) {
-          readyEntries.append(current)
-        }
-        if let nextQueue = complete.queue {
-          for entry in nextQueue.manual where entry.state == .ready && preparing.contains(entry.id) {
-            readyEntries.append(entry)
-          }
-          for entry in nextQueue.queue where entry.state == .ready && preparing.contains(entry.id) {
-            readyEntries.append(entry)
-          }
-        }
-        for entry in readyEntries {
-          let key = JamTrackKey(entry)
-          if trackStore.contains(key) { stale.insert(key) }
-          request(entry, refresh: true)
-        }
+    }
+    guard !preparing.isEmpty else { return }
+
+    func refresh(_ entry: QueueEntry) {
+      guard entry.state == .ready, preparing.contains(entry.id) else { return }
+      let key = JamTrackKey(entry)
+      if trackStore.contains(key) { stale.insert(key) }
+      request(entry, refresh: true)
+    }
+    if let current = next.state.current { refresh(current) }
+    if queueChanged, let queue = next.queue {
+      for list in UpcomingList.allCases {
+        for entry in list.entries(in: queue) { refresh(entry) }
       }
     }
   }
@@ -821,7 +820,10 @@ final class JamClient: ObservableObject {
   /// Rows request only what is visible, including after a jump deep into a long queue.
   func request(_ entry: QueueEntry, refresh: Bool = false) {
     let key = JamTrackKey(entry)
-    guard (refresh || !trackStore.contains(key) || stale.contains(key)) && api.token != nil else { return }
+    guard api.token != nil else { return }
+    // A list can report its visible range again while the first batch is on the wire.
+    // A preparing-to-ready transition still needs a fresh read after that batch.
+    if !refresh && (hydrating.contains(key) || (trackStore.contains(key) && !stale.contains(key))) { return }
     pending.insert(key)
     if let until = hydrationBackoffUntil, ContinuousClock.now < until {
       if !refresh && failingTracks.contains(key) { return }
@@ -840,9 +842,11 @@ final class JamClient: ObservableObject {
           guard let self, self.ended == nil, !self.pending.isEmpty else { return nil }
           let batch = Array(self.pending.prefix(500))
           self.pending.subtract(batch)
+          self.hydrating = Set(batch)
           return (self.api, batch, self.libraryRevision)
         }()
         guard let next else { return }
+        defer { self?.hydrating.removeAll() }
         do {
           let answer = try await next.api.summaries(next.batch)
           try Task.checkCancellation()
@@ -1239,10 +1243,7 @@ final class JamClient: ObservableObject {
                      perform: @escaping @MainActor (JamSelection) -> Void) {
     guard connected else { return }
     let revision = libraryRevision
-    let bagID = UUID()
-    let bag = taskBag
-    let task = listPlayback.start(key, load: { [api] in try await load(api) }) { [weak self] result in
-      bag.remove(bagID)
+    listPlayback.start(key, load: { [api] in try await load(api) }) { [weak self] result in
       guard let self, self.connected else { return }
       guard self.libraryRevision == revision else {
         self.notice = "The library changed. Try again."
@@ -1260,7 +1261,6 @@ final class JamClient: ObservableObject {
         }
       }
     }
-    bag.insert(id: bagID) { task.cancel() }
   }
 
   func canEnqueue(_ count: Int) -> Bool {
@@ -1323,12 +1323,12 @@ final class JamClient: ObservableObject {
     if live?.state.current?.id == ifEntryId { send(.seek(positionMs: value)) }
   }
 
-  /// A swipe previews a particular transition. A command queued ahead of
-  /// it can take longer than the animation, so check again at dispatch.
-  /// True once the session here plays the previewed song, which a swipe then lands on.
+  /// Keep the preview from finger-up through landing and command dispatch.
+  /// Return nil to slide back if the queue changed, or whether the preview is already playing.
   @discardableResult
-  func skip(_ target: JamSkipEntries.Target, previous: Bool = false) -> Bool {
-    guard let current = target.current, previous ? target.previous != nil : target.canAdvance else { return false }
+  func skip(_ target: JamSkipEntries.Target, previous: Bool = false) -> Bool? {
+    guard connected, let snapshot = live, JamSkipEntries(snapshot).target == target,
+          let current = target.current, previous ? target.previous != nil : target.canAdvance else { return nil }
     submit(.session(previous ? .previous(restart: false) : .next), ifEntryId: current, preview: target)
     guard let now = live?.state.current?.id else { return false }
     return now == (previous ? target.previous : target.next)
@@ -1555,11 +1555,23 @@ final class JamClient: ObservableObject {
     }
   }
 
+  /// Dismissing the remote keeps the guest's invitation available for rejoining.
+  func dismantleRemote() {
+    // The completion handlers can hold this client alive and send to the old
+    // room even after its view and polling task are gone.
+    listPlayback.cancelAll()
+    if playlistPicker != nil { playlistPicker = nil }
+    if trackSheet != nil { trackSheet = nil }
+    if notice != nil { notice = nil }
+    heartStore.clear()
+    trackStore.clear()
+  }
+
   private func finish(_ failure: JamFailure) {
     memory.finish(invitation, removed: failure.code == "jam_removed")
     ended = failure
     leaving = false
-    listPlayback.cancelAll()
+    dismantleRemote()
     activePoll?.cancel()
     activePoll = nil
     for task in commandTasks.values { task.cancel() }
@@ -1578,21 +1590,16 @@ final class JamClient: ObservableObject {
     libraryReadOnlyAt = nil
     pending.removeAll()
     stale.removeAll()
-    trackStore.clear()
     discardPressedAlbum()
     lastSimilar = nil
-    heartStore.clear()
     heartWrites.removeAll()
     taskBag.cancelAll()
-    if playlistPicker != nil { playlistPicker = nil }
-    if trackSheet != nil { trackSheet = nil }
     api.token = nil
     edits.removeAll()
     confirmed = nil
     if live != nil { live = nil }
     if currentSummary != nil { currentSummary = nil }
     participant = nil
-    if notice != nil { notice = nil }
     confirm(nil)
     if lastEdit != nil { lastEdit = nil }
   }
