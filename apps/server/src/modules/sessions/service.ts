@@ -455,6 +455,9 @@ function commit(
     if (graceTimers.has(key)) settings.timers.clear(graceTimers.get(key))
     graceTimers.delete(key)
     awayClocks.delete(key)
+  } else if (rotatePlayback && next.activeDeviceId) {
+    // A controller can seek in the same millisecond as the disconnect, leaving anchorAt unchanged.
+    awayClocks.delete(`${record.key}#${next.activeDeviceId}`)
   }
   emitPlaybackWebhook(record.userId, previous, next, now)
   if (next.current?.state === 'ready') {
@@ -1090,7 +1093,8 @@ function restartClock(record: SessionRecord, deviceId: string, heard: SessionHel
   awayClocks.delete(key)
   const { session } = record
   const unchanged = session.activeDeviceId === deviceId && session.playing && session.stalled
-    && session.current?.id === away.entryId && session.anchorAt === away.at
+    && session.current?.id === away.entryId && session.current.state === 'ready'
+    && session.anchorAt === away.at
   if (!unchanged) return
   const now = settings.now()
   const positionMs = heard?.entryId === away.entryId ? heard.positionMs + Math.max(0, now - Math.min(heard.at, now)) * session.rate : away.positionMs

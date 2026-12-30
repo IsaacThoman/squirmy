@@ -568,6 +568,75 @@ describe('sessions', () => {
     expect(again.snapshot.state).toMatchObject({ stalled: false, positionMs: 13_000, anchorAt: clock.now() })
   })
 
+  it.each(['seek', 'seek while playing', 'rate', 'timer and repeat'] as const)(
+    'handles a remote %s in the same millisecond as a disconnect', async edit => {
+      const timers = manualTimers()
+      const clock = stoppedClock()
+      const phone = await device('same-tick-phone')
+      const web = await device('same-tick-web')
+      await phone.send(playAlbum())
+      const started = await web.state(1)
+      clock.advance(500)
+      const frozenAt = clock.now()
+      phone.socket.disconnect()
+      expect(await web.state(2)).toMatchObject({ stalled: true, positionMs: 500, anchorAt: frozenAt })
+
+      if (edit === 'timer and repeat') {
+        await web.send({ type: 'setSleepTimer', timer: null })
+        await web.send({ type: 'setRepeat', value: 'all' })
+      } else if (edit === 'rate') {
+        await web.send({ type: 'setRate', rate: 2 })
+      } else {
+        await web.send({ type: 'seek', positionMs: 3_456 })
+      }
+      clock.advance(2_000)
+      const heard = edit === 'seek while playing' ? { entryId: started.current!.id, positionMs: 2_500, at: clock.now() } : undefined
+      const hello = await (await open(phone.deviceId)).hello(true, true, heard)
+      expect(timers.pending()).toBe(0)
+      if (edit === 'timer and repeat') {
+        expect(hello.snapshot.state).toMatchObject({ stalled: false, positionMs: 500, anchorAt: clock.now(), repeat: 'all' })
+        expect(hello.restartedFromAnchorAt).toBe(started.anchorAt)
+      } else {
+        expect(hello.snapshot.state).toMatchObject({
+          activeDeviceId: phone.deviceId, playing: true, stalled: true, anchorAt: frozenAt,
+          positionMs: edit === 'rate' ? 500 : 3_456, rate: edit === 'rate' ? 2 : 1,
+        })
+        expect(hello.restartedFromAnchorAt).toBeUndefined()
+      }
+    },
+  )
+
+  it.each(['timer', 'seek'] as const)('distinguishes a same-millisecond %s on a legacy session without a playback revision', async edit => {
+    manualTimers()
+    const clock = stoppedClock()
+    const original = await device('legacy-clock-phone')
+    await original.send(playAlbum())
+    await original.state(1)
+    original.socket.disconnect()
+    await sessionsModule.stop!()
+    const [row] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+    const raw = row!.state as { state: Record<string, unknown> }
+    const { playbackRevision: _dropped, ...state } = raw.state
+    await db.update(playbackSessions).set({ state: { ...raw, state } }).where(eq(playbackSessions.userId, user.id))
+
+    const phone = await open(original.deviceId)
+    const started = (await phone.hello()).snapshot.state
+    expect(started.playbackRevision).toBeUndefined()
+    const web = await device('legacy-clock-web')
+    clock.advance(500)
+    phone.socket.disconnect()
+    await eventually(() => getSnapshot(user.id), snapshot => expect(snapshot.state.stalled).toBe(true))
+    await web.send(edit === 'timer' ? { type: 'setSleepTimer', timer: { kind: 'time', durationMs: 300_000 } } : { type: 'seek', positionMs: 3_456 })
+    clock.advance(1_000)
+    const hello = await (await open(phone.deviceId)).hello()
+    // Both edits create the first playback revision, but only the seek supersedes the frozen position.
+    expect(hello.snapshot.state.playbackRevision).toEqual(expect.any(String))
+    expect(hello.snapshot.state).toMatchObject({
+      stalled: edit === 'seek', positionMs: edit === 'seek' ? 3_456 : started.positionMs + 500,
+    })
+    expect(hello.restartedFromAnchorAt).toBe(edit === 'seek' ? undefined : started.anchorAt)
+  })
+
   it('never shows one user the session of another', async () => {
     const other = await newUser()
     const mine = await device('device-a-0008')
