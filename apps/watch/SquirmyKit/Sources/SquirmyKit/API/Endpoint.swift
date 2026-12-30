@@ -132,9 +132,9 @@ extension Endpoint where Response == Page<TrackSummary> {
     Endpoint("/library/tracks", query: ["sort": sort.rawValue, "limit": limit(count), "cursor": cursor])
   }
 
-  /// Liked Songs, most recently liked first.
+  /// Browsing, playback and downloads share the same page keys. PageQuery accepts at most 200.
   public static func likedTracks(limit count: Int? = nil, cursor: String? = nil) -> Self {
-    Endpoint("/me/likes/track", query: ["limit": limit(count), "cursor": cursor])
+    Endpoint("/me/likes/track", query: ["limit": String(min(200, max(1, count ?? 200))), "cursor": cursor])
   }
 }
 

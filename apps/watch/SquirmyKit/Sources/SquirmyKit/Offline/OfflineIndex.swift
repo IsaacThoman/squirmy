@@ -348,6 +348,16 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
 
   public func summary(_ ref: TrackRef) -> TrackSummary? { summaries[ref.key] }
 
+  /// Later pages can leave the response cache. The download keeps every saved song in like order.
+  public var downloadedLikedSongs: [TrackSummary]? {
+    guard let liked = collection(.liked, likedSongsId), !liked.isAwaitingList else { return nil }
+    var seen = Set<String>()
+    return liked.tracks.compactMap { ref in
+      guard files[ref.key] != nil, let song = summaries[ref.key], seen.insert(song.id).inserted else { return nil }
+      return song
+    }
+  }
+
   /// Every saved song with its summary, in the order the collections list them, each once.
   public var downloadedTracks: [TrackSummary] {
     var seen = Set<String>()
