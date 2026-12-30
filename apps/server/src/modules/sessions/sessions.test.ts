@@ -1492,6 +1492,8 @@ describe('sessions', () => {
         commandId: 'pristine-off', command: { type: 'setSleepTimer', timer: null }, ifSleepTimerRevision: null,
       })).toEqual({ ok: true, version: 2 })
       const afterPristineOff = await phone.state(2)
+      // The two sockets can receive the Off broadcast in either order.
+      expect(await web.state(2)).toEqual(afterPristineOff)
       expect(afterPristineOff.sleepTimer).toBeUndefined()
       expect(typeof afterPristineOff.sleepTimerRevision).toBe('string')
       expect(afterPristineOff.sleepTimerClearedBy).toEqual({ commandId: 'pristine-off' })
@@ -1509,6 +1511,7 @@ describe('sessions', () => {
         command: { type: 'pause' },
         ifSleepTimerRevision: null,
       })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+      await web.socket.emitWithAck('session:sync', {})
       expect(web.states()).toHaveLength(statesBeforeReject)
       expect((await getSnapshot(user.id)).state).toEqual(afterPristineOff)
 
