@@ -94,6 +94,13 @@ function createMockHarness(options = {}) {
     podfilePlatform = 'ios',
     xcodebuildBehavior = 'success',
     missingProfileUuid = '11111111-2222-3333-4444-555555555555',
+    createArchiveOutput = true,
+    teeBehavior = 'normal',
+    exportAttempt1Output = null,
+    exportAttempt1Exit = 0,
+    exportAttempt1TrailingNewline = true,
+    exportAttempt1IncludeNul = false,
+    exportAttempt2Exit = 0,
   } = options;
 
   const root = makeTempDir();
@@ -171,32 +178,96 @@ printf '%s\\n' "$*" >> ${JSON.stringify(path.join(logDir, 'plistbuddy.log'))}
 `,
   );
 
+  writeExecutable(
+    path.join(binDir, 'sleep'),
+    `#!${bashPath}
+set -euo pipefail
+printf '%s\\n' "$*" >> ${JSON.stringify(path.join(logDir, 'sleep.log'))}
+`,
+  );
+
+  if (teeBehavior === 'fail-on-export') {
+    const realTee = findHostTool('tee');
+    rmSync(path.join(binDir, 'tee'), { force: true });
+    writeExecutable(
+      path.join(binDir, 'tee'),
+      `#!${bashPath}
+set -euo pipefail
+for arg in "$@"; do
+  if [[ "$arg" == *"/export.log" ]]; then
+    ${JSON.stringify(realTee)} "$@" || true
+    exit 1
+  fi
+done
+exec ${JSON.stringify(realTee)} "$@"
+`,
+    );
+  }
+
+  const exportOutputFixture = path.join(logDir, 'export-attempt-1.fixture');
+  if (exportAttempt1Output !== null) {
+    const text = exportAttempt1Output + (exportAttempt1TrailingNewline ? '\n' : '');
+    const payload = exportAttempt1IncludeNul ? Buffer.concat([Buffer.from(text, 'utf8'), Buffer.from([0, 10])]) : Buffer.from(text, 'utf8');
+    writeFileSync(exportOutputFixture, payload);
+  }
+
   const attemptFile = path.join(logDir, 'attempts');
+  const exportAttemptFile = path.join(logDir, 'export-attempts');
   writeExecutable(
     path.join(binDir, 'xcodebuild'),
     `#!${bashPath}
 set -euo pipefail
 printf 'CALL: %s\\n' "$*" >> ${JSON.stringify(path.join(logDir, 'xcodebuild.log'))}
+archive_path=""
+prev=""
+is_export=0
 for arg in "$@"; do
-  if [[ "$arg" == "-exportArchive" ]]; then
-    [[ ${JSON.stringify(xcodebuildBehavior)} == "export-fail" ]] && exit 1
-    exit 0
+  if [[ "$prev" == "-archivePath" ]]; then
+    archive_path="$arg"
   fi
+  if [[ "$arg" == "-exportArchive" ]]; then
+    is_export=1
+  fi
+  prev="$arg"
 done
+if [[ "$is_export" -eq 1 ]]; then
+  ecount=0
+  if [[ -r ${JSON.stringify(exportAttemptFile)} ]]; then
+    IFS= read -r ecount < ${JSON.stringify(exportAttemptFile)} || true
+  fi
+  ecount=$(( \${ecount:-0} + 1 ))
+  printf '%s\\n' "$ecount" > ${JSON.stringify(exportAttemptFile)}
+  if [[ ${JSON.stringify(exportAttempt1Output !== null)} == "true" ]]; then
+    if [[ "$ecount" -eq 1 ]]; then
+      cat ${JSON.stringify(exportOutputFixture)}
+      exit ${Number(exportAttempt1Exit)}
+    fi
+    exit ${Number(exportAttempt2Exit)}
+  fi
+  [[ ${JSON.stringify(xcodebuildBehavior)} == "export-fail" ]] && exit 1
+  exit 0
+fi
 count=0
 if [[ -r ${JSON.stringify(attemptFile)} ]]; then
   IFS= read -r count < ${JSON.stringify(attemptFile)} || true
 fi
 count=$(( \${count:-0} + 1 ))
 printf '%s\\n' "$count" > ${JSON.stringify(attemptFile)}
+make_archive() {
+  if [[ ${JSON.stringify(createArchiveOutput)} == "true" && -n "$archive_path" ]]; then
+    mkdir -p "$archive_path"
+    printf '<plist/>\\n' > "$archive_path/Info.plist"
+  fi
+}
 case ${JSON.stringify(xcodebuildBehavior)} in
-  success|export-fail) exit 0 ;;
+  success|export-fail) make_archive; exit 0 ;;
   archive-fail) echo "error: mock compile error" >&2; exit 1 ;;
   retry-success)
     if [[ "$count" -eq 1 ]]; then
       echo "error: Build input file cannot be found: '/Profiles/${missingProfileUuid}.mobileprovision'"
       exit 1
     fi
+    make_archive
     exit 0
     ;;
   retry-fail)
@@ -401,11 +472,253 @@ describe.skipIf(!canRunPosixShellTests())('upload-testflight.sh & workflow shell
     const exportFail = createMockHarness({ xcodebuildBehavior: 'export-fail' });
     const exportFailRes = exportFail.run('ios');
     expect(exportFailRes.status).toBe(1);
+    expect(exportFail.readLog('xcodebuild.log').trim().split('\n')).toHaveLength(2);
+    expect(exportFail.readLog('sleep.log')).toBe('');
     expect(exportFail.readLog('security.log')).toContain('delete-keychain');
     expect(readdirSync(exportFail.runnerTemp).filter((e) => e.startsWith('squirmy-testflight.'))).toEqual([]);
     expect(exportFailRes.stdout).toMatch(/^TestFlight timing \(iOS, export-failed\): archive=\d+s export=\d+s total=\d+s$/m);
     expect(exportFailRes.stdout).toMatch(
       /^::notice::TestFlight timing \(iOS, export-failed\): archive=\d+s export=\d+s total=\d+s$/m,
+    );
+  });
+
+  const exactTransientExportLines = [
+    '2026-12-29 19:22:33.456 xcodebuild[66265:163637] [MT] IDEDistribution: -[IDEDistributionLogging _createLoggingBundleAtPath:]: Created bundle at path "/var/folders/ab/cd/T/Squirmy_2026-12-29_19-22-33.456.xcdistributionlogs".',
+    'error: exportArchive The network connection was lost.',
+    '** EXPORT FAILED **',
+    "error: exportArchive No profiles for 'com.isaacthoman.squirmy.Clip' were found",
+    "  Xcode couldn't find any iOS App Store provisioning profiles matching 'com.isaacthoman.squirmy.Clip'.",
+  ];
+
+  it.each([
+    ['exact job 163084203786 order', exactTransientExportLines.join('\n')],
+    [
+      'reordered stdout/stderr lines with blank lines',
+      [
+        exactTransientExportLines[0],
+        '',
+        exactTransientExportLines[3],
+        exactTransientExportLines[4],
+        exactTransientExportLines[1],
+        '   ',
+        exactTransientExportLines[2],
+      ].join('\n'),
+    ],
+  ])('retries iOS export once reusing the archive on transient pre-upload provisioning failure (%s)', (_label, output) => {
+    const h = createMockHarness({
+      exportAttempt1Output: output,
+      exportAttempt1Exit: 70,
+      exportAttempt2Exit: 0,
+    });
+    const res = h.run('ios');
+
+    expect(res.status, res.stderr).toBe(0);
+    const calls = h.readLog('xcodebuild.log').trim().split('\n');
+    expect(calls).toHaveLength(3);
+    expect(calls[0]).toContain(' archive');
+    expect(calls[1]).toContain('-exportArchive');
+    expect(calls[2]).toBe(calls[1]);
+    expect(h.readLog('sleep.log').trim()).toBe('15');
+    expect(h.readLog('security.log')).toContain('delete-keychain');
+    expect(readdirSync(h.runnerTemp).filter((e) => e.startsWith('squirmy-testflight.'))).toEqual([]);
+    expect(res.stdout).toMatch(
+      /^TestFlight timing \(iOS, success\): archive=\d+s export=\d+s export_retry=\d+s total=\d+s$/m,
+    );
+    expect(res.stdout).toMatch(
+      /^::notice::TestFlight timing \(iOS, success\): archive=\d+s export=\d+s export_retry=\d+s total=\d+s$/m,
+    );
+    for (const secret of h.secrets) {
+      expect(`${res.stdout}\n${res.stderr}`).not.toContain(secret);
+    }
+  });
+
+  it('bounds iOS export retry to one attempt and emits export-retry-failed when retry also fails', () => {
+    const h = createMockHarness({
+      exportAttempt1Output: exactTransientExportLines.join('\n'),
+      exportAttempt1Exit: 70,
+      exportAttempt2Exit: 70,
+    });
+    const res = h.run('ios');
+
+    expect(res.status).toBe(1);
+    const calls = h.readLog('xcodebuild.log').trim().split('\n');
+    expect(calls).toHaveLength(3);
+    expect(h.readLog('sleep.log').trim()).toBe('15');
+    expect(h.readLog('security.log')).toContain('delete-keychain');
+    expect(readdirSync(h.runnerTemp).filter((e) => e.startsWith('squirmy-testflight.'))).toEqual([]);
+    expect(res.stdout).toMatch(
+      /^TestFlight timing \(iOS, export-retry-failed\): archive=\d+s export=\d+s export_retry=\d+s total=\d+s$/m,
+    );
+    expect(res.stdout).toMatch(
+      /^::notice::TestFlight timing \(iOS, export-retry-failed\): archive=\d+s export=\d+s export_retry=\d+s total=\d+s$/m,
+    );
+  });
+
+  it.each([
+    [
+      'network drop alone (ambiguous upload)',
+      {
+        exportAttempt1Output: [exactTransientExportLines[0], exactTransientExportLines[1], exactTransientExportLines[2]].join('\n'),
+        exportAttempt1Exit: 70,
+      },
+    ],
+    [
+      'missing profile without network drop (permanent config error)',
+      {
+        exportAttempt1Output: [
+          exactTransientExportLines[0],
+          exactTransientExportLines[2],
+          exactTransientExportLines[3],
+          exactTransientExportLines[4],
+        ].join('\n'),
+        exportAttempt1Exit: 70,
+      },
+    ],
+    [
+      'extra upload progress line present',
+      {
+        exportAttempt1Output: [...exactTransientExportLines, 'Progress 30%: Uploading archive to App Store Connect...'].join('\n'),
+        exportAttempt1Exit: 70,
+      },
+    ],
+    [
+      'unexpected extra diagnostic line present',
+      {
+        exportAttempt1Output: [...exactTransientExportLines, 'error: exportArchive Cloud signing permission error.'].join('\n'),
+        exportAttempt1Exit: 70,
+      },
+    ],
+    [
+      'mismatched bundle identifier between profile diagnostics',
+      {
+        exportAttempt1Output: [
+          exactTransientExportLines[0],
+          exactTransientExportLines[1],
+          exactTransientExportLines[2],
+          "error: exportArchive No profiles for 'com.isaacthoman.squirmy.Clip' were found",
+          "  Xcode couldn't find any iOS App Store provisioning profiles matching 'com.isaacthoman.squirmy'.",
+        ].join('\n'),
+        exportAttempt1Exit: 70,
+      },
+    ],
+    [
+      'truncated log missing EXPORT FAILED banner',
+      {
+        exportAttempt1Output: [
+          exactTransientExportLines[0],
+          exactTransientExportLines[1],
+          exactTransientExportLines[3],
+          exactTransientExportLines[4],
+        ].join('\n'),
+        exportAttempt1Exit: 70,
+      },
+    ],
+    [
+      'truncated final line without trailing newline',
+      {
+        exportAttempt1Output: exactTransientExportLines.join('\n'),
+        exportAttempt1Exit: 70,
+        exportAttempt1TrailingNewline: false,
+      },
+    ],
+    [
+      'binary/NUL corruption in export log',
+      {
+        exportAttempt1Output: exactTransientExportLines.join('\n'),
+        exportAttempt1Exit: 70,
+        exportAttempt1IncludeNul: true,
+      },
+    ],
+    [
+      'tee pipe failure on failed export',
+      {
+        exportAttempt1Output: exactTransientExportLines.join('\n'),
+        exportAttempt1Exit: 70,
+        teeBehavior: 'fail-on-export',
+      },
+    ],
+    [
+      'tee pipe failure when xcodebuild succeeded (must never re-upload)',
+      {
+        exportAttempt1Output: exactTransientExportLines.join('\n'),
+        exportAttempt1Exit: 0,
+        teeBehavior: 'fail-on-export',
+      },
+    ],
+    [
+      'duplicate profile diagnostic pair',
+      {
+        exportAttempt1Output: [
+          ...exactTransientExportLines,
+          exactTransientExportLines[3],
+          exactTransientExportLines[4],
+        ].join('\n'),
+        exportAttempt1Exit: 70,
+      },
+    ],
+    [
+      'duplicate network-loss diagnostic line',
+      {
+        exportAttempt1Output: [...exactTransientExportLines, exactTransientExportLines[1]].join('\n'),
+        exportAttempt1Exit: 70,
+      },
+    ],
+    [
+      'overlong export log (>= 8192 bytes)',
+      {
+        exportAttempt1Output: `${'\n'.repeat(8192)}${exactTransientExportLines.join('\n')}`,
+        exportAttempt1Exit: 70,
+      },
+    ],
+    [
+      'overlong export log with trailing NUL byte',
+      {
+        exportAttempt1Output: `${'\n'.repeat(102400)}${exactTransientExportLines.join('\n')}`,
+        exportAttempt1Exit: 70,
+        exportAttempt1IncludeNul: true,
+      },
+    ],
+    ...[126, 127, 130, 137, 143].map((code) => [
+      `shell/signal exit ${code}`,
+      {
+        exportAttempt1Output: exactTransientExportLines.join('\n'),
+        exportAttempt1Exit: code,
+      },
+    ]),
+    [
+      'missing archive bundle on disk',
+      {
+        exportAttempt1Output: exactTransientExportLines.join('\n'),
+        exportAttempt1Exit: 70,
+        createArchiveOutput: false,
+      },
+    ],
+    [
+      'tvOS platform excluded',
+      {
+        platform: 'tvos',
+        podfilePlatform: 'tvos',
+        exportAttempt1Output: exactTransientExportLines.join('\n'),
+        exportAttempt1Exit: 70,
+      },
+    ],
+  ])('fails closed without retrying export on %s', (_label, cfg) => {
+    const platform = cfg.platform ?? 'ios';
+    const expectedPlatform = platform === 'tvos' ? 'tvOS' : 'iOS';
+    const h = createMockHarness(cfg);
+    const res = h.run(platform);
+
+    expect(res.status).toBe(1);
+    expect(h.readLog('xcodebuild.log').trim().split('\n')).toHaveLength(2);
+    expect(h.readLog('sleep.log')).toBe('');
+    expect(res.stdout).toMatch(
+      new RegExp(`^TestFlight timing \\(${expectedPlatform}, export-failed\\): archive=\\d+s export=\\d+s total=\\d+s$`, 'm'),
+    );
+    expect(res.stdout).toMatch(
+      new RegExp(
+        `^::notice::TestFlight timing \\(${expectedPlatform}, export-failed\\): archive=\\d+s export=\\d+s total=\\d+s$`,
+        'm',
+      ),
     );
   });
 
