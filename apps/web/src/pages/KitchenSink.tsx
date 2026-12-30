@@ -9,7 +9,7 @@ import { ImportDetail } from '@/components/imports/ImportDetail'
 import { ImportsList } from '@/components/imports/ImportsList'
 import { NotTaken, UploadPanel } from '@/components/imports/UploadPanel'
 import { Page, PageHeader, PageTitle } from '@/components/layout/Page'
-import { AlbumCard, ArtistCard, CardGrid, GenreTile, PlaylistCard } from '@/components/music/Cards'
+import { AlbumCard, ArtistCard, CardGrid, PlaylistCard } from '@/components/music/Cards'
 import { LikedCover, MixCover, PlaylistCover } from '@/components/music/CollectionArt'
 import { Cover } from '@/components/music/Cover'
 import { Equalizer } from '@/components/music/Equalizer'
@@ -478,9 +478,6 @@ function Music() {
           <ArtistCard artist={artists.at(-1)!} />
           <PlaylistCard playlist={playlistSummaries[0]} onPlay={() => {}} />
         </CardGrid>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {albums.slice(0, 4).map(item => <GenreTile key={item.id} name={item.genres[0]} color={item.artwork?.color ?? '#4a4d71'} art={<Cover artwork={item.artwork} size={96} />} onClick={() => {}} />)}
-        </div>
         <Rail title="Rail">
           {albums.map(item => <RailItem key={item.id}><AlbumCard album={summary(item)} onPlay={() => {}} /></RailItem>)}
         </Rail>

@@ -9,6 +9,7 @@ import { requireUser } from '../../lib/auth.js'
 import { notFound } from '../../lib/errors.js'
 import { cachedRead, type CacheTag } from '../../lib/read-cache.js'
 import { openArtistMix } from '../radio/index.js'
+import { artistRecommendations } from './artist-picks.js'
 import { genreRecommendations } from './genre-picks.js'
 import { home } from './home.js'
 import { listLibraryItems } from './library-items.js'
@@ -81,6 +82,10 @@ export async function catalogRoutes(app: FastifyInstance) {
     const userId = requireUser(request).id
     const { genre } = GenreRecommendationsQuery.parse(request.query)
     return cachedRead(request, reply, { userId, tags: recommended }, () => genreRecommendations(userId, genre))
+  })
+  app.get('/artists/recommended', async (request, reply) => {
+    const userId = requireUser(request).id
+    return cachedRead(request, reply, { userId, tags: recommended }, () => artistRecommendations(userId))
   })
 
   // The server's music: the same lists over the collection alone, nobody's saves, with the

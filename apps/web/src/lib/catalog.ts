@@ -36,12 +36,3 @@ export function awaitsTrackList(album: Pick<AlbumDetail, 'discs' | 'detailPendin
 export function canUploadMusic(user: Pick<User, 'role' | 'canUpload'>) {
   return user.role === 'admin' || user.canUpload
 }
-
-/** Tile colors for genres, picked by name so a genre keeps its color. */
-const genreColors = ['#344763', '#5a342a', '#4a4d71', '#5f404b', '#334e48', '#64342e', '#644936', '#543553', '#3f4854', '#60464f', '#4d324b', '#54523d']
-
-export function genreColor(name: string) {
-  let hash = 0
-  for (const char of name.toLowerCase()) hash = (hash * 31 + char.charCodeAt(0)) | 0
-  return genreColors[Math.abs(hash) % genreColors.length]
-}

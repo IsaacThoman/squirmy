@@ -13,15 +13,15 @@ function Where() {
 }
 
 describe('genre page', () => {
-  it('opens from a genre tile on Search, with albums recommended for the user above their own', async () => {
+  it('opens from a genre on Search, with albums recommended for the user above their own', async () => {
     const { services, api } = fakeServices()
     const pick = { ...libraryAlbums[0]!, id: '01900000-0000-7000-8000-00000000a1c0', title: 'Something New' }
     api.catalog.genreRecommendations.mockResolvedValue({ albums: [pick] })
     renderWithApp(<><AppRoutes /><Where /></>, '/search', services)
-    const genres = await screen.findByRole('heading', { name: 'Browse by genre' })
-    const tile = within(genres.closest('section')!).getAllByRole('button')[0]!
-    const genre = tile.textContent!.trim()
-    await userEvent.click(tile)
+    const genres = await screen.findByRole('heading', { name: 'Genres' })
+    const link = within(genres.closest('section')!).getAllByRole('link')[0]!
+    const genre = link.textContent!.trim()
+    await userEvent.click(link)
 
     await waitFor(() => expect(screen.getByTestId('where').textContent).toBe(`/search/genre/${encodeURIComponent(genre)}`))
     expect(await screen.findByRole('heading', { level: 1, name: genre })).toBeInTheDocument()

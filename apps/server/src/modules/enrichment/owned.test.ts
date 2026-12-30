@@ -17,7 +17,7 @@ import { demoAlbums } from '../../test/matching.js'
 import { home } from '../catalog/home.js'
 import { fetchLyrics } from './lyrics.js'
 import { enrichAlbum } from './owned.js'
-import { newReleaseAlbumIds, refreshNewReleases } from './releases.js'
+import { newReleases, refreshNewReleases } from './releases.js'
 import { resetDetailBudget, setDetailBudget } from './runner.js'
 import { sweep } from './sweep.js'
 import { albumRow } from '../../test/enrichment-stubs.js'
@@ -25,6 +25,8 @@ import { albumRow } from '../../test/enrichment-stubs.js'
 const radiohead = 'a74b1b7f-71a5-4011-9441-d0b5e4122711'
 const okComputer = 'b1392450-e666-3926-a536-22c65f834433'
 const okComputerCd = '52709206-8816-3c12-9ff6-f957f2f1eecf'
+
+const newReleaseAlbumIds = async (userId: string, limit: number) => (await newReleases(userId, limit)).map((row) => row.id)
 
 async function imageAsset(side: number) {
   const [row] = await db.insert(assets).values({
@@ -165,7 +167,7 @@ describe('owned music enrichment', () => {
     expect(await newReleaseAlbumIds(user.id, 20)).toEqual([fresh])
     const section = (await home(user.id)).sections.find((one) => one.id === 'new-releases')
     expect(section).toMatchObject({ kind: 'albums', title: 'New releases' })
-    expect(section?.kind === 'albums' && section.albums.map((album) => album.id)).toEqual([fresh])
+    expect(section?.kind === 'albums' && section.albums.map((album) => [album.id, album.releaseDate])).toEqual([[fresh, day(10)]])
   })
 
   it("draws new releases from each user's own artists, and leaves cover acts out", async () => {

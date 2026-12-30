@@ -1,11 +1,11 @@
 import { ApiError, recentSearchesStorageKey } from '@squirmy/client-core'
-import type { SearchResponse, SearchResultKind, SearchResults } from '@squirmy/contracts'
+import type { HomeSection, SearchResponse, SearchResultKind, SearchResults } from '@squirmy/contracts'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
-import { artists, playlistSummaries, searchFixtures, searchPage, track } from '@/fixtures/catalog'
+import { album, artists, playlistSummaries, searchFixtures, searchPage, summary, track } from '@/fixtures/catalog'
 import { currentUser } from '@/fixtures/server'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
@@ -492,8 +492,9 @@ describe('search page', () => {
     expect(screen.getByTestId('where').textContent).toMatch(/^\/search/)
   })
 
-  it('says what the page is for when there is nothing searched and no genre to browse', async () => {
+  it('says what the page is for when there is nothing searched and nothing to browse', async () => {
     const { services, api } = fakeServices()
+    api.catalog.home.mockResolvedValue({ sections: [] })
     api.catalog.genres.mockResolvedValue({ items: [], nextCursor: null })
     renderWithApp(<AppRoutes />, '/search', services)
     expect(await screen.findByRole('heading', { level: 2, name: 'Search your music' })).toBeInTheDocument()
@@ -503,8 +504,95 @@ describe('search page', () => {
   it('leaves the guidance out while genres load, and once there are genres to browse', async () => {
     renderWithApp(<AppRoutes />, '/search')
     expect(screen.queryByRole('heading', { name: 'Search your music' })).toBeNull()
-    expect(await screen.findByRole('heading', { name: 'Browse by genre' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Genres' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Search your music' })).toBeNull()
+  })
+
+  describe('before anything is typed', () => {
+    const preset = (slug: string, name: string, category: 'mood' | 'decade' | 'genre') => ({
+      id: `00000000-0000-5000-8000-${[...slug].reduce((sum, char) => sum * 31 % 1e9 + char.charCodeAt(0), 7).toFixed(0).padStart(12, '0')}`, name, description: '', artworks: [], trackCount: 0, durationMs: 0, generatedAt: '1970-01-01T00:00:00.000Z',
+      seed: null, liked: false, custom: false, presetSlug: slug, presetCategory: category,
+    })
+    const discovery = {
+      totalCount: 4,
+      sections: [
+        { category: 'mood' as const, title: 'Moods & vibes', items: [preset('mood:mellow', 'Mellow Mix', 'mood'), preset('mood:chill', 'Chill Mix', 'mood')] },
+        { category: 'decade' as const, title: 'Decades & eras', items: [preset('decade:1990s', '1990s Mix', 'decade')] },
+        { category: 'genre' as const, title: 'Genres', items: [preset('genre:jazz', 'Jazz Mix', 'genre')] },
+      ],
+    }
+    const links = (name: string) => within(screen.getByRole('list', { name })).getAllByRole('link').map(link => [link.textContent, link.getAttribute('href')])
+    const release = { ...summary(album('glass-city')), releaseDate: '2026-12-05' }
+    const homeWith = (...sections: HomeSection[]) => ({ sections })
+    const releases = { kind: 'albums' as const, id: 'new-releases', title: 'New releases', albums: [release] }
+
+    it('offers dated new releases, moods, decades and artists the user does not have', async () => {
+      const { services, api } = fakeServices()
+      api.catalog.home.mockResolvedValue(homeWith(releases))
+      api.radio.discoverMixes.mockResolvedValue(discovery)
+      api.catalog.artistRecommendations.mockResolvedValue({ artists: [artists.at(-1)!] })
+      renderWithApp(<AppRoutes />, '/search', services)
+      const region = await screen.findByRole('region', { name: 'New releases' })
+      expect(within(region).getByText(`Dec 5 · ${release.artistCredit}`)).toBeInTheDocument()
+      expect(await screen.findByRole('list', { name: 'Moods' })).toBeInTheDocument()
+      expect(links('Moods')).toEqual([['Chill', '/mix/preset/mood%3Achill'], ['Mellow', '/mix/preset/mood%3Amellow']])
+      expect(links('Decades')).toEqual([['1990s', '/mix/preset/decade%3A1990s']])
+      expect(links('Genres').every(([name, href]) => href === `/search/genre/${encodeURIComponent(name!)}`)).toBe(true)
+      expect(within(await screen.findByRole('region', { name: 'Artists not in your library' })).getByText(artists.at(-1)!.name)).toBeInTheDocument()
+    })
+
+    it('shows the rest while similar artists are slow and mixes fail', async () => {
+      const { services, api } = fakeServices()
+      api.catalog.home.mockResolvedValue(homeWith(releases))
+      api.radio.discoverMixes.mockRejectedValue(new ApiError(503, 'unavailable', 'Busy.'))
+      api.catalog.artistRecommendations.mockReturnValue(new Promise<never>(() => {}))
+      renderWithApp(<AppRoutes />, '/search', services)
+      expect(await screen.findByRole('region', { name: 'New releases' })).toBeInTheDocument()
+      expect(await screen.findByRole('list', { name: 'Genres' })).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Moods' })).toBeNull()
+      expect(screen.queryByRole('heading', { name: 'Artists not in your library' })).toBeNull()
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('lists the server’s genres as mixes for someone who saved nothing', async () => {
+      const { services, api } = fakeServices()
+      api.catalog.home.mockResolvedValue(homeWith(releases))
+      api.catalog.genres.mockResolvedValue({ items: [], nextCursor: null })
+      api.radio.discoverMixes.mockResolvedValue(discovery)
+      renderWithApp(<AppRoutes />, '/search', services)
+      await screen.findByRole('list', { name: 'Genres' })
+      expect(links('Genres')).toEqual([['Jazz', '/mix/preset/genre%3Ajazz']])
+    })
+
+    it('offers no mixes on a server without music', async () => {
+      const { services, api } = fakeServices()
+      api.catalog.home.mockResolvedValue(homeWith())
+      api.catalog.genres.mockResolvedValue({ items: [], nextCursor: null })
+      api.radio.discoverMixes.mockResolvedValue(discovery)
+      renderWithApp(<AppRoutes />, '/search', services)
+      expect(await screen.findByRole('heading', { level: 2, name: 'Search your music' })).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Moods' })).toBeNull()
+    })
+
+    it('shortens a long list of genres to the ones with most albums', async () => {
+      const { services, api } = fakeServices()
+      const name = (n: number) => `Genre ${String(n).padStart(2, '0')}`
+      api.catalog.genres.mockResolvedValue({ items: Array.from({ length: 40 }, (_, n) => ({ name: name(n), albumCount: n })), nextCursor: null })
+      renderWithApp(<AppRoutes />, '/search', services)
+      await screen.findByRole('list', { name: 'Genres' })
+      expect(links('Genres').map(([text]) => text)).toEqual(Array.from({ length: 30 }, (_, n) => name(n + 10)))
+      await userEvent.click(screen.getByRole('button', { name: 'Show all' }))
+      expect(links('Genres')).toHaveLength(40)
+    })
+
+    it('asks for none of it while something is typed', async () => {
+      const { services, api } = fakeServices()
+      renderWithApp(<AppRoutes />, '/search?q=mira', services)
+      await results()
+      expect(api.radio.discoverMixes).not.toHaveBeenCalled()
+      expect(api.catalog.genres).not.toHaveBeenCalled()
+      expect(api.catalog.artistRecommendations).not.toHaveBeenCalled()
+    })
   })
 
   it('records an opened result without saving its query', async () => {

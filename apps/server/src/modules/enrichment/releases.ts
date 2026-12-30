@@ -61,9 +61,9 @@ export async function refreshNewReleases(): Promise<number> {
  * albums in the user's library and cover acts' releases
  * (`COVER_ACT`, by album title or artist name).
  */
-export async function newReleaseAlbumIds(userId: string, limit: number): Promise<string[]> {
-  const rows = await db.execute<{ id: string }>(sql`
-    select a.id from albums a join artists main on main.id = a.primary_artist_id
+export async function newReleases(userId: string, limit: number): Promise<{ id: string; releaseDate: string }[]> {
+  return db.execute<{ id: string; releaseDate: string }>(sql`
+    select a.id, a.release_date as "releaseDate" from albums a join artists main on main.id = a.primary_artist_id
     where a.merged_into_id is null
       and length(a.release_date) >= 7
       and a.release_date >= to_char(current_date - ${windowDays}::int, 'YYYY-MM-DD')
@@ -82,5 +82,4 @@ export async function newReleaseAlbumIds(userId: string, limit: number): Promise
       )
     order by a.release_date desc, a.id
     limit ${limit}`)
-  return rows.map((row) => row.id)
 }

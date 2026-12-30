@@ -1,14 +1,14 @@
 import { filterKind, searchFilters, searchItemsOfKind, type SearchFilter } from '@squirmy/client-core'
 import type { SearchFacets } from '@squirmy/contracts'
 import { useMemo } from 'react'
-import { useNavigate, useSearchParams } from 'react-router'
-import { useGenres } from '@/api/queries'
+import { useSearchParams } from 'react-router'
 import { useMergedSearch, useSearchPages } from '@/api/use-search'
 import { useIsExternal } from '@/auth/external'
 import { SearchView, type SearchList } from '@/components/views/SearchView'
 import { useUrlDraft } from '@/lib/use-url-draft'
 import { useSearchChoice } from '@/pages/use-search-choice'
 import { useLibrary } from '@/player/library-context'
+import { useSearchBrowse } from './use-search-browse'
 
 const filterOf = (value: string | null): SearchFilter => (searchFilters as readonly string[]).includes(value ?? '') ? value as SearchFilter : 'all'
 const EXTERNAL_SEARCH_FILTERS: readonly SearchFilter[] = ['all', 'track', 'album', 'artist', 'playlist']
@@ -44,12 +44,8 @@ function parseSearchFacets(params: URLSearchParams): SearchFacets {
  */
 export function SearchPage() {
   const isExternal = useIsExternal()
-  const navigate = useNavigate()
   const library = useLibrary()
   const [params, setParams] = useSearchParams()
-  const genreList = useGenres()
-  // Null until known, so the page's guidance does not flash before the genres arrive; none if they did not load.
-  const genres = useMemo(() => genreList.data?.items.map(genre => genre.name) ?? (genreList.isError ? [] : null), [genreList.data, genreList.isError])
   const query = params.get('q') ?? ''
   const rawFilter = filterOf(params.get('type'))
   const filter: SearchFilter = isExternal && !EXTERNAL_SEARCH_FILTERS.includes(rawFilter) ? 'all' : rawFilter
@@ -58,6 +54,7 @@ export function SearchPage() {
   const facets = useMemo(() => (isExternal ? {} : parseSearchFacets(params)), [isExternal, params])
   const all = useMergedSearch(typed, { active: filter === 'all', playlists: library.ownPlaylists, facets })
   const pages = useSearchPages(typed, filterKind(filter), filter === 'playlist' || filter === 'mix' ? {} : facets)
+  const browse = useSearchBrowse(!term)
   const { choose, reasonFor, recents } = useSearchChoice(term, 'page')
   const show = (q: string, next: SearchFilter, selected = facets) => {
     const nextParams = new URLSearchParams()
@@ -107,8 +104,7 @@ export function SearchPage() {
       recents={recents.list}
       onRemoveRecent={recents.remove}
       onClearRecents={recents.clear}
-      genres={genres}
-      onBrowseGenre={genre => void navigate(`/search/genre/${encodeURIComponent(genre)}`)}
+      browse={browse}
       onChoose={choose}
       reasonFor={reasonFor}
     />

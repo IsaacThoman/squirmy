@@ -5,7 +5,6 @@ import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMe
 import { Link, useNavigate } from 'react-router'
 import { Page, PageHeader } from '@/components/layout/Page'
 import { useScrollContainer } from '@/components/layout/scroll-context'
-import { GenreTile } from '@/components/music/Cards'
 import { Equalizer } from '@/components/music/Equalizer'
 import { SaveHeart } from '@/components/music/LibrarySave'
 import { PrefetchLink } from '@/components/music/PrefetchLink'
@@ -21,6 +20,7 @@ import { usePickedTracks, useTrackSelection } from '@/components/music/track-sel
 import { commandKey } from '@/components/music/use-list-selection'
 import { useSearchRows } from '@/components/music/use-search-rows'
 import { useVirtualRows } from '@/components/music/use-virtual-rows'
+import { SearchBrowse, type SearchBrowseProps } from '@/components/views/SearchBrowse'
 import { Button } from '@/components/ui/button'
 import { EmptyState, Skeleton, Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
@@ -28,7 +28,7 @@ import type { MenuEntry } from '@/components/ui/menu'
 import { LoadError } from '@/components/ui/query-state'
 import { SearchField } from '@/components/ui/search-field'
 import { Select } from '@/components/ui/select'
-import { genreColor, UNAVAILABLE_LABEL } from '@/lib/catalog'
+import { UNAVAILABLE_LABEL } from '@/lib/catalog'
 import { mixPath } from '@/lib/mix-recipe'
 import { localStorageLocation } from '@/lib/device'
 import { formatDuration } from '@/lib/format'
@@ -80,16 +80,19 @@ type SearchViewProps = {
   recents: RecentSearch[]
   onRemoveRecent: (key: string) => void
   onClearRecents: () => void
-  /** Null while they load. */
-  genres: string[] | null
-  onBrowseGenre: (genre: string) => void
+  /** What is offered before anything is typed, besides what was viewed. */
+  browse: SearchBrowseProps
   reasonFor: (item: SearchItem) => string | undefined
   /** Opens an artist, album or playlist; plays a song (on its own, so autoplay follows it), or opens the album of one that does not play. */
   onChoose: (item: SearchItem) => void
 }
 
 /** How many recently viewed results the page offers. */
-const RECENT_ITEMS = 10
+const RECENT_ITEMS = 5
+
+const isBrowseEmpty = ({ releases, genres, moods, decades, artists, settled }: SearchBrowseProps) =>
+  settled && ![releases, genres, moods, decades, artists].some(list => list.length)
+
 /** Above this count, search results virtualize inside the page scroller. */
 const SEARCH_VIRTUALIZE_AT = 60
 
@@ -99,10 +102,10 @@ const SEARCH_VIRTUALIZE_AT = 60
  * fetch look the same; what does not play is gray. Enter in the field opens or plays the best
  * match; the arrow keys move from the field down through the rows (and back up to it), each
  * row a link or button of its own beside its heart and menu. With nothing typed it offers
- * recently viewed results and genres, or says what to do.
+ * recently viewed results and ways into music not searched for (`SearchBrowse`), or says what to do.
  */
 export function SearchView(props: SearchViewProps) {
-  const { query, onQueryChange, filter, filters, onFilterChange, facets, onFacetsChange, list, recents, onRemoveRecent, onClearRecents, genres, onBrowseGenre, onChoose, reasonFor } = props
+  const { query, onQueryChange, filter, filters, onFilterChange, facets, onFacetsChange, list, recents, onRemoveRecent, onClearRecents, browse, onChoose, reasonFor } = props
   const term = query.trim()
   const touch = useMediaQuery('(pointer: coarse)')
   const offline = useOffline()
@@ -160,18 +163,11 @@ export function SearchView(props: SearchViewProps) {
         </div>
         {!term && (
           <>
-            {!offline && !hasRecents && genres?.length === 0 && (
-              // Nothing searched yet and no genres to browse: say what the page is for.
+            {!offline && !hasRecents && isBrowseEmpty(browse) && (
+              // Nothing searched yet and nothing to browse: say what the page is for.
               <EmptyState icon={<Search />} title="Search your music" description="Find songs, albums, artists and playlists by name." headingLevel={2} />
             )}
-            {genres && genres.length > 0 && (
-              <section>
-                <SectionHeader title="Browse by genre" />
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
-                  {genres.map(genre => <GenreTile key={genre} name={genre} color={genreColor(genre)} onClick={() => onBrowseGenre(genre)} />)}
-                </div>
-              </section>
-            )}
+            {!offline && <SearchBrowse {...browse} />}
           </>
         )}
       </Page>

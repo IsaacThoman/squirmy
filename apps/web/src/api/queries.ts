@@ -113,8 +113,8 @@ function timeZone(): string | undefined {
 
 export const homeQuery = (api: ApiClient) => ({ queryKey: queryKeys.home(), queryFn: () => api.catalog.home({ tz: timeZone() }) })
 
-export function useHome() {
-  return useQuery(homeQuery(useApi()))
+export function useHome(enabled = true) {
+  return useQuery({ ...homeQuery(useApi()), enabled })
 }
 
 function dailyMixes(home: HomeResponse) {
@@ -413,11 +413,12 @@ export function useCachePins(enabled = true) {
   return useQuery({ queryKey: queryKeys.cachePins(), queryFn: () => api.userdata.cachePins(), enabled })
 }
 
-export function useGenres() {
+export function useGenres(enabled = true) {
   const api = useApi()
   return useQuery({
     queryKey: [...queryKeys.library(), 'genres'],
     queryFn: () => everything(cursor => api.catalog.genres({ cursor, limit: 200 })),
+    enabled,
   })
 }
 
@@ -428,6 +429,17 @@ export function useGenreRecommendations(genre: string | undefined) {
     queryKey: [...queryKeys.library(), 'genres', genre, 'recommended'],
     queryFn: async () => (await api.catalog.genreRecommendations({ genre: genre! })).albums,
     enabled: Boolean(genre),
+  })
+}
+
+/** Artists like the ones the user plays, none in their library. Similar artists come from outside services, so it may be slow or empty. */
+export function useArtistRecommendations(enabled = true) {
+  const api = useApi()
+  return useQuery({
+    queryKey: [...queryKeys.library(), 'artists', 'recommended'],
+    queryFn: async () => (await api.catalog.artistRecommendations()).artists,
+    enabled,
+    staleTime: 60_000,
   })
 }
 

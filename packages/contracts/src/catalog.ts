@@ -97,6 +97,8 @@ export const AlbumSummary = z.object({
    * Search results carry it; other answers leave it out, as their pages read `AlbumDetail.liked`.
    */
   liked: z.boolean().optional(),
+  /** As precise as it is known, `YYYY-MM` or `YYYY-MM-DD`. Only Home's `new-releases` and an album's page carry it. */
+  releaseDate: z.string().nullable().optional(),
 })
 export type AlbumSummary = z.infer<typeof AlbumSummary>
 
@@ -517,6 +519,13 @@ export type GenreRecommendationsQuery = z.infer<typeof GenreRecommendationsQuery
  */
 export const GenreRecommendations = z.object({ albums: z.array(AlbumSummary) })
 export type GenreRecommendations = z.infer<typeof GenreRecommendations>
+
+/**
+ * `GET /artists/recommended`: artists like the ones the user plays most, none in their
+ * library, most similar first. Empty without recent plays or a source of similar artists.
+ */
+export const ArtistRecommendations = z.object({ artists: z.array(ArtistSummary) })
+export type ArtistRecommendations = z.infer<typeof ArtistRecommendations>
 
 /** Query of `GET /tracks/:id`: the album the track is shown in (see `TrackSummary.album`). */
 export const TrackQuery = z.object({ albumId: Id.optional() })

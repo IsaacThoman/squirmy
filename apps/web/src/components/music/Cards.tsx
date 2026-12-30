@@ -10,6 +10,7 @@ import { AnchoredMenu, type MenuEntry } from '@/components/ui/menu'
 import { Tooltip } from '@/components/ui/tooltip'
 import { albumPresentation, ARTIST_BLOCKED_LABEL, artistBlocked, canFetch, isArtistBlocked, releaseSubtitle, UNAVAILABLE_LABEL } from '@/lib/catalog'
 import { mixPath } from '@/lib/mix-recipe'
+import { formatReleaseDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useLibraryFailure } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
@@ -234,9 +235,10 @@ type AlbumCardProps = {
   onWant?: (wanted: boolean) => void
   /**
    * What the line under the title says. Artist pages show the year instead of the artist, and
-   * the artist with the year on a record of someone else's that credits them.
+   * the artist with the year on a record of someone else's that credits them. A new release
+   * shows the day it came out, without the year: it was within months.
    */
-  subtitle?: 'artist' | 'year' | 'artist-year'
+  subtitle?: 'artist' | 'year' | 'artist-year' | 'artist-date'
   pin?: CardPin
   /** Forces the album card grayed out and unplayable with this reason (e.g. on a blocked artist's page). */
   forceDimmed?: string
@@ -263,7 +265,8 @@ export function AlbumCard({ album, onPlay, wanted = false, onWant, subtitle = 'a
       download={{ kind: 'album', summary: album }}
       subtitle={subtitle === 'year'
         ? releaseSubtitle(album)
-        : subtitle === 'artist-year' ? [album.artistCredit, album.year].filter(Boolean).join(' · ') : album.artistCredit}
+        : subtitle === 'artist-year' ? [album.artistCredit, album.year].filter(Boolean).join(' · ')
+          : subtitle === 'artist-date' && album.releaseDate ? `${formatReleaseDate(album.releaseDate)?.replace(/,? \d{4}$/, '')} · ${album.artistCredit}` : album.artistCredit}
       art={<Cover artwork={album.artwork} size={compact ? 96 : 160} dimmed={dimmed} />}
       onPlay={dimmed ? undefined : onPlay}
       want={dimmed && !blockedReason && onWant ? { id: album.id, wanted, onChange: onWant } : undefined}
@@ -489,28 +492,4 @@ export function AlbumRow({ album, onPlay, className, pin }: { album: AlbumSummar
 /** A responsive grid of cards that fills the width. */
 export function CardGrid({ children, className }: { children: ReactNode; className?: string }) {
   return <div className={cn('grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] compact:sm:grid-cols-[repeat(auto-fill,minmax(8rem,1fr))]', className)}>{children}</div>
-}
-
-/** A colored tile for browsing a genre, with a cover tilted into the corner, or a record where there is none. */
-export function GenreTile({ name, color, art, onClick }: { name: string; color: string; art?: ReactNode; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={`Browse ${name}`}
-      style={{ backgroundColor: color }}
-      className="group relative h-24 overflow-hidden rounded-xl p-3.5 text-left outline-none transition-[filter] duration-150 hover:brightness-110 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-    >
-      <span className="relative z-10 line-clamp-2 max-w-[70%] text-base font-semibold leading-snug text-white">{name}</span>
-      {art
-        ? <div className="absolute -bottom-2 -right-2 w-16 rotate-12 shadow-cover">{art}</div>
-        : (
-          <span aria-hidden className="absolute -bottom-9 -right-9 flex size-28 items-center justify-center rounded-full border border-white/15 bg-white/5">
-            <span className="flex size-[4.5rem] items-center justify-center rounded-full border border-white/15">
-              <span className="size-7 rounded-full bg-white/15" />
-            </span>
-          </span>
-        )}
-    </button>
-  )
 }

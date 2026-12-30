@@ -24,6 +24,7 @@ import type {
   ApproveUserRequest,
   ArtistDetail,
   ArtistPage,
+  ArtistRecommendations,
   ArtistReleasesQuery,
   ArtistSongsQuery,
   ArtistSummary,
@@ -642,6 +643,8 @@ export function buildApiClient(options: Omit<ApiClientOptions, 'validate'>, hook
       genres: (query: Partial<PageQuery> = {}) => get<GenrePage>('catalog.genres', '/library/genres', query),
       /** Albums of a genre picked for the user, none in their library: a genre page's Recommended. */
       genreRecommendations: (query: GenreRecommendationsQuery) => get<GenreRecommendations>('catalog.genreRecommendations', '/genres/recommended', query),
+      /** Artists like the ones the user plays, none in their library. */
+      artistRecommendations: () => get<ArtistRecommendations>('catalog.artistRecommendations', '/artists/recommended'),
       /** The server's albums (its collection), whatever is in the user's library: Home's See all. */
       collectionAlbums: (query: Partial<LibraryQuery> = {}) => get<AlbumPage>('catalog.collectionAlbums', '/collection/albums', query),
       /** The artists of the server's albums, by name. */

@@ -145,6 +145,7 @@ A device is listed only while its socket is connected, so a paused phone that iO
 - **Two queries in parallel.** Your library comes from Postgres trigram search, instantly and at full brightness. The catalog comes from a search provider, grayed and deduplicated against library hits.
 - **Search providers are pluggable.** The local index when it is installed, else Deezer, else MusicBrainz, falling through to the next when one fails.
 - **Opening a catalog result resolves it to MusicBrainz** by link, barcode, ISRC, or name, then caches it.
+- **Before typing (web),** Search offers dated new releases by your artists, genres, moods and decades, and artists like yours that you don't have. As on Home, there are no charts or editorial picks.
 - **Artist pages:** image, bio, top tracks, and the full discography with owned albums lit.
 - **Album pages:** track list with per-track availability.
 - **Wantlist.** Gray items can be wanted; a matching import completes them. Off unless the admin turns it on (`wantlistEnabled`): with a provider that can fetch anything it is noise.

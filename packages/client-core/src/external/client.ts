@@ -177,6 +177,7 @@ export function createExternalClient(options: Options): ApiClient & { external: 
     ...api.catalog, items,
     trackVersions: async trackId => ({ trackId, versions: [], versionId: null, albumVersionId: null }),
     genreRecommendations: async () => ({ albums: [] }),
+    artistRecommendations: async () => ({ artists: [] }),
     collectionAlbums: query => api.catalog.albums(query),
     collectionArtists: query => api.catalog.artists(query),
     collectionTracks: query => api.catalog.tracks(query),

@@ -2,7 +2,7 @@ import type { AlbumSummary, HomeItem, HomeQuery, HomeResponse, HomeSection, MixS
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { getServerSettings } from '../../lib/settings.js'
-import { newReleaseAlbumIds } from '../enrichment/releases.js'
+import { newReleases as findNewReleases } from '../enrichment/releases.js'
 import { homeMixId, homeMixIds, homeMixSummaryOf, homeMostPlayedQuery, listCustomMixes, madeForYouMixes, mixOwnedByUser, mixSummaries } from '../radio/index.js'
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
 import { listPlaylists, playlistSummaries } from '../userdata/playlists.js'
@@ -47,7 +47,7 @@ const MIN_ARTIST_PLAYS = 3
  *   content off.
  * - `playlists`: the user's own playlists, recently updated first.
  * - `new-releases`: recent albums by the user's own artists that their library lacks,
- *   newest first (`newReleaseAlbumIds`).
+ *   newest first, each with its release date (`newReleases`).
  * - `recently-added`: the server's albums (its collection), the newest collection file
  *   first, whatever is in the user's library: Home is where the server's music is found,
  *   and its See all is `/collection/albums`. Music fetched for playing never enters it.
@@ -95,7 +95,7 @@ async function loadHome(userId: string, { tz }: HomeQuery = {}): Promise<HomeRes
     listPlaylists(userId, { limit: RAIL }, { ownOnly: true }),
     listCustomMixes(userId, { limit: RAIL }),
     listLibraryAlbums(null, { sort: 'recent', limit: RAIL }),
-    newReleaseAlbumIds(userId, RAIL).then(albumSummaries),
+    datedNewReleases(userId),
     wantlistEnabled ? homeWantedAlbums(userId) : [],
     tz && picks ? daypartFit(picks.hourly, tz) : null,
   ])
@@ -155,6 +155,12 @@ async function loadHome(userId: string, { tz }: HomeQuery = {}): Promise<HomeRes
     { kind: 'albums', id: 'wantlist', title: 'Wantlist', albums: wanted },
   ]
   return { sections: sections.filter(hasItems) }
+}
+
+async function datedNewReleases(userId: string): Promise<AlbumSummary[]> {
+  const rows = await findNewReleases(userId, RAIL)
+  const dates = new Map(rows.map((row) => [row.id, row.releaseDate]))
+  return (await albumSummaries(rows.map((row) => row.id))).map((album) => ({ ...album, releaseDate: dates.get(album.id) }))
 }
 
 const trackArtists = (track: TrackSummary) => track.artists.map((artist) => artist.id)
