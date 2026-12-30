@@ -1,5 +1,6 @@
-import type { AlbumSummary, ArtistSummary, LibraryItemsSort, MixDiscoverSection, MixPresetCategory, MixSummary, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
+import type { AlbumSummary, ArtistSummary, LibraryItemsSort, LibraryShow, MixDiscoverSection, MixPresetCategory, MixSummary, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
 import { ArrowDownUp, CloudOff, Disc3, FolderPlus, LayoutGrid, List, ListMusic, MicVocal, Plus, Search, SearchX, Sparkles, X } from 'lucide-react'
+import { RadioGroup } from 'radix-ui'
 import { useCallback, useState } from 'react'
 import { Link } from 'react-router'
 import { errorMessage } from '@/api/errors'
@@ -29,7 +30,7 @@ import { cn } from '@/lib/utils'
 import { useViewer } from '@/player/on-demand-context'
 import { useMixMenu } from '@/player/use-mix-menu'
 import { useAlbumWants, useTrackActions } from '@/player/use-track-actions'
-import { filterLabels, LIBRARY_FILTERS, type LibraryFilterName, type LibraryLayout } from './library-state'
+import { filterLabels, LIBRARY_FILTERS, showLabels, type LibraryFilterName, type LibraryLayout } from './library-state'
 
 const sortLabels: Record<LibraryItemsSort, string> = { played: 'Recently played', recent: 'Recently added', title: 'Title', artist: 'Artist', year: 'Year' }
 
@@ -58,6 +59,9 @@ export type LibraryViewProps = {
    * library, with its own title and wording, the Albums, Artists and Songs chips, and no pins.
    */
   server?: boolean
+  /** Everything or only what the user saved, for the switch at the top; undefined where there is no such choice. */
+  show?: LibraryShow
+  onShowChange?: (show: LibraryShow) => void
   filter: LibraryFilterName
   /** Subset of filter chips to offer; defaults to all library (or server) filters. */
   filters?: readonly LibraryFilterName[]
@@ -185,6 +189,8 @@ export function LibraryView(props: LibraryViewProps) {
     />
   )
 
+  const showSwitch = props.show && props.onShowChange && <ShowSwitch show={props.show} onShowChange={props.onShowChange} />
+
   const action = filter === 'playlists'
     ? <Button variant={narrow ? 'ghost' : 'outline'} size="sm" onClick={props.onNewPlaylist}><Plus />New playlist</Button>
     : filter === 'mixes' && !server
@@ -198,15 +204,15 @@ export function LibraryView(props: LibraryViewProps) {
           onValueChange={onSortChange}
           options={sorts.map((value): SelectOption<LibraryItemsSort> => ({ value, label: sortLabels[value] }))}
           size="sm"
-          className={narrow ? cn('-mr-2 min-w-0 border-transparent px-2 font-medium shadow-none dark:bg-transparent', server && 'max-[420px]:[&_[data-slot=select-value]]:sr-only') : undefined}
+          className={narrow ? cn('-mr-2 min-w-0 border-transparent px-2 font-medium shadow-none dark:bg-transparent', server && 'max-[420px]:[&_[data-slot=select-value]]:sr-only', showSwitch && '[&_[data-slot=select-value]]:sr-only') : undefined}
         />
       )
 
   return (
     <>
       {narrow
-        ? <BrowseHeader title={title}>{action}</BrowseHeader>
-        : <PageHeader title={title} nav={chips} navLabel={filterLabel} />}
+        ? <BrowseHeader title={title}>{showSwitch ?? action}</BrowseHeader>
+        : <PageHeader title={title} nav={chips} navLabel={filterLabel}>{showSwitch}</PageHeader>}
       <Page className="max-md:pt-0">
         {narrow && <HeaderNav label={filterLabel} className="-mx-2 mb-2 justify-between gap-0">{chips}</HeaderNav>}
         <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -219,7 +225,7 @@ export function LibraryView(props: LibraryViewProps) {
           )}
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             {count && !searching && <span className="shrink-0 text-xs tabular text-muted-foreground max-[375px]:sr-only">{count}</span>}
-            {!narrow && action}
+            {(!narrow || showSwitch) && action}
             {!songs && (
               <IconButton label={layout === 'grid' ? 'Show list view' : 'Show grid view'} size="sm" className="max-md:size-11 max-md:[&_svg]:size-5" variant="outline" onClick={() => onLayoutChange(layout === 'grid' ? 'list' : 'grid')}>
                 {layout === 'grid' ? <List /> : <LayoutGrid />}
@@ -242,7 +248,7 @@ export function LibraryView(props: LibraryViewProps) {
               ? (
                 <>
                   <Nothing {...props} searching={searching} />
-                  {props.showServerMusicHint && !server && !searching && !genre && <ServerMusicHint />}
+                  {props.showServerMusicHint && !server && !searching && !genre && <ServerMusicHint onShow={() => props.onShowChange?.('everything')} />}
                 </>
               )
               : (
@@ -253,7 +259,7 @@ export function LibraryView(props: LibraryViewProps) {
                       <>
                         {shown.length > 0 && (daily || discover) && <SectionHeader title="Your mixes" />}
                         {shown.length > 0 && <Collections {...props} items={props.items!} />}
-                        {props.showServerMusicHint && !server && !searching && !genre && <ServerMusicHint />}
+                        {props.showServerMusicHint && !server && !searching && !genre && <ServerMusicHint onShow={() => props.onShowChange?.('everything')} />}
                         {failedList}
                         {madeForYouFailure && <LoadError title="Made for you didn’t load" {...madeForYouFailure} className={shown.length || listFailed ? 'mt-6' : undefined} />}
                         {daily && (
@@ -465,7 +471,7 @@ function ArtistRow({ artist, pin }: { artist: ArtistSummary; pin?: CardPin }) {
 }
 
 /** Nothing to list: a search or a genre that matched nothing, or a library with nothing in it yet. */
-function Nothing({ filter, searching, pending, genre, onClearGenre, canAddMusic, server, onNewMix }: LibraryViewProps & { searching: boolean }) {
+function Nothing({ show, filter, searching, pending, genre, onClearGenre, canAddMusic, server, onNewMix }: LibraryViewProps & { searching: boolean }) {
   if (searching) {
     if (pending) return <TrackRowsSkeleton rows={6} art />
     return <EmptyState icon={<SearchX />} title="Nothing found" description="Try another search or filter." />
@@ -473,7 +479,7 @@ function Nothing({ filter, searching, pending, genre, onClearGenre, canAddMusic,
   if (genre) {
     return <EmptyState icon={<SearchX />} title={`Nothing tagged “${genre}”`} action={<Button variant="primary" onClick={onClearGenre}>Show every genre</Button>} />
   }
-  if (server) return <ServerEmpty canAddMusic={canAddMusic} />
+  if (server || show === 'everything') return <ServerEmpty canAddMusic={canAddMusic} />
   if (filter === 'mixes') return <EmptyState {...empties.mixes} action={<Button variant="primary" onClick={onNewMix}><Plus />Create a mix</Button>} />
   return <EmptyState {...empties[filter]} />
 }
@@ -494,21 +500,36 @@ function ServerEmpty({ canAddMusic }: { canAddMusic: boolean }) {
 }
 
 /** First-time hint when the user has not saved any music yet, but the server collection already has albums. */
-function ServerMusicHint() {
+function ServerMusicHint({ onShow }: { onShow: () => void }) {
   return (
     <div role="note" className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3.5 text-sm">
-      <div className="min-w-0 flex-1">
-        <p className="font-medium text-foreground">Your library only shows music you save</p>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          This server already has music. Browse it under{' '}
-          <Link to="/" className="font-medium text-foreground underline-offset-4 hover:underline">Home → New on this server</Link>
-          , or include all of this server’s music in your library in Settings.
-        </p>
-      </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <Button asChild size="sm" variant="outline"><Link to="/collection">On this server</Link></Button>
-        <Button asChild size="sm" variant="outline"><Link to="/settings/library">Library settings</Link></Button>
-      </div>
+      <p>This server has music you haven’t saved.</p>
+      <Button size="sm" variant="outline" onClick={onShow}>Show everything</Button>
     </div>
+  )
+}
+
+const SHOWS = ['everything', 'saved'] as const satisfies readonly LibraryShow[]
+
+/** Everything on the server or only what the user saved. One stop for Tab; the arrow keys choose. */
+function ShowSwitch({ show, onShowChange }: { show: LibraryShow; onShowChange: (show: LibraryShow) => void }) {
+  return (
+    <RadioGroup.Root
+      aria-label="Show"
+      orientation="horizontal"
+      value={show}
+      onValueChange={value => onShowChange(value as LibraryShow)}
+      className="inline-flex h-8 shrink-0 rounded-md border p-0.5 pointer-coarse:h-11"
+    >
+      {SHOWS.map(value => (
+        <RadioGroup.Item
+          key={value}
+          value={value}
+          className="rounded px-2.5 text-[13px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=checked]:bg-accent data-[state=checked]:text-foreground"
+        >
+          {showLabels[value]}
+        </RadioGroup.Item>
+      ))}
+    </RadioGroup.Root>
   )
 }

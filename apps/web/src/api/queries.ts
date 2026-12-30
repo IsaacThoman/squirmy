@@ -1,10 +1,10 @@
 import { ApiError, type ApiClient, type ArtistSongKind } from '@squirmy/client-core'
 import { hasSearchFacets, queryKeys } from '@squirmy/contracts/runtime'
 import type {
-  AlbumSummary, ArtistSectionKey, ArtistSummary, CreateCustomMixRequest, HomeResponse, LibraryItem, LibraryItemsSort, LibraryQuery, MixDetail, MixDiscoverResponse, MixSeed,
+  AlbumSummary, ArtistSectionKey, ArtistSummary, CreateCustomMixRequest, HomeResponse, LibraryItem, LibraryItemsSort, LibraryListQuery, LibraryShow, MixDetail, MixDiscoverResponse, MixSeed,
   MixSnapshotRequest, MixSummary, Page, SearchFacets, SearchKind, TrackSummary, UpdateCustomMixRequest, UploaderFilter,
 } from '@squirmy/contracts'
-import { infiniteQueryOptions, keepPreviousData, useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData, type InfiniteQueryObserverResult, type QueryClient, type QueryFilters } from '@tanstack/react-query'
+import { infiniteQueryOptions, keepPreviousData, queryOptions, useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData, type InfiniteQueryObserverResult, type QueryClient, type QueryFilters } from '@tanstack/react-query'
 import { awaitsTrackList } from '@/lib/catalog'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useDebounced } from '@/lib/use-debounced'
@@ -434,7 +434,7 @@ export function useGenreRecommendations(genre: string | undefined) {
 /** `items` is the Library's All: albums, artists, playlists and Liked Songs in one list. */
 export type LibraryKind = 'items' | 'albums' | 'artists' | 'tracks'
 /** `played` is All's alone; the other lists are never asked for it. */
-export type LibraryFilter = { sort: LibraryItemsSort; genre?: string }
+export type LibraryFilter = { sort: LibraryItemsSort; genre?: string; show?: LibraryShow }
 type LibraryItems = { items: LibraryItem; albums: AlbumSummary; artists: ArtistSummary; tracks: TrackSummary }
 
 const libraryKeys = { items: queryKeys.libraryItems, albums: queryKeys.libraryAlbums, artists: queryKeys.libraryArtists, tracks: queryKeys.libraryTracks }
@@ -442,7 +442,7 @@ const pageSizes: Record<LibraryKind, number> = { items: 60, albums: 60, artists:
 
 /** One of the library's lists, a page at a time as it scrolls. */
 export const libraryListQuery = <K extends LibraryKind>(api: ApiClient, kind: K, filter: LibraryFilter) => {
-  const list = (fetch: (query: Partial<LibraryQuery>) => Promise<Page<unknown>>) => ({ sort, ...query }: Omit<Partial<LibraryQuery>, 'sort'> & { sort: LibraryItemsSort }) =>
+  const list = (fetch: (query: Partial<LibraryListQuery>) => Promise<Page<unknown>>) => ({ sort, ...query }: Omit<Partial<LibraryListQuery>, 'sort'> & { sort: LibraryItemsSort }) =>
     fetch({ ...query, sort: sort === 'played' ? 'recent' : sort })
   const fetchers = { items: api.catalog.items, albums: list(api.catalog.albums), artists: list(api.catalog.artists), tracks: list(api.catalog.tracks) }
   return infiniteQueryOptions({
@@ -461,6 +461,51 @@ export function useLibraryList<K extends LibraryKind>(kind: K, filter: LibraryFi
   useInfiniteTrimGuard()
   return useInfiniteQuery({ ...libraryListQuery(useApi(), kind, filter), placeholderData: keepPreviousData, enabled })
 }
+
+const showKey = (userId: string) => `squirmy.library.show.${userId}`
+const showListeners = new Set<() => void>()
+
+export function subscribeLibraryShow(listener: () => void) {
+  showListeners.add(listener)
+  return () => void showListeners.delete(listener)
+}
+
+/** Everything or Saved, as this account last had it in this browser; null until there is a choice. */
+export function readLibraryShow(userId: string): LibraryShow | null {
+  try {
+    const stored = localStorage.getItem(showKey(userId))
+    return stored === 'everything' || stored === 'saved' ? stored : null
+  } catch {
+    return null
+  }
+}
+
+export function writeLibraryShow(userId: string, show: LibraryShow) {
+  try {
+    localStorage.setItem(showKey(userId), show)
+  } catch {
+    // Without storage the page keeps its default.
+  }
+  for (const listener of showListeners) listener()
+}
+
+/**
+ * How the Library opens for an account with no choice made in this browser: Everything when
+ * its settings include the server's music or it has saved nothing yet, else Saved. `empty`
+ * says it was the latter.
+ */
+export const libraryStartQuery = (api: ApiClient) => queryOptions({
+  queryKey: [...queryKeys.library(), 'start'],
+  queryFn: async (): Promise<{ show: LibraryShow; empty: boolean }> => {
+    const query = { show: 'saved', limit: 1 } as const
+    const [settings, ...saved] = await Promise.all([
+      api.userdata.settings(), api.catalog.albums(query), api.catalog.artists(query), api.catalog.tracks(query),
+    ])
+    if (settings.libraryIncludesServerMusic) return { show: 'everything', empty: false }
+    const empty = saved.every(page => page.items.length === 0)
+    return { show: empty ? 'everything' : 'saved', empty }
+  },
+})
 
 /** The server's lists (`/collection/*`): its albums, their artists and its songs, whatever is in the user's library. */
 export type CollectionKind = 'albums' | 'artists' | 'tracks'
@@ -519,14 +564,14 @@ export const searchesServer = (text: string) => [...text.trim()].length >= LIBRA
  * characters it asks nothing. On this server requests just the kind on screen, including
  * music the listener hasn't saved. A deep link or Back can use the cached answer immediately.
  */
-export function useLibraryMatches(text: string, genre?: string, serverKind?: SearchKind) {
+export function useLibraryMatches(text: string, genre?: string, serverKind?: SearchKind, show?: LibraryShow) {
   const api = useApi()
   const typed = text.trim()
   const q = useDebounced(typed, 150, typed)
   const scope = serverKind ? { scope: 'server' as const, type: serverKind } : undefined
   const query = useQuery({
-    queryKey: [...queryKeys.search(), 'library', q, LIBRARY_MATCH_LIMIT, genre ?? null, scope],
-    queryFn: ({ signal }) => api.search.library({ q, limit: LIBRARY_MATCH_LIMIT, ...(genre && { genre }), ...scope }, { signal }),
+    queryKey: [...queryKeys.search(), 'library', q, LIBRARY_MATCH_LIMIT, genre ?? null, scope, show],
+    queryFn: ({ signal }) => api.search.library({ q, limit: LIBRARY_MATCH_LIMIT, ...(genre && { genre }), ...(show && { show }), ...scope }, { signal }),
     enabled: searchesServer(q),
     placeholderData: keepPreviousData,
     staleTime: 60_000,

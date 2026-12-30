@@ -26,7 +26,7 @@ async function libraryPage(
   baseSummaries?: Promise<Found>,
   guestExplicit?: boolean,
 ): Promise<SearchResults> {
-  const { q, limit, type, offset, genre, scope, catalog: _catalog, wait: _wait, ...facets } = query
+  const { q, limit, type, offset, genre, scope, show: _show, catalog: _catalog, wait: _wait, ...facets } = query
   if (type === 'mix') {
     if (guestExplicit !== undefined || hasSearchFacets(facets)) return { ...empty, mixes: [], mixRank: [] }
     const foundMixes = await searchMixesForQuery(userId, q, { limit, offset, findArtists: true })
@@ -75,7 +75,7 @@ async function libraryPage(
  * see anyone's private likes or play history. Only explicit filtering comes from the host.
  */
 export async function searchMusic(userId: string, query: SearchQuery, log: FastifyBaseLogger, guestExplicit?: boolean, signal?: AbortSignal): Promise<SearchResponse> {
-  const { q, limit, type, offset, genre, scope, catalog, wait, ...facets } = query
+  const { q, limit, type, offset, genre, scope, show, catalog, wait, ...facets } = query
   const key = matchKey(q)
   const libraryOnlyKind = type !== undefined && !isCatalogSearchKind(type)
   const withCatalog = catalog !== false && !genre && !libraryOnlyKind && !hasSearchFacets(facets) && !tooShort(q, key)
@@ -86,7 +86,7 @@ export async function searchMusic(userId: string, query: SearchQuery, log: Fasti
   // Read the library window once. The catalog must also exclude matches from earlier pages.
   const ids = withLibrary && !libraryOnlyKind
     ? searchLibrary(userId, key, withCatalog ? offset + limit : limit, {
-      offset: withCatalog ? 0 : offset, types: type && isCatalogSearchKind(type) ? [type] : undefined, genre, scope, facets,
+      offset: withCatalog ? 0 : offset, types: type && isCatalogSearchKind(type) ? [type] : undefined, genre, scope, show, facets,
     })
     : Promise.resolve(noIds)
   const matches = withCatalog && offset > 0 ? ids.then(({ artists, albums, tracks }) => ({

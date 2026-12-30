@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { AlbumSummary, ArtistSummary, TrackCredit, TrackSummary } from './catalog.js'
+import { AlbumSummary, ArtistSummary, LibraryShow, TrackCredit, TrackSummary } from './catalog.js'
 import { Id } from './common.js'
 import { MAX_DETAIL_WAIT_MS } from './runtime.js'
 import { MixSummary, PlaylistSummary } from './userdata.js'
@@ -30,6 +30,8 @@ export const SearchQuery = SearchFacets.extend({
   offset: z.coerce.number().int().min(0).max(450).default(0),
   /** Global search includes everything playable from files on the server. */
   scope: z.enum(['library', 'server']).optional(),
+  /** With the library scope, search what the Library shows (`LibraryShow`) rather than what the user's setting includes. */
+  show: LibraryShow.optional(),
   /** Restrict the library to albums in this genre, their tracks, and their artists. */
   genre: z.string().trim().min(1).optional(),
   /** Set false for a library-only lookup. Genre and facet searches are also library-only. */

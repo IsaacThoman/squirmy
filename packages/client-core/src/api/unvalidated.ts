@@ -98,8 +98,9 @@ import type {
   LastFmConnectRequest,
   LastFmConnectStart,
   LibraryItemPage,
-  LibraryItemsQuery,
+  LibraryItemListQuery,
   LibraryPinKind,
+  LibraryListQuery,
   LibraryQuery,
   LibraryRoot,
   LibraryRootList,
@@ -635,10 +636,10 @@ export function buildApiClient(options: Omit<ApiClientOptions, 'validate'>, hook
     },
     catalog: {
       /** The Library's All: albums, artists, playlists and Liked Songs in one list, recently played first by default. */
-      items: (query: Partial<LibraryItemsQuery> = {}) => get<LibraryItemPage>('catalog.items', '/library/items', query),
-      albums: (query: Partial<LibraryQuery> = {}) => get<AlbumPage>('catalog.albums', '/library/albums', query),
-      artists: (query: Partial<LibraryQuery> = {}) => get<ArtistPage>('catalog.artists', '/library/artists', query),
-      tracks: (query: Partial<LibraryQuery> = {}) => get<TrackPage>('catalog.tracks', '/library/tracks', query),
+      items: (query: Partial<LibraryItemListQuery> = {}) => get<LibraryItemPage>('catalog.items', '/library/items', query),
+      albums: (query: Partial<LibraryListQuery> = {}) => get<AlbumPage>('catalog.albums', '/library/albums', query),
+      artists: (query: Partial<LibraryListQuery> = {}) => get<ArtistPage>('catalog.artists', '/library/artists', query),
+      tracks: (query: Partial<LibraryListQuery> = {}) => get<TrackPage>('catalog.tracks', '/library/tracks', query),
       genres: (query: Partial<PageQuery> = {}) => get<GenrePage>('catalog.genres', '/library/genres', query),
       /** Albums of a genre picked for the user, none in their library: a genre page's Recommended. */
       genreRecommendations: (query: GenreRecommendationsQuery) => get<GenreRecommendations>('catalog.genreRecommendations', '/genres/recommended', query),

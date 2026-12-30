@@ -23,7 +23,7 @@
  * fetched for playing is cache, so it makes a track `server` without putting anything in a
  * library.
  */
-import { INCOMING_FOLDER, type AlbumAvailability, type TrackAvailability } from '@squirmy/contracts'
+import { INCOMING_FOLDER, type AlbumAvailability, type LibraryShow, type TrackAvailability } from '@squirmy/contracts'
 import { sql, type SQL } from 'drizzle-orm'
 import { db, type Executor } from '../../database/client.js'
 import { mediaFiles } from '../../database/schema.js'
@@ -72,10 +72,12 @@ export const heldFiles: SQL = sql`(${mediaFiles.missingSince} is null or ${media
  * turned on `libraryIncludesServerMusic` (off by default). Without a user it always does:
  * that is the server's music. Every collection branch of a membership query is gated by
  * this one condition. It does not depend on the row, so Postgres runs it once per
- * statement (an InitPlan) and skips the branches it gates when it is false.
+ * statement (an InitPlan) and skips the branches it gates when it is false. A list the user
+ * asked to `show` in one way answers for that instead of the setting.
  */
-export function collectionCounts(userId: string | null): SQL {
-  if (!userId) return sql`true`
+export function collectionCounts(userId: string | null, show?: LibraryShow): SQL {
+  if (!userId || show === 'everything') return sql`true`
+  if (show === 'saved') return sql`false`
   return sql`exists (select 1 from users opted where opted.id = ${userId} and opted.settings @> '{"libraryIncludesServerMusic": true}'::jsonb)`
 }
 

@@ -75,7 +75,7 @@ export async function catalogPage(
     librarySummaries?: Promise<Found>
   } = {},
 ) {
-  const { q, limit, type, offset, scope, wait: _wait, ...facets } = query
+  const { q, limit, type, offset, scope, show: _show, wait: _wait, ...facets } = query
   const key = matchKey(q)
   if (tooShort(q, key)) return emptyPage
   if (type === 'playlist' || type === 'mix' || type === 'lyrics' || type === 'credits' || hasSearchFacets(facets)) return emptyPage

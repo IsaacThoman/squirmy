@@ -1,5 +1,5 @@
 import {
-  ArtistReleasesQuery, ArtistSongsQuery, DetailQuery, GenreRecommendationsQuery, HomeQuery, Id, LibraryItemsQuery, LibraryQuery, PageQuery, TrackQuery, TrackSummariesRequest, TrackVersionsQuery,
+  ArtistReleasesQuery, ArtistSongsQuery, DetailQuery, GenreRecommendationsQuery, HomeQuery, Id, LibraryItemListQuery, LibraryListQuery, LibraryQuery, PageQuery, TrackQuery, TrackSummariesRequest, TrackVersionsQuery,
   VersionPickRequest, VersionPickType,
   type Lyrics, type Ok, type TrackSummariesResponse, type TrackSummary, type TrackVersions,
 } from '@squirmy/contracts'
@@ -53,23 +53,23 @@ export async function catalogRoutes(app: FastifyInstance) {
 
   app.get('/library/items', async (request, reply) => {
     const userId = requireUser(request).id
-    const query = LibraryItemsQuery.parse(request.query)
+    const query = LibraryItemListQuery.parse(request.query)
     const rewarm = !query.cursor && query.sort === 'played' && !query.genre
     return cachedRead(request, reply, { userId, tags: items, rewarm }, () => listLibraryItems(userId, query))
   })
   app.get('/library/albums', async (request, reply) => {
     const userId = requireUser(request).id
-    const query = LibraryQuery.parse(request.query)
+    const query = LibraryListQuery.parse(request.query)
     return cachedRead(request, reply, { userId, tags: lists }, () => listLibraryAlbums(userId, query))
   })
   app.get('/library/artists', async (request, reply) => {
     const userId = requireUser(request).id
-    const query = LibraryQuery.parse(request.query)
+    const query = LibraryListQuery.parse(request.query)
     return cachedRead(request, reply, { userId, tags: lists }, () => listLibraryArtists(userId, query))
   })
   app.get('/library/tracks', async (request, reply) => {
     const userId = requireUser(request).id
-    const query = LibraryQuery.parse(request.query)
+    const query = LibraryListQuery.parse(request.query)
     return cachedRead(request, reply, { userId, tags: lists }, () => listLibraryTracks(userId, query))
   })
   app.get('/library/genres', async (request, reply) => {

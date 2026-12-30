@@ -1,5 +1,5 @@
 import { LIKED_SONGS_ID } from '@squirmy/contracts/runtime'
-import type { LibraryItemsSort, LibraryPinKind } from '@squirmy/contracts'
+import type { LibraryItemsSort, LibraryPinKind, LibraryShow } from '@squirmy/contracts'
 import type { LibraryItem } from './LibraryView'
 
 /**
@@ -86,6 +86,11 @@ export function readLibraryLayout(): LibraryLayout {
 export function writeLibraryLayout(layout: LibraryLayout) {
   write(LAYOUT_KEY, layout)
 }
+
+export const showLabels: Record<LibraryShow, string> = { everything: 'Everything', saved: 'Saved' }
+
+/** Whether a filter has music that Everything and Saved tell apart; playlists and mixes are the same under both. */
+export const hasShow = (filter: LibraryFilterName) => filter !== 'playlists' && filter !== 'mixes'
 
 /** The kind and id that pin an item of All to the top (`PUT /me/pins/:kind/:id`). */
 export function pinTarget(item: LibraryItem): [LibraryPinKind, string] {

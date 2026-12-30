@@ -1,18 +1,18 @@
 import { queryKeys } from '@squirmy/contracts/runtime'
-import type { Page as ListPage } from '@squirmy/contracts'
+import type { LibraryShow, Page as ListPage } from '@squirmy/contracts'
 import { useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { useSearchParams } from 'react-router'
 import { usePlaylistFolders } from '@/api/playlist-folders'
 import {
-  itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useCollectionList, useCustomMixes, useDailyMixes, useDiscoverMixes, useLibraryList, useLibraryMatches, useLikedMixes, useLikedTracks, useNextPage, usePlaylists, useUserSettings,
+  itemsOf, LIBRARY_MATCH_LIMIT, libraryStartQuery, readLibraryShow, searchesServer, subscribeLibraryShow, useCollectionList, useCustomMixes, useDailyMixes, useDiscoverMixes, useLibraryList, useLibraryMatches, useLikedMixes, useLikedTracks, useNextPage, usePlaylists, writeLibraryShow,
 } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { useExternalSession, useIsExternal } from '@/auth/external'
 import { useCurrentUser } from '@/auth/session'
 import { LibraryView, type LibraryItem } from '@/components/views/LibraryView'
 import {
-  defaultSort, isLibraryFilter, isLibrarySort, matches, pinTarget, readLibraryLayout, sortFor, sortsFor, writeLibraryLayout,
+  defaultSort, hasShow, isLibraryFilter, isLibrarySort, matches, pinTarget, readLibraryLayout, sortFor, sortsFor, writeLibraryLayout,
   type LibraryFilterName,
 } from '@/components/views/library-state'
 import { usePageTitle } from '@/lib/document-title'
@@ -57,6 +57,29 @@ function useLibraryParams() {
     setParams(next, { replace: true })
   }
   return { params, query, setParam }
+}
+
+/**
+ * Everything (the user's saves and the server's music) or Saved, remembered per account in this
+ * browser. Undefined until an account without a choice is known to have saved something or
+ * nothing (`libraryStartQuery`). An empty account's Everything is kept, so its first save
+ * does not reduce the page to that one item.
+ */
+function useLibraryShow(userId: string, enabled: boolean) {
+  const stored = useSyncExternalStore(subscribeLibraryShow, () => readLibraryShow(userId))
+  const [opened, setOpened] = useState<LibraryShow>()
+  const chosen = stored ?? opened
+  const start = useQuery({ ...libraryStartQuery(useApi()), enabled: enabled && !chosen })
+  // Kept while the page is open, so unsaving the last album does not switch it either.
+  if (enabled && !chosen && start.data) setOpened(start.data.show)
+  const empty = enabled && !stored && start.data?.empty === true
+  useEffect(() => {
+    if (empty) writeLibraryShow(userId, 'everything')
+  }, [empty, userId])
+  const choose = useCallback((show: LibraryShow) => writeLibraryShow(userId, show), [userId])
+  // Offline or refused, the page still opens, on what the user saved.
+  const show = chosen ?? start.data?.show ?? (start.error || start.fetchStatus === 'paused' ? 'saved' : undefined)
+  return [enabled ? show : undefined, choose] as const
 }
 
 /** `/library`: All, unless the address names another filter. */
@@ -109,15 +132,19 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const sort = sortFor(filter, isLibrarySort(chosen) ? chosen : null)
   const genre = params.get('genre') ?? undefined
 
+  const [show, setShow] = useLibraryShow(user.id, !isExternal)
+  // The lists wait to know which of the two they are.
+  const ready = isExternal || show !== undefined
+
   const showsPlaylists = filter === 'all' || filter === 'playlists'
   const showsMixes = !isExternal && (filter === 'all' || filter === 'mixes')
   const showsAlbums = filter === 'all' || filter === 'albums'
   // All is one list from the server, in the sort's order; a search of it adds the albums and artists found.
-  const all = useLibraryList('items', { sort, genre }, filter === 'all')
-  const albums = useLibraryList('albums', { sort, genre }, filter === 'albums')
+  const all = useLibraryList('items', { sort, genre, show }, ready && filter === 'all')
+  const albums = useLibraryList('albums', { sort, genre, show }, ready && filter === 'albums')
   // The server lists artists by name whatever the order asked for.
-  const artists = useLibraryList('artists', { sort: 'recent' }, filter === 'artists')
-  const songs = useLibraryList('tracks', { sort, genre }, filter === 'songs')
+  const artists = useLibraryList('artists', { sort: 'recent', show }, ready && filter === 'artists')
+  const songs = useLibraryList('tracks', { sort, genre, show }, ready && filter === 'songs')
   const playlistList = usePlaylists()
   const playlists = playlistList.data?.items
   const wantsMixes = !isExternal && (filter === 'mixes' || (filter === 'all' && searchesServer(query)))
@@ -171,7 +198,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
 
   const searchText = filter === 'playlists' || filter === 'mixes' ? '' : query
   // A search keeps to the genre chosen, as the lists do; the artists' list takes no genre.
-  const found = useLibraryMatches(searchText, filter === 'artists' ? undefined : genre)
+  const found = useLibraryMatches(searchText, filter === 'artists' ? undefined : genre, undefined, show)
   const searching = searchesServer(searchText)
   // The search's own failure, once it is done retrying: the list behind it may well have loaded.
   const searchFailed = searching && !found.pending && found.data === undefined && Boolean(found.error)
@@ -250,12 +277,11 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
           : filter === 'playlists' && items ? plural(items.length, 'playlist') : undefined
   const api = useApi()
   const queryClient = useQueryClient()
-  const userSettings = useUserSettings()
   const emptyPersonalLibrary = !isExternal
     && !query.trim()
     && !genre
     && !listFailed
-    && userSettings.data?.libraryIncludesServerMusic === false
+    && show === 'saved'
     && (
       (filter === 'all' && items !== undefined && items.length === 1 && items[0]?.kind === 'liked' && liked.data !== undefined && itemsOf(liked.data).length === 0)
       || ((filter === 'albums' || filter === 'artists' || filter === 'songs') && (filter === 'songs' ? tracks?.length === 0 : items?.length === 0))
@@ -282,6 +308,8 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
 
   return (
     <LibraryView
+      show={hasShow(filter) ? show : undefined}
+      onShowChange={setShow}
       filter={filter}
       filters={isExternal ? EXTERNAL_LIBRARY_FILTERS : undefined}
       filterHref={name => libraryHref(name, params)}

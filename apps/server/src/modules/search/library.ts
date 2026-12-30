@@ -15,7 +15,7 @@
  * a name or the artist), then by similarity; ties go to what the user played most among
  * their last 1,000 plays, then to what they liked.
  */
-import { hasSearchFacets, type SearchFacets } from '@squirmy/contracts'
+import { hasSearchFacets, type LibraryShow, type SearchFacets } from '@squirmy/contracts'
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { recordingHeld } from '../catalog/availability.js'
@@ -113,6 +113,7 @@ type LibrarySearch = {
   types?: readonly LibraryKind[]
   genre?: string
   scope?: 'library' | 'server'
+  show?: LibraryShow
   facets?: SearchFacets
   includeHistory?: boolean
   includeLikes?: boolean
@@ -124,7 +125,7 @@ type LibrarySearch = {
  * (the Library's search inside a genre chip).
  */
 export function libraryQuery(kind: LibraryKind, userId: string, key: string, limit: number, page: LibrarySearch = {}, unicodeIndexed = true): SQL {
-  const { offset = 0, genre, scope = 'library', facets = {}, includeHistory = true, includeLikes = includeHistory } = page
+  const { offset = 0, genre, scope = 'library', show, facets = {}, includeHistory = true, includeLikes = includeHistory } = page
   const end = prefixEnd(key)
   // Apply facets inside each bounded lookup so unrelated hits cannot crowd out a page.
   const facet = hasSearchFacets(facets) ? sql`and ${searchFacetConditions(kind, kind === 'artist' ? 'a' : 't', userId, facets)}` : sql``
@@ -139,7 +140,7 @@ export function libraryQuery(kind: LibraryKind, userId: string, key: string, lim
   if (kind === 'artist') {
     // A library artist is a hearted one, or one of the collection when it counts: a saved
     // album or liked song does not make its artists library artists.
-    const member = scope === 'server' ? artistOwned('a') : artistIsMember('a.id', userId)
+    const member = scope === 'server' ? artistOwned('a') : artistIsMember('a.id', userId, show)
     const eligible = sql`a.merged_into_id is null and ${member} ${facet}`
     return sql`
       with candidates as (
@@ -168,7 +169,7 @@ export function libraryQuery(kind: LibraryKind, userId: string, key: string, lim
 
   const table = sql.raw(kind === 'album' ? 'albums' : 'recordings')
   const likeType = kind === 'album' ? 'album' : 'recording'
-  const member = kind === 'album' ? albumIsMember('t.id', userId) : recordingIsMember('t.id', userId)
+  const member = kind === 'album' ? albumIsMember('t.id', userId, show) : recordingIsMember('t.id', userId, show)
   const present = kind === 'album'
     ? sql`exists (select 1 from media_files f where f.album_id = t.id and (f.missing_since is null or f.remote))`
     : recordingHeld('t.id')

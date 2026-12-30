@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { errorMessage } from '@/api/errors'
-import { useBlockedArtists, useScrobbling, useUserSettings } from '@/api/queries'
+import { useBlockedArtists, useScrobbling, useUserSettings, writeLibraryShow } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { useAccountDeletion, useLogout } from '@/auth/actions'
 import { useExternalSession } from '@/auth/external'
@@ -99,7 +99,7 @@ function refusedIn(patch: UpdateUserSettings): 'scrobbling' | 'library' | 'playb
 }
 
 /** The user's playback settings, saved as they change. */
-function useSettingsUpdate(isExternal: boolean) {
+function useSettingsUpdate(userId: string, isExternal: boolean) {
   const api = useApi()
   const queryClient = useQueryClient()
   return useMutation({
@@ -112,6 +112,8 @@ function useSettingsUpdate(isExternal: boolean) {
     onSuccess: (settings, patch) => {
       queryClient.setQueryData(queryKeys.settings(), settings)
       if (isExternal) return
+      // The Library page follows the setting it is changed in, over an earlier choice there.
+      if (patch.libraryIncludesServerMusic !== undefined) writeLibraryShow(userId, patch.libraryIncludesServerMusic ? 'everything' : 'saved')
       // A service's switch is a setting, and the scrobbling status reports it. The library's
       // switch changes what is in the library everywhere; the server says so too, and this
       // browser does not wait for it.
@@ -159,7 +161,7 @@ export function SettingsDialogHost({ open, section, lastFm, sso, onOpenChange, o
   const settings = useUserSettings()
   const scrobbling = useScrobbling(nativeOpen)
   const blockedArtists = useBlockedArtists(nativeOpen)
-  const update = useSettingsUpdate(isExternal)
+  const update = useSettingsUpdate(user.id, isExternal)
   const connections = useScrobbleConnections()
   const [name, setName] = useState(browserName)
   const passwords = useQuery({ queryKey: appPasswordsKey, queryFn: () => api.auth.appPasswords(), enabled: nativeOpen })

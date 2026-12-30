@@ -26,7 +26,9 @@ The heart (**Save to library**) is the only control that adds songs, albums, art
 
 **Library** groups **All**, **Playlists**, **Mixes**, **Albums**, **Artists**, and **Songs**. Sort by **Recently played**, **Recently added**, **Title**, **Artist**, or **Year**, or right-click (**⋯ → Pin to top**) to pin up to 50 items across devices.
 
-By default, **Library** holds only what you saved and uploaded. Browse everything stored on the server via **On this server** (from **See all** on Home's **New on this server**), or turn on **Settings → Library → Show all of this server's music in your library**.
+At the top of **Library**, choose **Everything** for all the music on the server along with what you saved, or **Saved** for only what you saved and uploaded. A new account opens on **Everything** until you choose, and each browser remembers your choice. The switch changes only this page.
+
+To put all of the server's music in your library on your phone, in Subsonic apps and in your mixes too, turn on **Settings → Library → Show all of this server's music in your library**.
 
 In **Settings → Library**, you can also enable **Show star ratings**, toggle **Allow explicit content** (unless locked off by an admin), and manage **Blocked artists** (block songs or artists from **⋯**). If permitted, upload folders, files, or zip archives via **Add music** (see [Adding music](../server/adding-music.md)) and manage them in **Your uploads**.
 

@@ -476,13 +476,24 @@ export type Lyrics = z.infer<typeof Lyrics>
 export const LibrarySort = z.enum(['recent', 'title', 'artist', 'year'])
 export type LibrarySort = z.infer<typeof LibrarySort>
 
-/** Query of `GET /library/albums`, `/library/artists` and `/library/tracks`. */
+/** Query of the server's lists (`/collection/*`) and what the library's (`LibraryListQuery`) share with them. */
 export const LibraryQuery = PageQuery.extend({
   sort: LibrarySort.default('recent'),
   /** Only items with this genre, matched case-insensitively. */
   genre: z.string().min(1).optional(),
 })
 export type LibraryQuery = z.infer<typeof LibraryQuery>
+
+/**
+ * What a library list holds, for one request: `everything` is the user's saves and all of the
+ * server's music, `saved` their saves alone. Without it, their `libraryIncludesServerMusic` decides.
+ */
+export const LibraryShow = z.enum(['everything', 'saved'])
+export type LibraryShow = z.infer<typeof LibraryShow>
+
+/** Query of `GET /library/albums`, `/library/artists` and `/library/tracks`: `LibraryQuery`, and what to show. */
+export const LibraryListQuery = LibraryQuery.extend({ show: LibraryShow.optional() })
+export type LibraryListQuery = z.infer<typeof LibraryListQuery>
 
 /**
  * Orders of `GET /library/items`, the Library's All: `played` (the default) puts what the
@@ -501,6 +512,10 @@ export const LibraryItemsQuery = PageQuery.extend({
   genre: z.string().min(1).optional(),
 })
 export type LibraryItemsQuery = z.infer<typeof LibraryItemsQuery>
+
+/** `LibraryItemsQuery`, and what to show: the query a signed-in user's own `GET /library/items` takes. */
+export const LibraryItemListQuery = LibraryItemsQuery.extend({ show: LibraryShow.optional() })
+export type LibraryItemListQuery = z.infer<typeof LibraryItemListQuery>
 
 /** An item of `GET /library/genres`, sorted by name. */
 export const GenreSummary = z.object({ name: z.string(), albumCount: z.number().int() })

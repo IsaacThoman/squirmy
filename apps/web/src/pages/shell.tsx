@@ -85,7 +85,7 @@ export function ShellPage() {
     const timer = setTimeout(preload, 2000)
     return () => clearTimeout(timer)
   }, [])
-  usePrefetchStartPages()
+  usePrefetchStartPages(user.id, isExternal)
 
   return (
     <>

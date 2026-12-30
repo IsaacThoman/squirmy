@@ -3,6 +3,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readLibraryShow, writeLibraryShow } from '@/api/queries'
 import { AppRoutes } from '@/App'
 import { album, albumDetail, libraryAlbums, libraryArtists, libraryTracks, mixSummaries, personalHome, playlistSummaries, searchFixtures, summary } from '@/fixtures/catalog'
 import { currentUser } from '@/fixtures/server'
@@ -34,6 +35,8 @@ const rowTitles = (list: HTMLElement) => within(list).getAllByRole('listitem').m
 
 beforeEach(() => {
   localStorage.clear()
+  // Chosen already, so a page asks only for its own lists.
+  writeLibraryShow(currentUser.id, 'saved')
   // jsdom lays nothing out, so the virtual lists would show no rows: every box is a screen's size.
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1024)
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(900)
@@ -396,7 +399,7 @@ describe('Library', () => {
       await userEvent.click(filters().getByRole('link', { name: 'Albums' }))
       await userEvent.type(search(), 'blue')
       expect(await screen.findByRole('heading', { name: 'Nothing found' })).toBeInTheDocument()
-      expect(api.search.library).toHaveBeenLastCalledWith({ q: 'blue', limit: 50 }, expect.anything())
+      expect(api.search.library).toHaveBeenLastCalledWith({ q: 'blue', limit: 50, show: 'saved' }, expect.anything())
       expect(api.search.find).not.toHaveBeenCalled()
     })
 
@@ -422,7 +425,7 @@ describe('Library', () => {
       api.search.library.mockReturnValue(new Promise<never>(() => {}))
       await userEvent.type(search(), 'z')
       expect(previous.closest('[inert]')).not.toBeNull()
-      await waitFor(() => expect(api.search.library).toHaveBeenLastCalledWith({ q: 'bluez', limit: 50 }, expect.anything()))
+      await waitFor(() => expect(api.search.library).toHaveBeenLastCalledWith({ q: 'bluez', limit: 50, show: 'saved' }, expect.anything()))
       expect(previous.closest('[inert]')).not.toBeNull()
       await userEvent.keyboard('{Backspace}')
       await waitFor(() => expect(main().getByRole('link', { name: 'Blue Hour' }).closest('[inert]')).toBeNull())
@@ -441,7 +444,7 @@ describe('Library', () => {
       const { api } = await renderLibrary('/library?filter=albums')
       await main().findByRole('list', { name: 'Albums' })
       await userEvent.type(screen.getByRole('searchbox', { name: 'Find in your library' }), 'blue')
-      await waitFor(() => expect(api.search.library).toHaveBeenLastCalledWith({ q: 'blue', limit: 50 }, expect.anything()))
+      await waitFor(() => expect(api.search.library).toHaveBeenLastCalledWith({ q: 'blue', limit: 50, show: 'saved' }, expect.anything()))
       await waitFor(() => expect(titles(main().getByRole('list', { name: 'Albums' }))).toEqual(['Blue Hour']))
       // Matches come best first, whatever the sort.
       expect(screen.queryByRole('combobox', { name: 'Sort by' })).toBeNull()
@@ -451,7 +454,7 @@ describe('Library', () => {
       const { api } = await renderLibrary('/library?filter=albums&genre=Dream%20Pop')
       await main().findByRole('list', { name: 'Albums' })
       await userEvent.type(search(), 'blue')
-      await waitFor(() => expect(api.search.library).toHaveBeenLastCalledWith({ q: 'blue', limit: 50, genre: 'Dream Pop' }, expect.anything()))
+      await waitFor(() => expect(api.search.library).toHaveBeenLastCalledWith({ q: 'blue', limit: 50, genre: 'Dream Pop', show: 'saved' }, expect.anything()))
       expect(screen.getByText('Dream Pop')).toBeInTheDocument()
     })
 
@@ -821,21 +824,61 @@ describe('saved mixes in Library', () => {
     expect(within(option).getByText(firstArtist!.name)).toHaveClass('text-muted-foreground')
   })
 
-  it('shows a hint pointing to Home and Library settings when the library only has empty Liked Songs while the server has music', async () => {
-    const fake = fakeServices()
-    fake.api.catalog.items.mockResolvedValue({ items: [{ kind: 'liked', playedAt: null, pinned: false }], nextCursor: null })
-    fake.api.userdata.likes.mockResolvedValue({ items: [], nextCursor: null })
-    fake.api.catalog.collectionAlbums.mockResolvedValue({ items: [libraryAlbums[0]!], nextCursor: null })
+  describe('Everything and Saved', () => {
+    beforeEach(() => localStorage.clear())
+    const shows = () => within(main().getByRole('radiogroup', { name: 'Show' }))
+    const chosen = () => shows().getAllByRole('radio').filter(radio => radio.getAttribute('aria-checked') === 'true').map(radio => radio.textContent)
+    const nothingSaved = (fake: ReturnType<typeof fakeServices>) => {
+      const none = async (query?: { show?: string }) => ({ items: query?.show === 'saved' ? [] : libraryAlbums, nextCursor: null })
+      fake.api.catalog.albums.mockImplementation(none as never)
+      fake.api.catalog.artists.mockResolvedValue({ items: [], nextCursor: null })
+      fake.api.catalog.tracks.mockResolvedValue({ items: [], nextCursor: null })
+      return fake
+    }
 
-    await renderLibrary('/library', fake)
-    const note = await main().findByRole('note')
-    expect(note).toHaveTextContent('Your library only shows music you save')
-    expect(within(note).getByRole('link', { name: /Home → New on this server/ })).toHaveAttribute('href', '/')
-    expect(within(note).getByRole('link', { name: 'On this server' })).toHaveAttribute('href', '/collection')
+    it('opens on what the user saved, and switches to everything on the server without touching the setting', async () => {
+      const fake = await renderLibrary('/library')
+      await main().findByRole('list', { name: 'Library' })
+      expect(chosen()).toEqual(['Saved'])
+      expect(fake.api.catalog.items).toHaveBeenLastCalledWith(expect.objectContaining({ show: 'saved' }))
 
-    await userEvent.click(within(note).getByRole('link', { name: 'Library settings' }))
-    const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByLabelText('Show all of this server’s music in your library')).toBeInTheDocument()
+      await userEvent.click(shows().getByRole('radio', { name: 'Everything' }))
+      expect(chosen()).toEqual(['Everything'])
+      await waitFor(() => expect(fake.api.catalog.items).toHaveBeenLastCalledWith(expect.objectContaining({ show: 'everything' })))
+      await userEvent.type(search(), 'glass')
+      await waitFor(() => expect(fake.api.search.library).toHaveBeenLastCalledWith(expect.objectContaining({ show: 'everything' }), expect.anything()))
+      expect(fake.api.userdata.updateSettings).not.toHaveBeenCalled()
+    })
+
+    it('opens an account that has saved nothing on everything, and stays there after its first save', async () => {
+      const fake = nothingSaved(fakeServices())
+      await renderLibrary('/library?filter=albums', fake)
+      await main().findByRole('list', { name: 'Albums' })
+      expect(chosen()).toEqual(['Everything'])
+      expect(readLibraryShow(currentUser.id)).toBe('everything')
+    })
+
+    it('keeps the choice made here over the default', async () => {
+      writeLibraryShow(currentUser.id, 'saved')
+      const fake = nothingSaved(fakeServices())
+      await renderLibrary('/library?filter=albums', fake)
+      expect(await main().findByText('No albums yet')).toBeInTheDocument()
+      expect(chosen()).toEqual(['Saved'])
+
+      const note = await main().findByRole('note')
+      expect(note).toHaveTextContent('This server has music you haven’t saved.')
+      await userEvent.click(within(note).getByRole('button', { name: 'Show everything' }))
+      expect(await main().findByRole('list', { name: 'Albums' })).toBeInTheDocument()
+      expect(readLibraryShow(currentUser.id)).toBe('everything')
+    })
+
+    it('has no switch where it changes nothing: playlists, mixes and the server’s own page', async () => {
+      await renderLibrary('/library?filter=playlists')
+      await main().findByRole('list', { name: 'Playlists' })
+      expect(main().queryByRole('radiogroup', { name: 'Show' })).toBeNull()
+      await userEvent.click(filters().getByRole('link', { name: 'Albums' }))
+      expect(await main().findByRole('radiogroup', { name: 'Show' })).toBeInTheDocument()
+    })
   })
 
   it('hides the server music hint when the server collection itself has no music', async () => {

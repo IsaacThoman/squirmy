@@ -311,7 +311,7 @@ export function SettingsDialog({
                       <Row
                         htmlFor="library-server-music"
                         label="Show all of this server’s music in your library"
-                        description="Adds every album on this server to your library, as well as what you heart. Turn it off to keep your library to your own picks."
+                        description="Adds every album on this server to your library here, on your phone, in other apps and in mixes. Turn it off to keep your library to your own picks."
                       >
                         <Switch
                           id="library-server-music"

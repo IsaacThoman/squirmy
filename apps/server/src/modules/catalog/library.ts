@@ -21,7 +21,7 @@
  * index. Tracks by year sort the library's files and so read all of them. Each query
  * returns ids and cursor keys; the summary builders hydrate them.
  */
-import type { AlbumPage, ArtistPage, GenrePage, GenreSummary, LibraryQuery, LibrarySort, PageQuery, TrackPage } from '@squirmy/contracts'
+import type { AlbumPage, ArtistPage, GenrePage, GenreSummary, LibraryListQuery, LibraryShow, LibrarySort, PageQuery, TrackPage } from '@squirmy/contracts'
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { collectionCounts, collectionFile } from './availability.js'
@@ -62,24 +62,24 @@ const SMALL_LIBRARY = 2000
 const withSaves = (userId: Members, query: (userId: string) => SQL): SQL => (userId ? sql`union all ${query(userId)}` : sql``)
 
 /** Ids of the albums linked to a collection file, when the collection counts (duplicates possible). */
-function collectionAlbumIds(userId: Members): SQL {
+function collectionAlbumIds(userId: Members, show?: LibraryShow): SQL {
   return sql`
     select collected.album_id from media_files collected
-    where collected.album_id is not null and ${collectionFile('collected')} and ${collectionCounts(userId)}`
+    where collected.album_id is not null and ${collectionFile('collected')} and ${collectionCounts(userId, show)}`
 }
 
 /** Ids of the albums in the library: saved, or linked to a collection file that counts (duplicates possible). */
-export function libraryAlbumIds(userId: Members): SQL {
+export function libraryAlbumIds(userId: Members, show?: LibraryShow): SQL {
   return sql`
-    ${collectionAlbumIds(userId)}
+    ${collectionAlbumIds(userId, show)}
     ${withSaves(userId, (user) => sql`select saved.entity_id from likes saved where saved.user_id = ${user} and saved.entity_type = 'album'`)}`
 }
 
 /** Ids of the recordings in the library, by decision 10's three ways in (duplicates possible). */
-function libraryRecordingIds(userId: Members): SQL {
+function libraryRecordingIds(userId: Members, show?: LibraryShow): SQL {
   return sql`
     select collected.recording_id from media_files collected
-    where collected.recording_id is not null and ${collectionFile('collected')} and ${collectionCounts(userId)}
+    where collected.recording_id is not null and ${collectionFile('collected')} and ${collectionCounts(userId, show)}
     ${withSaves(userId, (user) => sql`
       select saved.entity_id from likes saved where saved.user_id = ${user} and saved.entity_type = 'recording'
       union all
@@ -93,10 +93,10 @@ function libraryRecordingIds(userId: Members): SQL {
  * union so the planner probes the indexes row by row: an OR of two EXISTS is planned as
  * hashed subplans that read every collection file before the first row.
  */
-export function albumIsMember(album: string, userId: Members): SQL {
+export function albumIsMember(album: string, userId: Members, show?: LibraryShow): SQL {
   return sql`exists (
     select 1 from media_files collected
-    where collected.album_id = ${sql.raw(album)} and ${collectionFile('collected')} and ${collectionCounts(userId)}
+    where collected.album_id = ${sql.raw(album)} and ${collectionFile('collected')} and ${collectionCounts(userId, show)}
     ${withSaves(userId, (user) => sql`
       select 1 from likes saved where saved.user_id = ${user} and saved.entity_type = 'album' and saved.entity_id = ${sql.raw(album)}`)}
   )`
@@ -107,20 +107,20 @@ export function albumIsMember(album: string, userId: Members): SQL {
  * the collection counts. A saved album or a liked song does not bring its artists in. See
  * `albumIsMember` for the shape.
  */
-export function artistIsMember(artist: string, userId: Members): SQL {
+export function artistIsMember(artist: string, userId: Members, show?: LibraryShow): SQL {
   return sql`exists (
     select 1 from album_artists aa join media_files collected on collected.album_id = aa.album_id
-    where aa.artist_id = ${sql.raw(artist)} and ${collectionFile('collected')} and ${collectionCounts(userId)}
+    where aa.artist_id = ${sql.raw(artist)} and ${collectionFile('collected')} and ${collectionCounts(userId, show)}
     ${withSaves(userId, (user) => sql`
       select 1 from likes own where own.user_id = ${user} and own.entity_type = 'artist' and own.entity_id = ${sql.raw(artist)}`)}
   )`
 }
 
 /** Condition: the recording (expression) is in the library; see `albumIsMember`. */
-export function recordingIsMember(recording: string, userId: Members): SQL {
+export function recordingIsMember(recording: string, userId: Members, show?: LibraryShow): SQL {
   return sql`exists (
     select 1 from media_files collected
-    where collected.recording_id = ${sql.raw(recording)} and ${collectionFile('collected')} and ${collectionCounts(userId)}
+    where collected.recording_id = ${sql.raw(recording)} and ${collectionFile('collected')} and ${collectionCounts(userId, show)}
     ${withSaves(userId, (user) => sql`
       select 1 from likes saved where saved.user_id = ${user} and saved.entity_type = 'recording' and saved.entity_id = ${sql.raw(recording)}
       union all
@@ -131,7 +131,7 @@ export function recordingIsMember(recording: string, userId: Members): SQL {
 }
 
 /** The query behind `libraryShape`: counts members up to the threshold, each source on its own index. Exported for EXPLAIN in tests. */
-export function libraryShapeQuery(userId: Members, kind: 'albums' | 'tracks'): SQL {
+export function libraryShapeQuery(userId: Members, kind: 'albums' | 'tracks', show?: LibraryShow): SQL {
   const column = sql.raw(kind === 'albums' ? 'album_id' : 'recording_id')
   const saves = (user: string) => kind === 'albums'
     ? sql`(select saved.entity_id from likes saved where saved.user_id = ${user} and saved.entity_type = 'album' limit ${SMALL_LIBRARY})`
@@ -143,15 +143,15 @@ export function libraryShapeQuery(userId: Members, kind: 'albums' | 'tracks'): S
   return sql`
     select count(*)::int as count from (
       (select distinct collected.${column} from media_files collected
-      where collected.${column} is not null and ${collectionFile('collected')} and ${collectionCounts(userId)}
+      where collected.${column} is not null and ${collectionFile('collected')} and ${collectionCounts(userId, show)}
       order by collected.${column} limit ${SMALL_LIBRARY})
       ${withSaves(userId, saves)}
     ) members`
 }
 
 /** Whether the library lists its albums or tracks from the members or from the catalog's index. */
-export async function libraryShape(userId: Members, kind: 'albums' | 'tracks'): Promise<'small' | 'large'> {
-  const [row] = await db.execute<{ count: number }>(libraryShapeQuery(userId, kind))
+export async function libraryShape(userId: Members, kind: 'albums' | 'tracks', show?: LibraryShow): Promise<'small' | 'large'> {
+  const [row] = await db.execute<{ count: number }>(libraryShapeQuery(userId, kind, show))
   return row!.count < SMALL_LIBRARY ? 'small' : 'large'
 }
 
@@ -172,12 +172,12 @@ export function genreSelectivityQuery(kind: 'albums' | 'tracks', genre: string):
 }
 
 /** Chooses `'genre'` when a genre filter is selective enough to drive from `albums_genres_lower_gin`, else the library's own shape. */
-export async function libraryListShape(userId: Members, kind: 'albums' | 'tracks', sort: LibrarySort, genre?: string): Promise<LibraryShape> {
+export async function libraryListShape(userId: Members, kind: 'albums' | 'tracks', sort: LibrarySort, genre?: string, show?: LibraryShow): Promise<LibraryShape> {
   if (genre) {
     const [row] = await db.execute<{ count: number }>(genreSelectivityQuery(kind, genre))
     if (row!.count < SMALL_LIBRARY) return 'genre'
   }
-  return sort === 'recent' ? 'large' : libraryShape(userId, kind)
+  return sort === 'recent' ? 'large' : libraryShape(userId, kind, show)
 }
 
 /** Newest first, ties by id: the order of `recent`, by when each item entered the library. */
@@ -240,13 +240,13 @@ export function neverPlayed(type: 'album' | 'artist' | 'playlist' | 'liked', ent
  * `created_at`, whichever is later; each branch below keeps only the albums whose time it
  * holds (the collection on a tie), so every album appears once.
  */
-export function libraryAlbumsQuery(userId: Members, query: LibraryQuery, shape: LibraryShape, branch: AlbumBranch = {}): SQL {
+export function libraryAlbumsQuery(userId: Members, query: LibraryListQuery, shape: LibraryShape, branch: AlbumBranch = {}): SQL {
   const ordering = { ...albumOrderings[query.sort], name: branch.name ?? albumOrderings[query.sort].name }
   const genre = hasGenre('a', query.genre)
   const limit = query.limit + 1
   if (query.sort === 'recent') {
     const unplayed = (album: string) => (branch.unplayed && userId ? neverPlayed('album', album, userId) : sql`true`)
-    const counts = collectionCounts(userId)
+    const counts = collectionCounts(userId, query.show)
     if (shape === 'genre' && query.genre) {
       return sql`
         with matched as materialized (
@@ -306,10 +306,10 @@ export function libraryAlbumsQuery(userId: Members, query: LibraryQuery, shape: 
       )
       select a.id, ${cursorKeys(ordering)}
       from matched m join albums a on a.id = m.id
-      where ${albumIsMember('a.id', userId)} and ${after(ordering, query.cursor)}
+      where ${albumIsMember('a.id', userId, query.show)} and ${after(ordering, query.cursor)}
       order by ${orderBy(ordering)} limit ${limit}`
   }
-  const member = shape === 'small' ? sql`a.id = any(array(${libraryAlbumIds(userId)}))` : albumIsMember('a.id', userId)
+  const member = shape === 'small' ? sql`a.id = any(array(${libraryAlbumIds(userId, query.show)}))` : albumIsMember('a.id', userId, query.show)
   return sql`
     select a.id, ${cursorKeys(ordering)}
     from albums a
@@ -318,8 +318,8 @@ export function libraryAlbumsQuery(userId: Members, query: LibraryQuery, shape: 
 }
 
 /** One page of the library's albums (with null, the server's albums). */
-export async function listLibraryAlbums(userId: Members, query: LibraryQuery): Promise<AlbumPage> {
-  const shape = await libraryListShape(userId, 'albums', query.sort, query.genre)
+export async function listLibraryAlbums(userId: Members, query: LibraryListQuery): Promise<AlbumPage> {
+  const shape = await libraryListShape(userId, 'albums', query.sort, query.genre, query.show)
   const rows = await db.execute<IdRow>(libraryAlbumsQuery(userId, query, shape))
   const ids = rows.slice(0, query.limit).map((row) => row.id)
   return toPage(albumOrderings[query.sort], rows, query.limit, await albumSummaries(ids))
@@ -393,7 +393,7 @@ function recordingHasGenre(recording: string, genre: string | undefined): SQL {
  * `year` places each library track by its newest present file (any source), so a saved
  * track whose file has not arrived yet has no album to sort by and waits for it.
  */
-export function libraryTracksQuery(userId: Members, query: LibraryQuery, shape: LibraryShape): SQL {
+export function libraryTracksQuery(userId: Members, query: LibraryListQuery, shape: LibraryShape): SQL {
   const ordering = trackOrderings[query.sort]
   const limit = query.limit + 1
   const genreRecsCte = (genre: string) => sql`
@@ -421,10 +421,10 @@ export function libraryTracksQuery(userId: Members, query: LibraryQuery, shape: 
             select 1 from media_files newer
             where newer.recording_id = f.recording_id and (newer.missing_since is null or newer.remote) and (newer.added_at, newer.id) > (f.added_at, f.id)
           )
-          and ${recordingIsMember('f.recording_id', userId)} and ${after(ordering, query.cursor)}
+          and ${recordingIsMember('f.recording_id', userId, query.show)} and ${after(ordering, query.cursor)}
         order by ${orderBy(ordering)} limit ${limit}`
     }
-    const member = shape === 'small' ? sql`f.recording_id = any(array(${libraryRecordingIds(userId)}))` : recordingIsMember('f.recording_id', userId)
+    const member = shape === 'small' ? sql`f.recording_id = any(array(${libraryRecordingIds(userId, query.show)}))` : recordingIsMember('f.recording_id', userId, query.show)
     return sql`
       select f.recording_id as id, f.album_id as "albumId", ${cursorKeys(ordering)}
       from media_files f join albums a on a.id = f.album_id
@@ -451,7 +451,7 @@ export function libraryTracksQuery(userId: Members, query: LibraryQuery, shape: 
         where ${after(ordering, query.cursor)}
         order by ${orderBy(ordering)} limit ${limit}`
     }
-    const counts = collectionCounts(userId)
+    const counts = collectionCounts(userId, query.show)
     return sql`
       with ${genreRecsCte(query.genre)}
       select m.id, m."albumId", ${cursorKeys(ordering)}
@@ -481,7 +481,7 @@ export function libraryTracksQuery(userId: Members, query: LibraryQuery, shape: 
   }
   if (query.sort === 'recent' && !userId) return collectionTracksByRecency(query)
   if (query.sort === 'recent' && userId) {
-    const counts = collectionCounts(userId)
+    const counts = collectionCounts(userId, query.show)
     const collection = byRecencyInTrackOrder(ordering.name, 'f.added_at', 'f.rel_path', 'f.recording_id')
     // A song saved on its own has no place on an album: it sorts before any path.
     const ownSaves = byRecencyInTrackOrder(ordering.name, 's.created_at', "(''::text)", 's.entity_id')
@@ -559,10 +559,10 @@ export function libraryTracksQuery(userId: Members, query: LibraryQuery, shape: 
       select r.id, null::uuid as "albumId", ${cursorKeys(ordering)}
       from genre_recs gr
       join recordings r on r.id = gr.id
-      where ${recordingIsMember('r.id', userId)} and ${after(ordering, query.cursor)}
+      where ${recordingIsMember('r.id', userId, query.show)} and ${after(ordering, query.cursor)}
       order by ${orderBy(ordering)} limit ${limit}`
   }
-  const member = shape === 'small' ? sql`r.id = any(array(${libraryRecordingIds(userId)}))` : recordingIsMember('r.id', userId)
+  const member = shape === 'small' ? sql`r.id = any(array(${libraryRecordingIds(userId, query.show)}))` : recordingIsMember('r.id', userId, query.show)
   return sql`
     select r.id, null::uuid as "albumId", ${cursorKeys(ordering)}
     from recordings r
@@ -574,7 +574,7 @@ export function libraryTracksQuery(userId: Members, query: LibraryQuery, shape: 
  * The server's songs by `recent`: the collection branch of `libraryTracksQuery` alone, each
  * song at its newest collection file.
  */
-function collectionTracksByRecency(query: LibraryQuery): SQL {
+function collectionTracksByRecency(query: LibraryListQuery): SQL {
   const ordering = trackOrderings.recent
   const collection = byRecencyInTrackOrder(ordering.name, 'f.added_at', 'f.rel_path', 'f.recording_id')
   return sql`
@@ -595,11 +595,11 @@ function collectionTracksByRecency(query: LibraryQuery): SQL {
  * viewer. Sorted by `recent` or `year`, each track is shown in the album that placed it
  * (see `libraryTracksQuery`); otherwise the summary builder picks the album.
  */
-export async function listLibraryTracks(userId: Members, query: LibraryQuery, viewerId?: string): Promise<TrackPage> {
+export async function listLibraryTracks(userId: Members, query: LibraryListQuery, viewerId?: string): Promise<TrackPage> {
   const viewer = viewerId ?? userId
   if (!viewer) throw new Error('The server\'s songs are summarized for a viewer')
   const ordering = trackOrderings[query.sort]
-  const shape = await libraryListShape(userId, 'tracks', query.sort, query.genre)
+  const shape = await libraryListShape(userId, 'tracks', query.sort, query.genre, query.show)
   const rows = await db.execute<IdRow & { albumId: string | null }>(libraryTracksQuery(userId, query, shape))
   const refs = rows.slice(0, query.limit).map((row) => ({ id: row.id, albumId: row.albumId }))
   return toPage(ordering, rows, query.limit, await trackSummaries(viewer, refs))
@@ -610,9 +610,9 @@ export async function listLibraryTracks(userId: Members, query: LibraryQuery, vi
  * those credited on a collection album when the collection counts. For a `small` library,
  * read as a set rather than probed per artist (`artistIsMember`).
  */
-export function libraryArtistIds(userId: Members): SQL {
+export function libraryArtistIds(userId: Members, show?: LibraryShow): SQL {
   return sql`
-    select aa.artist_id from album_artists aa where aa.album_id = any(array(${collectionAlbumIds(userId)}))
+    select aa.artist_id from album_artists aa where aa.album_id = any(array(${collectionAlbumIds(userId, show)}))
     ${withSaves(userId, (user) => sql`select own.entity_id from likes own where own.user_id = ${user} and own.entity_type = 'artist'`)}`
 }
 
@@ -625,8 +625,8 @@ const artistOrdering: Ordering = {
 }
 
 /** The query behind `GET /library/artists`, returning `limit + 1` rows. Exported for EXPLAIN in tests. */
-export function libraryArtistsQuery(userId: Members, query: PageQuery, shape: LibraryShape): SQL {
-  const member = shape === 'small' ? sql`ar.id = any(array(${libraryArtistIds(userId)}))` : artistIsMember('ar.id', userId)
+export function libraryArtistsQuery(userId: Members, query: PageQuery & { show?: LibraryShow }, shape: LibraryShape): SQL {
+  const member = shape === 'small' ? sql`ar.id = any(array(${libraryArtistIds(userId, query.show)}))` : artistIsMember('ar.id', userId, query.show)
   return sql`
     select ar.id, ${cursorKeys(artistOrdering)}
     from artists ar
@@ -642,8 +642,8 @@ export function libraryArtistsQuery(userId: Members, query: PageQuery, shape: Li
  * this one order and no genre filter. Saving an album or liking a song does not add its
  * artists, and artists only featured on a track are never library artists.
  */
-export async function listLibraryArtists(userId: Members, query: PageQuery, viewerId: string | null = userId): Promise<ArtistPage> {
-  const rows = await db.execute<IdRow>(libraryArtistsQuery(userId, query, await libraryShape(userId, 'albums')))
+export async function listLibraryArtists(userId: Members, query: PageQuery & { show?: LibraryShow }, viewerId: string | null = userId): Promise<ArtistPage> {
+  const rows = await db.execute<IdRow>(libraryArtistsQuery(userId, query, await libraryShape(userId, 'albums', query.show)))
   return toPage(artistOrdering, rows, query.limit, await artistSummaries(rows.slice(0, query.limit).map((row) => row.id), viewerId))
 }
 

@@ -2,7 +2,7 @@ import { entityIds } from '@squirmy/client-core'
 import type { AlbumSummary, ArtistSummary } from '@squirmy/contracts'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef } from 'react'
-import { albumQuery, artistQuery, homeQuery, libraryListQuery } from './queries'
+import { albumQuery, artistQuery, homeQuery, libraryListQuery, libraryStartQuery, readLibraryShow } from './queries'
 import { useApi } from './services'
 
 /**
@@ -55,17 +55,20 @@ export function usePrefetch(target: PrefetchTarget): PrefetchHandlers {
 }
 
 /** After sign-in, the pages people open first: Home is on screen already, the library is next. */
-export function usePrefetchStartPages() {
+export function usePrefetchStartPages(userId: string, isExternal: boolean) {
   const api = useApi()
   const client = useQueryClient()
   useEffect(() => {
     // After the first screen has its data, so these do not compete with it.
     const timer = setTimeout(() => {
       void client.prefetchQuery(homeQuery(api))
-      void client.prefetchInfiniteQuery(libraryListQuery(api, 'items', { sort: 'played' }))
+      void (async () => {
+        const show = isExternal ? undefined : readLibraryShow(userId) ?? (await client.fetchQuery(libraryStartQuery(api))).show
+        await client.prefetchInfiniteQuery(libraryListQuery(api, 'items', { sort: 'played', show }))
+      })().catch(() => {}) // The page asks for itself, and says what went wrong.
     }, 1500)
     return () => clearTimeout(timer)
-  }, [api, client])
+  }, [api, client, userId, isExternal])
 }
 
 const MAX_DEPTH = 6

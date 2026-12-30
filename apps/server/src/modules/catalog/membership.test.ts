@@ -1,4 +1,4 @@
-import { AlbumDetail, AlbumPage, ArtistDetail, ArtistPage, GenrePage, HomeResponse, LibraryItemPage, TrackPage, TrackSummariesResponse, UnlikeResponse } from '@squirmy/contracts'
+import { AlbumDetail, AlbumPage, ArtistDetail, ArtistPage, GenrePage, HomeResponse, LibraryItemPage, SearchResponse, TrackPage, TrackSummariesResponse, UnlikeResponse } from '@squirmy/contracts'
 import { eq, inArray } from 'drizzle-orm'
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -96,6 +96,40 @@ describe('library membership', () => {
     expect(detail).toMatchObject({ availability: 'full', library: null })
     expect(detail.discs[0]!.tracks.every((track) => track.availability === 'server' && track.inLibrary === false)).toBe(true)
     expect(body(await get(owner, `/artists/${played.artist.id}`), ArtistDetail).inLibrary).toBe(false)
+  })
+
+  it('lists everything or only the saves when asked, whatever the setting', async () => {
+    const shared = await createAlbum({ title: 'Shared Shelf', owned: true })
+    const wanted = await createAlbum({ title: 'Wanted Shelf' })
+    for (const user of [owner, fresh]) {
+      await save(user, 'album', wanted.albumId)
+      await save(user, 'artist', wanted.artist.id)
+      for (const sort of ['recent', 'title', 'artist', 'year']) {
+        const albumsOf = async (show: string) => ids(await walk(user, `/library/albums?sort=${sort}&show=${show}`, AlbumPage, 1)).sort()
+        expect(await albumsOf('everything')).toEqual([shared.albumId, wanted.albumId].sort())
+        expect(await albumsOf('saved')).toEqual([wanted.albumId])
+        const tracksOf = async (show: string) => ids(await walk(user, `/library/tracks?sort=${sort}&show=${show}`, TrackPage, 2)).sort()
+        expect(await tracksOf('everything')).toEqual(shared.tracks.map((track) => track.recordingId).sort())
+        expect(await tracksOf('saved')).toEqual([])
+      }
+      for (const sort of ['played', 'recent', 'title', 'artist', 'year']) {
+        const itemsOf = async (show: string) => (await walk(user, `/library/items?sort=${sort}&show=${show}`, LibraryItemPage, 1))
+          .flatMap((item) => item.kind === 'album' ? [item.album.id] : item.kind === 'artist' ? [item.artist.id] : []).sort()
+        expect(await itemsOf('everything')).toEqual([shared.albumId, shared.artist.id, wanted.albumId, wanted.artist.id].sort())
+        expect(await itemsOf('saved')).toEqual([wanted.albumId, wanted.artist.id].sort())
+      }
+      const artistsOf = async (show: string) => ids(await walk(user, `/library/artists?show=${show}`, ArtistPage, 1)).sort()
+      expect(await artistsOf('everything')).toEqual([shared.artist.id, wanted.artist.id].sort())
+      expect(await artistsOf('saved')).toEqual([wanted.artist.id])
+      const found = async (show: string) => ids(body(await get(user, `/search?q=shelf&catalog=false&show=${show}`), SearchResponse).library.albums).sort()
+      expect(await found('everything')).toEqual([shared.albumId, wanted.albumId].sort())
+      expect(await found('saved')).toEqual([wanted.albumId])
+    }
+    // Asking changes nothing: without `show`, the setting still decides.
+    expect((await albumIds(owner)).sort()).toEqual([shared.albumId, wanted.albumId].sort())
+    expect(await albumIds(fresh)).toEqual([wanted.albumId])
+    // The server's own lists take no such choice.
+    expect(ids(body(await get(fresh, '/collection/albums?show=saved'), AlbumPage).items)).toEqual([shared.albumId])
   })
 
   it('puts a saved album without files first in the saver\'s library only', async () => {
