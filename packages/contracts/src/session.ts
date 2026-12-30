@@ -85,6 +85,13 @@ export const QueueEntry = z.object({
    * rather than from the context.
    */
   autoplay: z.literal(true).optional(),
+  /**
+   * A context entry placed in `playedInCycle` without being heard: before `startIndex` or
+   * `continueFrom`, jumped past in `queue`, or moved behind by `shuffleOff`. Only ever
+   * present in `playedInCycle`, so `setShuffle` can distinguish bypassed entries from heard
+   * ones independently of `history`.
+   */
+  skipped: z.literal(true).optional(),
 })
 export type QueueEntry = z.infer<typeof QueueEntry>
 
@@ -297,8 +304,12 @@ export type QueueListName = z.infer<typeof QueueListName>
 export const QueueMoveList = z.enum(['manual', 'queue', 'autoplayQueue'])
 export type QueueMoveList = z.infer<typeof QueueMoveList>
 
-/** An entry the client already holds, by id. */
-export const QueueEntryRef = z.object({ ref: z.string() })
+/**
+ * An entry the client already holds, by id. `skipped` is present only when the entry
+ * gains (`true`) or loses (`false`) its `skipped` mark in this slot, keeping large
+ * forward skips, rewinds and shuffle toggles incremental instead of inlining entries.
+ */
+export const QueueEntryRef = z.object({ ref: z.string(), skipped: z.boolean().optional() })
 export type QueueEntryRef = z.infer<typeof QueueEntryRef>
 
 /** An item a queue operation inserts: an entry or a ref for the entry lists, an id for `playOrder`. */
@@ -417,10 +428,10 @@ const continueFrom = z.object({
  *   nothing with nothing to step back to (a swipe on the mini-player, which shows the song
  *   it goes back to).
  * - `setShuffle`: on shuffles the context's entries still to come with `seed`: those of
- *   `queue`, and those behind the current one that were skipped rather than played (not in
- *   `history`). `manual` keeps its order. The context order is kept in `playOrder`. Off
- *   restores that order around the current entry: entries that come before it go behind
- *   it, unplayed, and the rest stay in `queue`.
+ *   `queue`, and those behind the current one that were skipped rather than played (marked
+ *   `skipped` in `playedInCycle`). `manual` keeps its order. The context order is kept in
+ *   `playOrder`. Off restores that order around the current entry: entries that come before
+ *   it go behind it, unplayed, and the rest stay in `queue`.
  * - `playTracks`: replace the context with `tracks` and start playing; `manual` is kept, so
  *   what the user queued plays right after the started track. `startIndex` indexes
  *   `tracks`; when omitted, the first track, or with shuffle the first of the shuffled

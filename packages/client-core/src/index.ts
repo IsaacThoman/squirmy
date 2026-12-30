@@ -3,7 +3,7 @@ import { startPlexLink as _startPlexLink, type PlexServerChoice } from './extern
 
 export * from './session/core.js'
 export { reduceSession } from './session/reducer.js'
-export { applyUndo, fresh as freshUndo, pushUndo, undoStepFor, type UndoStep } from './session/undo.js'
+export { applyUndo, fresh as freshUndo, pushUndo, undoStepFor, updateUndoStack, type UndoStep } from './session/undo.js'
 export * from './session/queue-ops.js'
 export * from './session/scope.js'
 export * from './session/sleep.js'

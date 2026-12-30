@@ -10,7 +10,7 @@ import {
   type Session, withoutSleepTimer,
 } from './core.js'
 import type { AckCallback, AckEvent, AckPayload, AckReply, SessionTransport } from './transport.js'
-import { applyUndo, fresh, pushUndo, undoStepFor, type UndoStep } from './undo.js'
+import { applyUndo, fresh, updateUndoStack, type UndoStep } from './undo.js'
 import { parseSessionCommand } from './validate.js'
 
 export type LocalSessionOptions = {
@@ -132,8 +132,8 @@ export class LocalSessionTransport implements SessionTransport {
     } else {
       next = reduceParsedSession(before, { command, commandId, now, deviceId: this.deviceId })
       if (next === before) return ack({ ok: true, version: this.version })
+      this.edits = updateUndoStack(this.edits, command, commandId, before, next, now)
       if (command.type === 'playTracks' || command.type === 'continueFrom') {
-        this.edits = []
         this.autoplayGeneration += 1
         this.autoplayInFlight = null
         this.autoplayExhaustedFor = undefined
@@ -151,8 +151,6 @@ export class LocalSessionTransport implements SessionTransport {
           }
         }
       }
-      const step = undoStepFor(command, commandId, before, next, now)
-      if (step) this.edits = pushUndo(this.edits, step)
     }
     const ended = command.type === 'trackEnded'
     const left = before.current?.id !== next.current?.id || ended || command.type === 'next'

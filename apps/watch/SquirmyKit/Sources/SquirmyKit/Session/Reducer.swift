@@ -282,7 +282,7 @@ private func apply(_ s: Session, _ command: AnySessionCommand, _ context: Reduce
       next.upcoming = upcoming
       next.shuffle = shuffle
       next.playOrder = shuffle ? entries.map(\.id) : []
-      next.playedInCycle = shuffle ? [] : Array(order[..<at])
+      next.playedInCycle = shuffle ? [] : order[..<at].map(markSkipped)
       next.autoplayQueue = []
       next.context = playContext
       return next
@@ -454,7 +454,7 @@ private func continueFrom(_ s: Session, tracks: [QueueSeed], index: Int, seed: I
     return base
   }
   base.upcoming = after
-  base.playedInCycle = Array(before.suffix(cycleLimit))
+  base.playedInCycle = before.suffix(cycleLimit).map(markSkipped)
   base.playOrder = []
   return base
 }
@@ -468,14 +468,18 @@ private func advance(_ s: Session, _ context: ReduceContext, _ reason: AdvanceRe
 
   if reason == .ended, s.repeat == .one, let current = s.current, current.isPlayable {
     // Under a fresh id, from the same list as before.
-    var again = current
+    let clean = clearSkipped(current)
+    var again = clean
     again.id = context.nextId()
     var next = s
     next.current = again
+    if let rank = s.playOrder.firstIndex(of: current.id) {
+      next.playOrder[rank] = again.id
+    }
     next.positionMs = 0
     next.anchorAt = now
     next.stalled = isPreparing(again)
-    next.queue.history.append(current)
+    next.queue.history.append(clean)
     if next.history.count > historyLimit { next.queue.history.removeFirst(next.history.count - historyLimit) }
     return next
   }
@@ -496,14 +500,13 @@ private func advance(_ s: Session, _ context: ReduceContext, _ reason: AdvanceRe
     return next
   }
   let queue: [QueueEntry] = []
-  let playOrder: [String] = []
 
   if s.repeat == .all {
     // The context comes round again; what was queued by hand is not part of it.
     let played = s.current.map { $0.isPlayable && !s.fromManual } == true ? s.playedInCycle + [s.current!] : s.playedInCycle
     let again = played.filter(\.isPlayable)
     let cycle = again.map { entry -> QueueEntry in
-      var copy = entry
+      var copy = clearSkipped(entry)
       copy.id = context.nextId()
       return copy
     }
@@ -523,7 +526,7 @@ private func advance(_ s: Session, _ context: ReduceContext, _ reason: AdvanceRe
     var next = startEntry(s, s.autoplayQueue[suggested], now, playing: playing, fromManual: false)
     next.manual = manual
     next.upcoming = queue
-    next.playOrder = playOrder
+    next.playOrder = []
     next.autoplayQueue = Array(s.autoplayQueue[(suggested + 1)...])
     return next
   }
@@ -532,7 +535,7 @@ private func advance(_ s: Session, _ context: ReduceContext, _ reason: AdvanceRe
   var next = s
   next.manual = manual
   next.upcoming = queue
-  next.playOrder = playOrder
+  // Stopping in place keeps the context. Shuffle off still needs the last song's rank.
   next.playing = false
   if isPreparing(current) { return next }
   next.positionMs = reason == .failed ? 0 : (current.durationMs > 0 ? Double(current.durationMs) : positionAt(s, now))
@@ -554,8 +557,8 @@ private func previous(_ s: Session, _ now: Double, _ restart: Bool, changed: ino
     return next
   }
   guard let index else { return s }
-  let entry = s.playedInCycle[index]
-  let back = s.current.flatMap { $0.isPlayable ? $0 : nil }
+  let entry = clearSkipped(s.playedInCycle[index])
+  let back = s.current.flatMap { $0.isPlayable ? clearSkipped($0) : nil }
   // The current entry goes back to the list it came from.
   let toManual = s.fromManual ? back : nil
   let toQueue = s.fromManual ? nil : back
@@ -584,11 +587,12 @@ private func jump(_ s: Session, _ entryId: String, _ now: Double) -> Session {
     return next
   }
   if let inPrevious = s.playedInCycle.firstIndex(where: { $0.id == entryId }) {
-    let entry = s.playedInCycle[inPrevious]
-    guard entry.isPlayable else { return s }
-    let back = s.current.flatMap { $0.isPlayable ? $0 : nil }
+    let raw = s.playedInCycle[inPrevious]
+    guard raw.isPlayable else { return s }
+    let entry = clearSkipped(raw)
+    let back = s.current.flatMap { $0.isPlayable ? clearSkipped($0) : nil }
     let toManual = s.fromManual ? back : nil
-    let toQueue = s.playedInCycle[(inPrevious + 1)...].filter(\.isPlayable) + (s.fromManual || back == nil ? [] : [back!])
+    let toQueue = s.playedInCycle[(inPrevious + 1)...].filter(\.isPlayable).map(clearSkipped) + (s.fromManual || back == nil ? [] : [back!])
     let returned = Set([entry.id] + toQueue.map(\.id))
     let existingOrder = s.shuffle ? Set(s.playOrder) : nil
     let missingFromOrder = existingOrder.map { order in toQueue.map(\.id).filter { !order.contains($0) } } ?? []
@@ -611,7 +615,7 @@ private func jump(_ s: Session, _ entryId: String, _ now: Double) -> Session {
   let entry = inQueue.map { s.upcoming[$0] } ?? inAutoplay.map { s.autoplayQueue[$0] }
   guard let entry, entry.isPlayable else { return s }
   let skipped = inQueue.map { Array(s.upcoming[..<$0]) } ?? s.upcoming
-  let passed = skipped.filter(\.isPlayable)
+  let passed = skipped.filter(\.isPlayable).map(markSkipped)
   var next = startEntry(s, entry, now, playing: true, fromManual: false)
   next.upcoming = inQueue.map { Array(s.upcoming[($0 + 1)...]) } ?? []
   if !passed.isEmpty { next.playedInCycle = Array((next.playedInCycle + passed).suffix(cycleLimit)) }
@@ -621,8 +625,7 @@ private func jump(_ s: Session, _ entryId: String, _ now: Double) -> Session {
 
 /// Shuffles what is still to come of the context: `queue`, and entries behind the current one skipped rather than heard.
 private func shuffleOn(_ s: Session, _ seed: Int) -> Session {
-  let heard = Set(s.history.map(\.id))
-  let unheard = s.playedInCycle.filter { $0.isPlayable && !heard.contains($0.id) }
+  let unheard = s.playedInCycle.filter { $0.isPlayable && $0.skipped == true }
   let pulled = Set(unheard.map(\.id))
   let current: [QueueEntry] = s.current.map { s.fromManual ? [] : [$0] } ?? []
   let order = (s.playedInCycle + current + s.upcoming).map(\.id)
@@ -630,7 +633,7 @@ private func shuffleOn(_ s: Session, _ seed: Int) -> Session {
   var next = s
   next.shuffle = true
   next.playOrder = order.filter { seen.insert($0).inserted }
-  next.upcoming = shuffleEntries(unheard + s.upcoming, seed: seed)
+  next.upcoming = shuffleEntries(unheard.map(clearSkipped) + s.upcoming, seed: seed)
   if !pulled.isEmpty { next.playedInCycle = s.playedInCycle.filter { !pulled.contains($0.id) } }
   return next
 }
@@ -656,12 +659,15 @@ private func shuffleOff(_ s: Session, _ context: ReduceContext) -> Session {
   func isBefore(_ entry: QueueEntry) -> Bool { (rank[entry.id] ?? rank.count) < at }
   // An entry coming back from behind may be in history, so it is queued under a fresh id.
   next.upcoming = collection.filter { !isBefore($0) }.map { entry in
-    guard fromBehind.contains(entry.id) else { return entry }
-    var copy = entry
-    copy.id = context.nextId()
-    return copy
+    var clean = clearSkipped(entry)
+    guard fromBehind.contains(entry.id) else { return clean }
+    clean.id = context.nextId()
+    return clean
   }
-  next.playedInCycle = Array((s.playedInCycle.filter { !ranked($0) } + collection.filter(isBefore)).suffix(cycleLimit))
+  let movedBefore = collection.filter(isBefore).map { entry in
+    fromBehind.contains(entry.id) ? entry : markSkipped(entry)
+  }
+  next.playedInCycle = Array((s.playedInCycle.filter { !ranked($0) } + movedBefore).suffix(cycleLimit))
   return next
 }
 
@@ -769,19 +775,34 @@ private func setBlockedTracks(_ s: Session, _ trackIds: [String], _ blocked: Boo
 
 /// Makes `entry` current. The entry it replaces goes to `history`, and behind it in `playedInCycle` unless queued by hand.
 private func startEntry(_ s: Session, _ entry: QueueEntry, _ now: Double, playing: Bool, fromManual: Bool) -> Session {
-  let finished = s.current.flatMap { $0.isPlayable ? $0 : nil }
+  let cleanEntry = clearSkipped(entry)
+  let finished = s.current.flatMap { $0.isPlayable ? clearSkipped($0) : nil }
   var next = s
-  next.current = entry
+  next.current = cleanEntry
   next.fromManual = fromManual
   next.playing = playing
   next.positionMs = 0
   next.anchorAt = now
-  next.stalled = isPreparing(entry)
+  next.stalled = isPreparing(cleanEntry)
   if let finished {
     next.history = Array((s.history + [finished]).suffix(historyLimit))
     if !s.fromManual { next.playedInCycle = Array((s.playedInCycle + [finished]).suffix(cycleLimit)) }
   }
   return next
+}
+
+private func markSkipped(_ entry: QueueEntry) -> QueueEntry {
+  if entry.skipped == true { return entry }
+  var copy = entry
+  copy.skipped = true
+  return copy
+}
+
+private func clearSkipped(_ entry: QueueEntry) -> QueueEntry {
+  if entry.skipped == nil { return entry }
+  var copy = entry
+  copy.skipped = nil
+  return copy
 }
 
 private func reanchor(_ s: Session, _ now: Double) -> Session {

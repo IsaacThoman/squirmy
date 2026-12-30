@@ -10,7 +10,7 @@ import { QUEUE_LIMIT, UNDO_KEEP_MS, UNDO_LIMIT } from '@squirmy/contracts/runtim
 export type UndoStep = { commandId: string; at: number } & (
   /**
    * `placements`: each list the entry left and the id of the entry before it there (null: it was
-   * first). `orderAfter`: its predecessor in `playOrder` while shuffled.
+   * first). `orderAfter`: its predecessor in collection order, for undo while shuffled.
    */
   | { type: 'removeFromQueue'; entry: QueueEntry; placements: { list: RemovableList; after: string | null }[]; orderAfter: string | null | undefined }
   | { type: 'enqueue'; ids: string[] }
@@ -26,21 +26,34 @@ const EDITED_LISTS = ['manual', 'queue', 'autoplayQueue'] as const satisfies rea
 type RemovableList = EditedList | 'history' | 'playedInCycle'
 const REMOVABLE_LISTS = ['manual', 'queue', 'autoplayQueue', 'history', 'playedInCycle'] as const satisfies readonly RemovableList[]
 
+/** Shuffle may start between the edit and undo. Remember the same order shuffleOn would capture. */
+function orderPredecessor(before: Session, list: RemovableList, index: number): string | null | undefined {
+  if (list !== 'queue' && list !== 'playedInCycle') return undefined
+  if (before.shuffle) {
+    const rank = before.playOrder.indexOf(before[list][index]!.id)
+    return rank < 0 ? undefined : before.playOrder[rank - 1] ?? null
+  }
+  if (index > 0) return before[list][index - 1]!.id
+  if (list === 'playedInCycle') return null
+  if (before.current && !before.fromManual) return before.current.id
+  return before.playedInCycle.at(-1)?.id ?? null
+}
+
 /** The step that undoes `command`, which turned `before` into `after`; null for a command that cannot be undone. */
 export function undoStepFor(command: SessionCommand, commandId: string, before: Session, after: Session, at: number): UndoStep | null {
   switch (command.type) {
     case 'removeFromQueue': {
       let entry: QueueEntry | undefined
+      let orderAfter: string | null | undefined
       const placements: { list: RemovableList; after: string | null }[] = []
       for (const list of REMOVABLE_LISTS) {
         const index = before[list].findIndex(item => item.id === command.entryId)
         if (index < 0) continue
         entry ??= before[list][index]!
+        if (list === 'queue' || list === 'playedInCycle') orderAfter = orderPredecessor(before, list, index)
         placements.push({ list, after: before[list][index - 1]?.id ?? null })
       }
       if (!entry || !placements.length) return null
-      const order = before.playOrder.indexOf(command.entryId)
-      const orderAfter = order < 0 ? undefined : before.playOrder[order - 1] ?? null
       return { type: 'removeFromQueue', commandId, at, entry, placements, orderAfter }
     }
     case 'enqueue': {
@@ -52,8 +65,7 @@ export function undoStepFor(command: SessionCommand, commandId: string, before: 
       for (const list of EDITED_LISTS) {
         const index = before[list].findIndex(entry => entry.id === command.entryId)
         if (index < 0) continue
-        const order = list === 'queue' ? before.playOrder.indexOf(command.entryId) : -1
-        const orderAfter = order < 0 ? undefined : before.playOrder[order - 1] ?? null
+        const orderAfter = orderPredecessor(before, list, index)
         return {
           type: 'moveInQueue',
           commandId,
@@ -78,6 +90,66 @@ export function pushUndo(stack: readonly UndoStep[], step: UndoStep): UndoStep[]
   return [...fresh(stack, step.at), step].slice(-UNDO_LIMIT)
 }
 
+/**
+ * Updates the in-memory undo stack after `command` turned `before` into `after`: clears it
+ * when a new context replaces the queue, follows real `repeat === 'one'` `trackEnded` re-IDs
+ * onto matching `orderAfter` anchors without touching physical list placements, and pushes
+ * newly undoable edits.
+ */
+export function updateUndoStack(
+  stack: UndoStep[],
+  command: SessionCommand,
+  commandId: string,
+  before: Session,
+  after: Session,
+  at: number,
+): UndoStep[] {
+  if (command.type === 'playTracks' || (command.type === 'continueFrom' && after !== before)) {
+    return stack.length ? [] : stack
+  }
+  if (after === before) return stack
+  if (isRepeatOneTransition(command, before, after)) {
+    return remapRepeatOrderAnchor(stack, before.current!.id, after.current!.id)
+  }
+  const step = undoStepFor(command, commandId, before, after, at)
+  return step ? pushUndo(stack, step) : stack
+}
+
+/** True only when `trackEnded` actually ran the `repeat === 'one'` branch on a playable context entry. */
+function isRepeatOneTransition(command: SessionCommand, before: Session, after: Session): boolean {
+  return command.type === 'trackEnded'
+    && before !== after
+    && before.repeat === 'one'
+    && !before.fromManual
+    && before.current !== null
+    && after.current !== null
+    && before.current.id === command.entryId
+    && before.current.state !== 'failed'
+    && !before.current.blocked
+    && before.current.id !== after.current.id
+    && before.current.trackId === after.current.trackId
+    && before.manual === after.manual
+    && before.queue === after.queue
+    && before.playedInCycle === after.playedInCycle
+    && before.autoplayQueue === after.autoplayQueue
+}
+
+function remapRepeatOrderAnchor(stack: UndoStep[], oldId: string, newId: string): UndoStep[] {
+  let changed = false
+  const next = stack.map(step => {
+    if (step.type === 'removeFromQueue' && step.orderAfter === oldId) {
+      changed = true
+      return { ...step, orderAfter: newId }
+    }
+    if (step.type === 'moveInQueue' && step.list === 'queue' && step.orderAfter === oldId) {
+      changed = true
+      return { ...step, orderAfter: newId }
+    }
+    return step
+  })
+  return changed ? next : stack
+}
+
 /** The steps still kept at `now`. */
 export function fresh(stack: readonly UndoStep[], now: number): UndoStep[] {
   return stack.filter(step => now - step.at < UNDO_KEEP_MS)
@@ -99,7 +171,8 @@ export function applyUndo(session: Session, step: UndoStep, now: number, command
       let inserted = false
       let restoredInOrder = false
       for (const { list, after } of step.placements) {
-        const next = insertAfter(session[list], after, step.entry, entry => entry.id)
+        const item = list === 'playedInCycle' ? step.entry : clearSkipped(step.entry)
+        const next = insertAfter(session[list], after, item, entry => entry.id)
         const capped = list === 'history' ? next.slice(-HISTORY_LIMIT) : list === 'playedInCycle' ? next.slice(-CYCLE_LIMIT) : next
         if (!capped.some(entry => entry.id === step.entry.id)) continue
         restored[list] = capped
@@ -179,4 +252,10 @@ function holds(session: Session, id: string): boolean {
 function insertAfter<T>(list: readonly T[], after: string | null, item: T, key: (item: T) => string): T[] {
   const index = after === null ? -1 : list.findIndex(other => key(other) === after)
   return [...list.slice(0, index + 1), item, ...list.slice(index + 1)]
+}
+
+function clearSkipped(entry: QueueEntry): QueueEntry {
+  if (!entry.skipped) return entry
+  const { skipped: _skipped, ...rest } = entry
+  return rest
 }
