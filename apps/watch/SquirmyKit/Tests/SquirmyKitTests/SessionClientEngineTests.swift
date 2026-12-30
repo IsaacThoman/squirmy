@@ -897,6 +897,66 @@ struct SessionClientEngineTests {
     #expect(c.engine.status.positionMs == 6000)
   }
 
+  @Test("keeps playing when the server skips a blocked song offline", arguments: [false, true])
+  func reconnectAfterAutomaticSkip(heardNext: Bool) async {
+    let c = await playingHere()
+    c.transport.disconnect()
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.server.apply(.setBlockedTracks(trackIds: [track(1)], blocked: true))
+    if heardNext {
+      c.engine.finish()
+      await c.settle()
+    }
+    await c.advance(10_000)
+
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == phoneId)
+    #expect(trackOf(c.server.session.current) == 2)
+    #expect(c.engine.status.state == .playing)
+    #expect(c.engine.status.positionMs == (heardNext ? 10_000 : 0))
+  }
+
+  @Test("keeps offline Previous when the server skips a failed preparation")
+  func reconnectAfterAutomaticSkipOfPreparingSong() async {
+    let c = await playingHere()
+    c.server.apply(.setEntryState(trackId: track(2), state: .preparing))
+    await c.settle()
+    c.client.dispatch(.next)
+    await c.settle()
+    #expect(c.snapshot.session.current?.state == .preparing)
+    c.transport.disconnect()
+    c.client.dispatch(.previous())
+    await c.advance(10_000)
+    c.server.apply(.setEntryState(trackId: track(2), state: .failed))
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    #expect(trackOf(c.server.session.current) == 3)
+
+    c.transport.connect()
+    await c.settle()
+    #expect(trackOf(c.server.session.current) == 1)
+    #expect(c.engine.status.state == .playing)
+    #expect(c.engine.status.positionMs == 10_000)
+  }
+
+  @Test("leaves the next song paused when another device advanced the same queue", arguments: [0.0, 23_000.0])
+  func reconnectAfterRemoteNext(position: Double) async {
+    let c = await playingHere()
+    c.transport.disconnect()
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.server.apply(.next, webId)
+    await c.advance(position)
+    c.server.apply(.pause, webId)
+    c.server.apply(.deviceLost(deviceId: webId))
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == nil)
+    #expect(!c.server.session.playing)
+    #expect(trackOf(c.server.session.current) == 2)
+    #expect(c.server.session.positionMs == position)
+    #expect(c.engine.status.state == .idle)
+  }
+
   @Test("keeps playing after a catalog merge updates the same queue entry offline")
   func keepsPlayingAfterCatalogMerge() async {
     let c = await playingHere()

@@ -597,8 +597,7 @@ public final class SessionClient {
     bestRtt = .infinity
     addClockSample(sentAt: sentAt, serverTime: reply.serverTime, receivedAt: scheduler.now())
     epoch += 1
-    // Catalog merges can change the recording ID without replacing the queue entry.
-    let previousEntryId = greeted && isActive() ? server?.session.current?.id : nil
+    let previous = greeted && isActive() ? server?.session : nil
     let wasPlayingHere = isActive() && engineIsPlaying()
     let wasDetached = detached
     adopt(reply)
@@ -634,7 +633,7 @@ public final class SessionClient {
     prune()
     // After a change of session there is nothing to take back.
     if !moved && active == nil {
-      if !awaitingPlayback, let previousEntryId, let current = reply.snapshot.state.current, previousEntryId != current.id {
+      if !awaitingPlayback, let previous, replacedPlayback(previous, reply.snapshot) {
         discardReplacedPlayback(wasPlaying: wasPlayingHere)
       } else {
         reclaim(wasPlaying: wasPlayingHere)
@@ -719,6 +718,17 @@ public final class SessionClient {
   private func outOfSession(_ deviceId: String) -> Bool {
     if detached { return deviceId != device.id }
     return devices.contains { $0.id == deviceId && $0.detached != nil }
+  }
+
+  /// A catalog merge keeps the entry ID. A failed or blocked song can advance
+  /// to an existing queue entry at zero without adding the old song to history.
+  /// An explicit Next puts the old song in history even if paused immediately.
+  private func replacedPlayback(_ previous: Session, _ live: SessionSnapshot) -> Bool {
+    guard let old = previous.current, let current = live.state.current, old.id != current.id else { return false }
+    if live.state.positionMs != 0 || live.queue.history.contains(where: { $0.id == old.id }) { return true }
+    return ![previous.manual, previous.upcoming, previous.autoplayQueue].contains { entries in
+      entries.contains { $0.id == current.id }
+    }
   }
 
   /// Another device replaced the song and disconnected. Previous, seeks and
