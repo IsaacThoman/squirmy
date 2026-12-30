@@ -175,22 +175,11 @@ final class AppModel {
     // The command may be what launched the app: the account comes first.
     await launch()
     guard let account else {
-      if phone.accept(command) { phone.hold(command) }
-      let delivery: PhoneLink.Delivery = if case .download = command.action {
-        phone.isHeld(command) ? .held : .ignored
-      } else { .accepted }
-      return phone.recordReceipt(command, delivery)
+      phone.receiveSignedOut(command)
+      return
     }
-    // Inspect a copy of the saved inbox. Advance the real watermark only after committing the edit.
-    var inbox = recordedPhoneInbox
-    let isNew = inbox.accept(command)
-    guard account.key == command.accountKey,
-          command.action != .signOut || account.method == .phone else {
-      _ = phone.accept(command)
-      return phone.recordReceipt(command, .ignored)
-    }
-    guard isNew else {
-      return phone.acknowledge(command, phone.isHeld(command) ? .held : .accepted)
+    guard phone.prepareSignedIn(command, accountKey: account.key, allowsSignOut: account.method == .phone) == .execute else {
+      return
     }
     let generation = accountGeneration
     switch command.action {
@@ -201,25 +190,8 @@ final class AppModel {
     case .signOut: break
     }
     guard generation == accountGeneration else { return }
-    _ = phone.accept(command)
-    if command.action == .signOut || inbox.waiting.contains(where: { $0.target == command.target }) {
-      clearHeldCommand(for: command)
-    }
+    phone.completeSignedIn(command)
     if command.action == .signOut { signOutLocally() }
-    phone.recordReceipt(command, .accepted)
-  }
-
-  /// The inbox's removal operation clears one held target. Other requests keep their place.
-  private func clearHeldCommand(for command: PhoneCommand) {
-    var removal = command
-    if case .download(let kind, let id, _) = command.action { removal.action = .removeDownload(kind: kind, id: id) }
-    phone.hold(removal)
-  }
-
-  /// PhoneLink owns the persisted inbox. A snapshot lets us inspect or stage an edit without
-  /// acknowledging delivery or consuming its waiting list ahead of the disk write.
-  private var recordedPhoneInbox: PhoneInbox {
-    UserDefaults.standard.data(forKey: "phoneInbox").flatMap { try? JSONDecoder().decode(PhoneInbox.self, from: $0) } ?? PhoneInbox()
   }
 
   private func resumeHeldDownloads(accountKey: String, generation: Int) {
@@ -234,8 +206,7 @@ final class AppModel {
         do {
           try await downloads.request(kind, id, title: title)
           guard generation == accountGeneration else { return }
-          clearHeldCommand(for: command)
-          phone.acknowledge(command, .accepted)
+          phone.completeHeld(command)
         } catch {
           retry = true
         }
@@ -552,6 +523,8 @@ final class AppModel {
   private func start(_ account: Account, token: String) -> Task<Void, Never> {
     self.account = account
     accountGeneration += 1
+    // Drop and persist other accounts' held downloads synchronously so signing out before async setup cannot revive them.
+    _ = phone.downloadsForSignIn(accountKey: account.key)
     let generation = accountGeneration
     let api = APIClient(baseURL: account.serverURL, token: { token }, onUnauthorized: { [weak self] in
       Task { @MainActor in
