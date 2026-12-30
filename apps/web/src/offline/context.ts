@@ -4,9 +4,12 @@ import { downloadedTrack, emptyDownloads, type DownloadTarget, type OfflineDownl
 
 export type OfflineDownloads = {
   store: OfflineDownloadStore
-  download: (target: DownloadTarget, load: () => TrackSummary[] | Promise<TrackSummary[]>) => Promise<void>
+  /** Resolves to false when the download was removed before it finished. */
+  download: (target: DownloadTarget, load: () => TrackSummary[] | Promise<TrackSummary[]>) => Promise<boolean>
   canDownload: boolean
   error: string | null
+  /** Why a download that continued on its own stopped, when the user has to act on it. */
+  resumeError?: string | null
 }
 
 export const OfflineDownloadsContext = createContext<OfflineDownloads | null>(null)

@@ -203,7 +203,7 @@ export function DownloadsPanel({ onPlay, search }: DownloadsPanelProps) {
               ? plural(visibleTracks.length + visibleCollections.length, 'match', 'matches')
               : `${formatBytes(bytes)} used · ${plural(tracks.length, 'song')}`}
           </p>
-          {!term && hasGroups && <Button variant="outline" size="sm" disabled={isBusy} onClick={() => setConfirm(true)}>Clear all downloads</Button>}
+          {!term && hasGroups && <Button variant="outline" size="sm" disabled={!!busy} onClick={() => setConfirm(true)}>Clear all downloads</Button>}
         </div>
       )}
       <div role="status" className="text-sm text-muted-foreground empty:hidden">
@@ -214,7 +214,7 @@ export function DownloadsPanel({ onPlay, search }: DownloadsPanelProps) {
           </div>
         )}
       </div>
-      <FormError message={error ?? undefined} />
+      <FormError message={error ?? downloads.resumeError ?? undefined} />
       {empty && (
         <EmptyState icon={<Download />} title={`No downloads ${localStorageLocation()}`} headingLevel={search ? 2 : 3}
           description={downloads.canDownload
@@ -237,7 +237,8 @@ export function DownloadsPanel({ onPlay, search }: DownloadsPanelProps) {
                 key={collection.key}
                 collection={collection}
                 playable={collection.songs.some(playable)}
-                busy={isBusy}
+                // The one downloading can be removed: that stops it.
+                busy={!!busy || (!!progress && progress.key !== collection.key)}
                 onPlay={playCollection}
                 onRemove={removeCollection}
               />

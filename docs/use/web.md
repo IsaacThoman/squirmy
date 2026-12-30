@@ -78,6 +78,8 @@ Create playlists from **+** in the sidebar (up to 10,000 songs per playlist and 
 
 Choose **Download for offline** in a song, album, or playlist menu (separate from **Download file**, which saves raw audio to disk). Lyrics save with tracks. Play saved music from **Downloads** in the sidebar (Home opens straight there offline) and manage storage in **Settings → Downloads**. Collections save as snapshots.
 
+A download interrupted by closing the tab, reloading or losing the connection continues the next time Squirmy is open and can reach the server, in the quality it started with. Remove it from **Downloads** to stop it. If the browser runs out of storage, remove something and choose **Download for offline** again.
+
 > **Requirements:** Offline downloads require **HTTPS** or `localhost` in a browser supporting service workers and offline storage. Downloads are stored per browser profile and account; clearing the site's browser data removes them.
 
 ## Devices and listening together

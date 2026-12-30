@@ -45,7 +45,7 @@ function local(index: DownloadIndex) {
     remove: vi.fn(async () => {}),
     removeTrack: vi.fn(async () => {}),
   } as unknown as OfflineDownloadStore
-  return { store, canDownload: true, error: null, download: vi.fn(async () => {}) }
+  return { store, canDownload: true, error: null, download: vi.fn(async () => true) }
 }
 
 const first = { ...track('night-swimming'), artistCredit: 'Míra Vale' }
