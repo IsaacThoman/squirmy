@@ -59,7 +59,12 @@ public actor ResponseStore {
   private var metadataBytes = 0
   private var pinnedBytes = 0
   private var indexed = false
+  private(set) var clearGeneration: UInt64 = 0
   public let diskLimit: Int
+
+  fileprivate enum RefreshError: Error {
+    case invalidated
+  }
 
   public init(directory: URL, diskLimit: Int = 40_000_000) {
     self.init(directory: directory, diskLimit: diskLimit, memoryByteLimit: 4 * 1024 * 1024)
@@ -153,7 +158,7 @@ public actor ResponseStore {
       }
       return lo > 0 && key.hasPrefix(roots[lo - 1])
     }
-    for key in flights.keys where matches(key) { cancelRefresh(key) }
+    for key in flights.keys where matches(key) { cancelRefresh(key, invalidated: true) }
     for key in memory.keys where matches(key) { memory[key]?.savedAt = .distantPast }
     let changed = files.compactMap { name, file in file.key.map(matches) == true && file.date != .distantPast ? name : nil }
     for name in changed {
@@ -191,6 +196,7 @@ public actor ResponseStore {
   }
 
   public func clear() {
+    clearGeneration &+= 1
     for key in flights.keys { cancelRefresh(key) }
     memory = [:]
     order = []
@@ -267,6 +273,7 @@ public actor ResponseStore {
   private struct Waiter {
     let continuation: CheckedContinuation<Answer, Error>
     let pin: Bool
+    let reportInvalidation: Bool
   }
   private final class Flight {
     var waiters: [UUID: Waiter] = [:]
@@ -276,13 +283,19 @@ public actor ResponseStore {
 
   func waiterCount(for key: String) -> Int { flights[key]?.waiters.count ?? 0 }
 
-  fileprivate func refresh<T>(_ endpoint: Endpoint<T>, api: APIClient, pin: Bool) async throws -> T {
+  func refresh<T>(_ endpoint: Endpoint<T>, api: APIClient, pin: Bool, playbackGeneration: UInt64? = nil) async throws -> T {
     let key = endpoint.cacheKey
     let id = UUID()
     let answer: Answer = try await withTaskCancellationHandler {
       try Task.checkCancellation()
       return try await withCheckedThrowingContinuation { continuation in
-        let waiter = Waiter(continuation: continuation, pin: pin)
+        // A clear can run between reading a stale page and requesting its refresh.
+        // Check on the store actor before joining or starting work that could refill it.
+        if let playbackGeneration, playbackGeneration != clearGeneration {
+          continuation.resume(throwing: CancellationError())
+          return
+        }
+        let waiter = Waiter(continuation: continuation, pin: pin, reportInvalidation: playbackGeneration != nil)
         if let flight = flights[key] { flight.waiters[id] = waiter; return }
         let flight = Flight()
         flights[key] = flight
@@ -341,10 +354,16 @@ public actor ResponseStore {
     if flight.waiters.isEmpty { cancelRefresh(key) }
   }
 
-  private func cancelRefresh(_ key: String) {
+  private func cancelRefresh(_ key: String, invalidated: Bool = false) {
     guard let flight = flights[key] else { return }
     flight.task?.cancel()
-    finish(key, flight, .failure(CancellationError()))
+    flights[key] = nil
+    let waiters = flight.waiters.values
+    flight.waiters = [:]
+    for waiter in waiters {
+      let error: Error = invalidated && waiter.reportInvalidation ? RefreshError.invalidated : CancellationError()
+      waiter.continuation.resume(throwing: error)
+    }
   }
 }
 
@@ -408,27 +427,104 @@ public final class ResponseCache: Sendable {
     }
   }
 
+  public static let likedSongsPlaybackLimit = 500
+  public static let likedSongsPlaybackPageLimit = 3
+  /// A single heart can invalidate `/me/likes/track` up to three times: a local Watch prefix
+  /// invalidation, the server's `changes` patch, and the server's `invalidate` event
+  /// (`userdata/changes.ts`). Allow three invalidation retries per page so one heart never
+  /// exhausts playback loading while a sustained storm stays bounded.
+  private static let likedSongsInvalidationRetries = 3
+
   /// Liked Songs playback takes up to 500 songs, newest first. Read at most three pages,
   /// following the server's cursors and skipping overlaps if likes changed between requests.
-  public func likedSongsForPlayback() async throws -> [TrackSummary] {
+  /// When `keepPartial` returns true after a later page's non-auth, non-cancellation failure
+  /// (including exhausted store invalidations), the songs already collected are returned
+  /// instead of discarding them.
+  public func likedSongsForPlayback(
+    maxAge: TimeInterval = 300,
+    keepPartial: (@Sendable ([TrackSummary]) async -> Bool)? = nil
+  ) async throws -> [TrackSummary] {
+    try Task.checkCancellation()
+    let clearGeneration = await store.clearGeneration
     var songs: [TrackSummary] = []
     var seen = Set<String>()
     var cursor: String?
     var cursors = Set<String>()
-    for _ in 0..<3 {
-      try Task.checkCancellation()
-      var page: Page<TrackSummary>?
-      for try await answer in load(.likedTracks(cursor: cursor), maxAge: 300) { page = answer.value }
-      try Task.checkCancellation()
-      guard let page else { break }
+    for _ in 0..<Self.likedSongsPlaybackPageLimit {
+      let page: Page<TrackSummary>
+      do {
+        page = try await pageForPlayback(.likedTracks(cursor: cursor), maxAge: maxAge, clearGeneration: clearGeneration)
+      } catch {
+        let invalidated = error is ResponseStore.RefreshError
+        if !invalidated {
+          let apiError = error.asAPIError
+          if apiError == .cancelled || apiError.isUnauthorized { throw error }
+        }
+        if !songs.isEmpty, let keepPartial {
+          let keep = await keepPartial(songs)
+          try await checkPlaybackActive(clearGeneration: clearGeneration)
+          if keep { break }
+        }
+        throw invalidated ? APIError.network() : error
+      }
       for song in page.items where seen.insert(song.id).inserted {
         songs.append(song)
-        if songs.count == 500 { return songs }
+        if songs.count == Self.likedSongsPlaybackLimit { return songs }
       }
       guard let next = page.nextCursor, cursors.insert(next).inserted else { break }
       cursor = next
     }
     return songs
+  }
+
+  private func checkPlaybackActive(clearGeneration: UInt64) async throws {
+    try Task.checkCancellation()
+    guard await store.clearGeneration == clearGeneration else { throw CancellationError() }
+  }
+
+  /// Reads one page for playback: a fresh cached copy at once, else the server's (retrying a
+  /// bounded number of times after store invalidations, and falling back to a still-cached stale
+  /// copy only on non-auth, non-cancellation failures when the store was not cleared).
+  private func pageForPlayback<T>(
+    _ endpoint: Endpoint<T>,
+    maxAge: TimeInterval,
+    clearGeneration: UInt64
+  ) async throws -> T {
+    var invalidationRetries = 0
+    while true {
+      if let kept = await cached(endpoint),
+         kept.savedAt != .distantPast,
+         Date().timeIntervalSince(kept.savedAt) < maxAge
+      {
+        try await checkPlaybackActive(clearGeneration: clearGeneration)
+        return kept.value
+      }
+      do {
+        let value: T
+        if endpoint.isCacheable {
+          value = try await store.refresh(endpoint, api: api, pin: false, playbackGeneration: clearGeneration)
+        } else {
+          value = try await api.call(endpoint)
+        }
+        try await checkPlaybackActive(clearGeneration: clearGeneration)
+        return value
+      } catch {
+        try await checkPlaybackActive(clearGeneration: clearGeneration)
+        let invalidated = error is ResponseStore.RefreshError
+        if invalidated, invalidationRetries < Self.likedSongsInvalidationRetries {
+          invalidationRetries += 1
+          continue
+        }
+        if !invalidated {
+          let apiError = error.asAPIError
+          if apiError == .cancelled || apiError.isUnauthorized { throw error }
+        }
+        let fallback = await cached(endpoint)
+        try await checkPlaybackActive(clearGeneration: clearGeneration)
+        if let fallback { return fallback.value }
+        throw error
+      }
+    }
   }
 
   /// Marks the answers an `invalidate` or `changes` event names as stale.

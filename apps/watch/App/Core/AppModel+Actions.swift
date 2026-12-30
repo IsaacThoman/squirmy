@@ -346,21 +346,45 @@ extension AppModel {
     return nil
   }
 
+  /// Up to 500 liked songs for playback: restored downloads while offline, else up to three cursor pages.
+  func loadLikedSongsForPlayback(
+    keepPartial: (@MainActor @Sendable ([TrackSummary]) -> Bool)? = nil
+  ) async throws -> [TrackSummary] {
+    try Task.checkCancellation()
+    let generation = accountGeneration
+    guard let cache else { throw APIError.signedOut }
+    if isOffline {
+      await downloads.waitForRestore()
+      try Task.checkCancellation()
+      guard generation == accountGeneration else { throw APIError.signedOut }
+      guard let songs = downloads.index.downloadedLikedSongs, !songs.isEmpty else { throw APIError.offline }
+      return Array(songs.prefix(ResponseCache.likedSongsPlaybackLimit))
+    }
+    let shouldKeepPartial: (@Sendable ([TrackSummary]) async -> Bool)?
+    if let keepPartial {
+      shouldKeepPartial = { [weak self] collected in
+        await MainActor.run {
+          guard let self, !Task.isCancelled, self.accountGeneration == generation else { return false }
+          return keepPartial(collected)
+        }
+      }
+    } else {
+      shouldKeepPartial = nil
+    }
+    let songs = try await cache.likedSongsForPlayback(keepPartial: shouldKeepPartial)
+    try Task.checkCancellation()
+    guard generation == accountGeneration else { throw APIError.signedOut }
+    return songs
+  }
+
   /// Now Playing and the collection menu offer the same 500-song selection as Shuffle.
   func fetchLikedSongs() async -> [TrackSummary]? {
     let generation = accountGeneration
-    guard let cache else { return nil }
+    guard cache != nil else { return nil }
     do {
-      if isOffline {
-        await downloads.waitForRestore()
-        guard generation == accountGeneration, !Task.isCancelled else { return nil }
-        guard let songs = downloads.index.downloadedLikedSongs, !songs.isEmpty else { throw APIError.offline }
-        return Array(songs.prefix(500))
-      }
-      let songs = try await cache.likedSongsForPlayback()
-      return generation == accountGeneration ? songs : nil
+      return try await loadLikedSongsForPlayback()
     } catch {
-      guard generation == accountGeneration, error.asAPIError != .cancelled else { return nil }
+      guard generation == accountGeneration, !Task.isCancelled, error.asAPIError != .cancelled else { return nil }
       notice = Notice(error.asAPIError.userMessage, kind: .error)
       return nil
     }
