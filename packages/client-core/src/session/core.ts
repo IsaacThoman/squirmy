@@ -26,6 +26,11 @@ const PLAY_ORDER_SLACK = 200
 /** The whole session as the reducer sees it: both halves of the wire format, flattened. */
 export type Session = SessionState & SessionQueue
 
+/** Speed changes rotate playbackRevision without invalidating positions heard on this playhead. */
+export function playheadRevisionOf(state: SessionState): string | null {
+  return state.playheadRevision === undefined ? state.playbackRevision ?? null : state.playheadRevision
+}
+
 /** Anything the reducer accepts: a client command or a server-only command. */
 export type AnySessionCommand = SessionCommand | ServerSessionCommand
 
