@@ -1,7 +1,7 @@
 /// <reference types="vitest/config" />
 import { createHash } from 'node:crypto'
 import { createReadStream, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
@@ -43,6 +43,11 @@ function devAudio(): Plugin {
   }
 }
 
+// Vite's bundle keys and service worker URLs use slashes, including on Windows.
+export function shellAssetPath(file: string): string {
+  return file.replaceAll('\\', '/')
+}
+
 /** Precache only the core boot shell; lazy chunks, fonts and admin/settings views cache on first fetch. */
 function offlineShell(): Plugin {
   return {
@@ -53,10 +58,15 @@ function offlineShell(): Plugin {
       handler({ dir }, bundle) {
         if (!dir) return
         const html = readFileSync(join(dir, 'index.html'), 'utf8')
-        const paths = new Set<string>(['index.html', 'appearance.js', 'manifest.webmanifest', 'favicon.ico', 'apple-touch-icon.png'])
+        const paths = new Set<string>([
+          'index.html', 'appearance.js', 'manifest.webmanifest', 'favicon.ico', 'apple-touch-icon.png',
+          'squirmy-mark-64.png', 'squirmy-mark.png',
+        ])
         for (const match of html.matchAll(/(?:src|href)="\/([^"]+)"/g)) paths.add(match[1]!)
 
-        // Include the signed-in shell's direct static imports (never dynamic/lazy chunks) so a first-visit offline reload works.
+        // Offline Home opens Downloads and offline sign-out opens Login even on a first visit.
+        // Those routes and the worker registration are lazy imports, so walk their static dependencies too.
+        const roots = ['/src/SignedInApp.tsx', '/src/pages/downloads.tsx', '/src/pages/account.tsx', '/src/lib/service-worker.ts']
         const visited = new Set<string>()
         const walkStatic = (fileName: string) => {
           if (visited.has(fileName)) return
@@ -71,14 +81,14 @@ function offlineShell(): Plugin {
           }
         }
         for (const [fileName, item] of Object.entries(bundle)) {
-          if (item.type === 'chunk' && item.facadeModuleId?.endsWith('/src/SignedInApp.tsx')) {
-            walkStatic(fileName)
-          }
+          if (item.type !== 'chunk' || !item.facadeModuleId) continue
+          const moduleId = shellAssetPath(item.facadeModuleId)
+          if (roots.some(root => moduleId.endsWith(root))) walkStatic(fileName)
         }
 
         const diskFiles = readdirSync(dir, { recursive: true, withFileTypes: true })
           .filter(file => file.isFile())
-          .map(file => join(file.parentPath, file.name).slice(dir.length + 1))
+          .map(file => shellAssetPath(relative(dir, join(file.parentPath, file.name))))
         for (const file of diskFiles) {
           if (/^assets\/(?:limiter-worklet[^/]*\.js|inter-latin-wght-normal[^/]*\.woff2)$/.test(file)) {
             paths.add(file)
@@ -87,7 +97,7 @@ function offlineShell(): Plugin {
 
         const files = [...paths]
           .filter(file => diskFiles.includes(file) && file !== 'sw.js' && !file.endsWith('.map'))
-          .filter(file => !/^assets\/(?:autoeq|admin|settings|schemas|external-adapters|milkdrop)/i.test(file))
+          .filter(file => !/^assets\/(?:autoeq|admin|settings|external-adapters|milkdrop)/i.test(file))
           .sort()
         const worker = readFileSync(new URL('./public/sw.js', import.meta.url), 'utf8')
         const hash = createHash('sha256').update(worker)
@@ -167,8 +177,8 @@ function noCircularChunks(): Plugin {
   }
 }
 
-export default defineConfig({
-  plugins: [react(), tailwindcss(), devAudio(), noCircularChunks(), offlineShell()],
+export default defineConfig(({ mode }) => ({
+  plugins: [react(), ...(mode === 'test' ? [] : [tailwindcss()]), devAudio(), noCircularChunks(), offlineShell()],
   resolve: {
     alias: { '@': new URL('./src', import.meta.url).pathname },
   },
@@ -243,4 +253,4 @@ export default defineConfig({
     css: false,
     testTimeout: 15_000,
   },
-})
+}))

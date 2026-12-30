@@ -112,7 +112,7 @@ class FakeFiles implements CacheFiles {
   readonly fetches: FakeFetch[] = [];
   free = 10 * 1000 ** 3;
   private serial = 0;
-  fetch(url: string, name: string) {
+  fetch(url: string, name: string): ReturnType<CacheFiles['fetch']> {
     const fetch = new FakeFetch(url, name, this);
     this.fetches.push(fetch);
     return fetch;
@@ -287,19 +287,21 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('StreamingCache', () => {
-  it('applies a block to every quality without replacing the audio, changing accounts or announcing new files', async () => {
+  it('invalidates playback once per block change across qualities without replacing the audio or touching another account', async () => {
     const seed = [row(1), row(1, { quality: 'high' }), row(2)];
     const { cache, index, files, changed } = await setup({ seed, online: false });
     const before = cache.getFilesVersion();
     cache.setBlocked(id(1), true);
     cache.setBlocked(id(1), true);
     expect(cache.getFilesVersion()).toBe(before + 1);
-    expect(changed).toEqual([]);
+    expect(changed).toEqual([1]);
     expect(cache.savedTrack(id(1))?.blocked).toBe(true);
     expect((await index.load()).map(item => item.track?.blocked)).toEqual([true, true, false]);
     const second = await setup({ account: 'b', files, seed: [row(1, { file: 'other-account.flac' })], online: false });
     expect(second.cache.savedTrack(id(1))?.blocked).toBe(false);
     cache.setBlocked(id(1), false);
+    expect(changed).toEqual([1, 1]);
+    expect(files.fetches).toEqual([]);
     expect(await index.load()).toEqual(seed);
     cache.dispose();
     second.cache.dispose();
@@ -315,7 +317,7 @@ describe('StreamingCache', () => {
     cache.setBlocked(id(3), true);
     expect(cache.playback(id(3), 'original')).toBeNull();
     expect(cache.getFilesVersion()).toBe(before + 1);
-    expect(changed).toEqual([]);
+    expect(changed).toEqual([3]);
     cache.dispose();
 
     const other = await setup({ account: 'b', files, seed: [row(3, { track: null, file: 'other.flac' })], online: false });
@@ -584,6 +586,32 @@ describe('StreamingCache', () => {
     cache.dispose();
     await cache.ready;
     expect(cache.summary()).toEqual({ usedBytes: 0, count: 0 });
+  });
+
+  it.each(['loading', 'playing'])('cannot restore rows after account deletion while %s', async phase => {
+    const index = new MemoryIndex();
+    const files = new FakeFiles();
+    const seed = row(1);
+    index.put([seed]);
+    files.disk.set(seed.file, seed.bytes);
+    const cache = new StreamingCache({
+      index, files, network: new FakeNetwork(), source: new FakeSource(), downloaded: () => false,
+      settings: { limitBytes: 1_000_000, wifiQuality: 'original', cellularQuality: 'high' },
+    });
+    const started = cache.start();
+    if (phase === 'playing') {
+      await started;
+      cache.setOutlook(outlook('active', 1));
+      expect(cache.summary().count).toBe(1);
+    }
+    cache.dispose();
+    index.remove([seed]);
+    await started;
+    // The player can still have a descriptor request in flight when the account closes.
+    expect(cache.confirm(id(1), 'original', descriptorFor(id(1), 'original'))).toBeNull();
+    cache.dispose();
+    expect(cache.summary().count).toBe(0);
+    expect(await index.load()).toEqual([]);
   });
 
   it('waits for the queue to settle before fetching', async () => {
@@ -1137,7 +1165,8 @@ describe('StreamingCache with the native engine', () => {
     deferred2.resolve(track(2));
     await settle();
     expect(index.row(2)).toBeUndefined();
-    expect(files.audio()).toEqual([]);
+    // A cancelled summary must not start a cover download either.
+    expect(files.disk.size).toBe(0);
 
     // 3) An adoption paused on track metadata lookup is also cancelled by recheckAll().
     const deferred3 = Promise.withResolvers<TrackSummary>();
@@ -1149,7 +1178,7 @@ describe('StreamingCache with the native engine', () => {
     deferred3.resolve(track(3));
     await settle();
     expect(index.row(3)).toBeUndefined();
-    expect(files.audio()).toEqual([]);
+    expect(files.disk.size).toBe(0);
   });
 
   it('scopes native stream keys by account and clears the native cache on clear() and forgetAccount()', async () => {
@@ -1219,5 +1248,293 @@ describe('StreamingCache with the native engine', () => {
     await vi.advanceTimersToNextTimerAsync();
     expect(files.disk.size).toBe(0);
     cache.dispose();
+  });
+});
+
+describe('StreamingCache cancellation and cleanup', () => {
+  it('frees the slot, advances the queue and schedules retry when fetch temp deletion throws', async () => {
+    const { cache, index, files, source, settle, finish } = await setup();
+    let failRemove = true;
+    const baseRemove = files.remove.bind(files);
+    files.remove = (name: string) => {
+      if (failRemove && name === 'file-1.flac') throw new Error('EACCES');
+      baseRemove(name);
+    };
+
+    cache.setOutlook(outlook('active', 1, 2, 3));
+    await settle();
+    files.fetches[0]!.complete(500, 1000);
+    await settle();
+
+    // Freed slot starts track 1 immediately rather than stalling the queue.
+    expect(source.describes).toEqual(['2:original', '3:original', '1:original']);
+    expect(index.row(2)).toBeUndefined();
+
+    failRemove = false;
+    await finish();
+    await vi.advanceTimersByTimeAsync(15_000);
+    await finish();
+    expect(source.describes.filter(item => item === '2:original')).toHaveLength(2);
+    expect(index.tracks()).toEqual([1, 2, 3]);
+    cache.dispose();
+  });
+
+  it('absorbs failed best-effort cleanup in keepStream, streamEnded and native adopt failure', async () => {
+    const { cache, index, files, source, streams, settle, play } = await setup({ native: true, settings: { limitBytes: 2000 } });
+    files.verifyAudio = vi.fn().mockRejectedValueOnce(new Error('invalid audio'));
+    const baseRemove = files.remove.bind(files);
+    files.remove = (name: string) => {
+      if (name === 'file-1.flac') throw new Error('unlink busy');
+      baseRemove(name);
+    };
+    const baseDiscard = files.discardOutside.bind(files);
+    files.discardOutside = (uri: string) => {
+      if (uri.includes('stranger') || uri.includes(id(702)) || uri.includes(id(704))) throw new Error('discard busy');
+      baseDiscard(uri);
+    };
+
+    streams.complete('stranger:original', 500);
+    streams.complete(play(2)!, 5000);
+    streams.complete(play(1)!, 1000);
+    await settle();
+    expect(index.tracks()).toEqual([]);
+
+    // Native adopt failure still rejects download, frees slot and retries even when discardOutside throws.
+    const baseAdopt = files.adopt.bind(files);
+    let failAdopt = true;
+    files.adopt = (uri: string, name: string) => {
+      if (failAdopt && uri.includes(id(704))) throw new Error('adopt failed');
+      return baseAdopt(uri, name);
+    };
+    cache.setOutlook(outlook('active', 3, 4));
+    await settle();
+    streams.complete(keyOf(4), 1000);
+    await settle();
+    expect(index.row(4)).toBeUndefined();
+
+    failAdopt = false;
+    await vi.advanceTimersByTimeAsync(15_000);
+    await settle();
+    expect(source.describes.filter(item => item === '4:original')).toHaveLength(2);
+    streams.complete(keyOf(4), 1000);
+    await settle();
+    expect(index.tracks()).toEqual([4]);
+    cache.dispose();
+  });
+
+  it('removes classic partials on unsettled cancel and late writes, continuing if removal throws', async () => {
+    const files = new FakeFiles();
+    let resolveLate: ((value: { written: number; total: number }) => void) | null = null;
+    let firstPartial = '';
+    const baseFetch = files.fetch.bind(files);
+    files.fetch = (url: string, name: string) => {
+      if (url.includes(id(702)) || url.includes(id(703))) {
+        files.disk.set(name, 300);
+        if (url.includes(id(702))) firstPartial = name;
+        return {
+          done: url.includes(id(702)) ? new Promise(resolve => { resolveLate = resolve; }) : new Promise(() => undefined),
+          cancel: () => undefined,
+        };
+      }
+      return baseFetch(url, name);
+    };
+    const baseRemove = files.remove.bind(files);
+    let throwOnFirst = true;
+    files.remove = (name: string) => {
+      if (throwOnFirst && name === firstPartial) throw new Error('EBUSY');
+      baseRemove(name);
+    };
+
+    const { cache, index, source, settle, finish } = await setup({ files });
+    cache.setOutlook(outlook('active', 1, 2, 3));
+    await settle();
+    expect(files.disk.has('file-1.flac')).toBe(true);
+    expect(files.disk.has('file-2.flac')).toBe(true);
+
+    // Track 2's partial removal throws, but track 3's unsettled partial is still removed immediately and queue advances.
+    cache.setOutlook(outlook('active', 1, 4, 5));
+    await settle();
+    expect(files.disk.has('file-2.flac')).toBe(false);
+    expect(source.describes).toContain('4:original');
+    expect(source.describes).toContain('5:original');
+
+    // Track 2's late writer recreates the file and resolves: late cleanup deletes it without committing.
+    throwOnFirst = false;
+    files.disk.set(firstPartial, 1000);
+    resolveLate!({ written: 1000, total: 1000 });
+    await settle();
+    expect(files.disk.has(firstPartial)).toBe(false);
+    expect(index.row(2)).toBeUndefined();
+
+    await finish();
+    expect(index.tracks()).toEqual([1, 4, 5]);
+    cache.dispose();
+  });
+
+  it('protects replacement, active, taken and post-commit files from cancelled writers and reentrant notifications', async () => {
+    // 1) Cancelled high-quality fetch settling late deletes only its stale file, preserving the original replacement.
+    const files = new FakeFiles();
+    let resolveStale: ((value: { written: number; total: number }) => void) | null = null;
+    let staleName = '';
+    const baseFetch = files.fetch.bind(files);
+    files.fetch = (url: string, name: string) => {
+      if (url.includes('/aac_256')) {
+        staleName = name;
+        files.disk.set(name, 300);
+        return { done: new Promise(resolve => { resolveStale = resolve; }), cancel: () => undefined };
+      }
+      return baseFetch(url, name);
+    };
+    const replaced = await setup({ files });
+    replaced.network.set('cellular');
+    replaced.cache.setOutlook(outlook('active', 1, 2));
+    await replaced.settle();
+    replaced.network.set('wifi');
+    await replaced.settle();
+    expect(files.disk.has(staleName)).toBe(false);
+    await replaced.finish();
+    const kept = replaced.index.row(2, 'original')!;
+    files.disk.set(staleName, 1000);
+    resolveStale!({ written: 1000, total: 1000 });
+    await replaced.settle();
+    expect(files.disk.has(staleName)).toBe(false);
+    expect(files.disk.has(kept.file)).toBe(true);
+    expect(replaced.index.row(2, 'original')).toEqual(kept);
+    replaced.cache.dispose();
+
+    // 2) Reentrant clear() on active track retires its committed file; reentrant take() preserves it on disk.
+    const active = await setup();
+    let cleared = false;
+    active.cache.onFilesChanged(trackId => {
+      if (!cleared && trackId === id(1)) {
+        cleared = true;
+        active.cache.clear();
+      }
+    });
+    active.cache.setOutlook(outlook('active', 1));
+    await active.settle();
+    const activeFile = active.files.fetches[0]!.name;
+    active.files.fetches[0]!.complete();
+    await active.settle();
+    expect(active.files.disk.has(activeFile)).toBe(true);
+    active.cache.setOutlook(outlook('active', 9));
+    await active.settle();
+    expect(active.files.disk.has(activeFile)).toBe(false);
+    active.cache.dispose();
+
+    const taken = await setup();
+    let handed: { uri: string; bytes: number } | null = null;
+    taken.cache.onFilesChanged(trackId => {
+      if (!handed && trackId === id(2)) handed = taken.cache.take(id(2), { fileId: id(702), profile: 'original' });
+    });
+    taken.cache.setOutlook(outlook('active', 1, 2));
+    await taken.settle();
+    const takenFile = taken.files.fetches[0]!.name;
+    taken.files.fetches[0]!.complete();
+    await taken.settle();
+    expect(handed).toEqual({ uri: `file:///cache/${takenFile}`, bytes: 1000 });
+    expect(taken.files.disk.has(takenFile)).toBe(true);
+    taken.cache.dispose();
+
+    // 3) Post-commit listener throw in void fetch preserves the committed file, advances the queue and does not reject unobserved.
+    const postCommit = await setup();
+    postCommit.cache.onFilesChanged(trackId => {
+      if (trackId === id(2)) throw new Error('listener boom');
+    });
+    postCommit.cache.setOutlook(outlook('active', 1, 2, 3));
+    await postCommit.settle();
+    const committedFile = postCommit.files.fetches[0]!.name;
+    postCommit.files.fetches[0]!.complete();
+    await postCommit.settle();
+    expect(postCommit.index.row(2)?.file).toBe(committedFile);
+    expect(postCommit.files.disk.has(committedFile)).toBe(true);
+    expect(postCommit.source.describes).toEqual(['2:original', '3:original', '1:original']);
+    postCommit.cache.dispose();
+  });
+
+  it('spares native shared streams on cancel and still propagates transfer.cancel and explicit delete errors', async () => {
+    // 1) Native shared stream continues after prefetch cancel and is still kept on completion.
+    const shared = await setup({ native: true });
+    shared.cache.setOutlook(outlook('active', 1, 2));
+    await shared.settle();
+    shared.cache.setOutlook(outlook('active', 1, 5));
+    await shared.settle();
+    expect(shared.streams.cancelled).toContain(keyOf(2));
+    expect(shared.files.discardedOutside).toEqual([]);
+    shared.streams.complete(keyOf(2), 1000);
+    await shared.settle();
+    expect(shared.index.row(2)).toBeDefined();
+    shared.cache.dispose();
+
+    // 2) transfer.cancel error still propagates (unmasked by partial cleanup); explicit clear() delete error propagates.
+    const files = new FakeFiles();
+    let track2Partial = '';
+    files.fetch = (url: string, name: string) => {
+      const isTrack2 = url.includes(id(702));
+      if (isTrack2) track2Partial = name;
+      files.disk.set(name, 200);
+      return {
+        done: new Promise(() => undefined),
+        cancel: () => { if (isTrack2) throw new Error('cancel failed'); },
+      };
+    };
+    const cancelCase = await setup({ files });
+    cancelCase.cache.setOutlook(outlook('active', 1, 2));
+    await cancelCase.settle();
+    expect(() => cancelCase.cache.forget([id(2)])).toThrow('cancel failed');
+    expect(files.disk.has(track2Partial)).toBe(false);
+    cancelCase.cache.dispose();
+
+    const clearCase = await setup({ seed: [row(5)], online: false });
+    clearCase.files.remove = () => { throw new Error('explicit delete failed'); };
+    expect(() => clearCase.cache.clear()).toThrow('explicit delete failed');
+    clearCase.cache.dispose();
+  });
+
+  it('catches replaced-file delete failure in keepStream, warns redacted, preserves the committed copy, advances pump and avoids retries', async () => {
+    const oldCopy = row(1, { fileId: id(999), bytes: 1000, playedAt: 50 });
+    const evictable = row(10, { bytes: 1000, playedAt: 10 });
+    const { cache, index, files, source, streams, settle } = await setup({
+      native: true,
+      seed: [oldCopy, evictable],
+      settings: { limitBytes: 2000 },
+    });
+    const baseRemove = files.remove.bind(files);
+    files.remove = (name: string) => {
+      if (name === oldCopy.file) throw new Error(`EBUSY removing ${name} https://music.test/api/v1/stream/${id(701)}?sig=secret`);
+      baseRemove(name);
+    };
+    const trackGate = Promise.withResolvers<TrackSummary>();
+    source.track.mockImplementationOnce(() => trackGate.promise);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const key1 = cache.streamKey(entry(1), 'original', descriptorFor(id(1), 'original', id(701), 1500))!;
+      streams.complete(key1, 1500);
+      await Promise.resolve();
+      // Playback moves off track 1 before record() discards oldCopy.file.
+      cache.setOutlook(outlook('active', 2, 3));
+      await settle();
+      trackGate.resolve(track(1));
+      await settle();
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]?.[0]).toContain('[cache]');
+      expect(String(warn.mock.calls[0]?.[1])).toContain('EBUSY');
+      expect(String(warn.mock.calls[0]?.[1])).not.toContain('sig=secret');
+      const committed = index.row(1);
+      expect(committed?.fileId).toBe(id(701));
+      expect(files.disk.has(committed!.file)).toBe(true);
+      // pump() still ran after commit: 1500 + 1000 > 2000 evicted track 10 and started track 3.
+      expect(index.row(10)).toBeUndefined();
+      expect(files.disk.has(evictable.file)).toBe(false);
+      expect(streams.active()).toContain(keyOf(3));
+      // No retry loop for track 1.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(source.describes.filter(item => item.startsWith('1:'))).toEqual([]);
+      expect(streams.prefetches.filter(item => item.key === key1)).toEqual([]);
+    } finally {
+      warn.mockRestore();
+      cache.dispose();
+    }
   });
 });

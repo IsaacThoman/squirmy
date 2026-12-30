@@ -20,6 +20,7 @@ import { startRealtime } from '../../realtime/index.js'
 import { body, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum } from '../../test/factories.js'
+import { attachFetchGate, cleanupAcquisitionWork, flushSocket, type FetchGate } from '../../test/mock-sync.js'
 import { listenRealtime } from '../../test/realtime.js'
 import { OUTAGE_REASON } from '../acquisition/health.js'
 import { acquisitionModule } from '../acquisition/index.js'
@@ -64,6 +65,8 @@ describe('sessions with on-demand tracks', () => {
   let mock: MockProvider
   let rootDir = ''
   const devices: Device[] = []
+  const gates: FetchGate[] = []
+  const holdFetch = (match?: Parameters<typeof attachFetchGate>[2]) => attachFetchGate(mock, gates, match)
 
   beforeAll(async () => {
     await updateServerSettings({ musicBrainzEnabled: false, deezerEnabled: false, coverArtArchiveEnabled: false, wikidataEnabled: false, lrclibEnabled: false })
@@ -83,25 +86,47 @@ describe('sessions with on-demand tracks', () => {
     mock = createMockProvider({ secret, onError: () => {} })
     await createProvider({ name: 'Mock', baseUrl: await mock.listen(), secret, enabled: true, priority: 0 })
   }, 60_000)
+  const resetMockSettings = () => {
+    Object.assign(mock.settings, { beforeFetch: undefined, has: () => true, fail: false, delayMs: 0, busyTimes: 0, rateLimitedTimes: 0 })
+  }
+
   afterEach(async () => {
-    // A test that failed half way must not leave the provider lacking songs or failing for the next.
-    Object.assign(mock.settings, { has: () => true, fail: false, delayMs: 0 })
-    // Nor may the server still count it failing (acquisition/health.ts): each test starts
-    // from a provider that delivers, as a test that fails it would otherwise depend on
-    // whether the one before ended an outage.
-    await db.update(acquisitionProviders).set({ failingSince: null, failingRecordings: [], lastError: null })
     for (const device of devices.splice(0)) {
       device.client.dispose()
       device.socket.disconnect()
     }
     await sessionsModule.stop!()
+    // Drain held gates and any in-flight prefetches or outage jobs before restoring settings
+    // so neither newly-woken tone synthesis nor deferred retries leak into the next test.
+    await cleanupAcquisitionWork({ mock, gates, restoreSettings: resetMockSettings })
+    // Nor may the server still count it failing (acquisition/health.ts): each test starts
+    // from a provider that delivers, as a test that fails it would otherwise depend on
+    // whether the one before ended an outage.
+    await db.update(acquisitionProviders).set({ failingSince: null, failingRecordings: [], lastError: null })
   })
   afterAll(async () => {
-    await mock.close()
-    await acquisitionModule.stop!()
-    await stopJobs()
-    await app.close()
-    await rm(rootDir, { recursive: true, force: true })
+    let phase = 'cleanupAcquisitionWork'
+    const stallTimer = setTimeout(() => {
+      const mockActive = mock ? [...mock.jobs.values()].filter((job) => job.status === 'queued' || job.status === 'running').length : 0
+      const mockTotal = mock?.jobs.size ?? 0
+      console.warn(`[teardown-stall] sessions/on-demand.test.ts afterAll phase=${phase} gates=${gates.length} mockActive=${mockActive} mockTotal=${mockTotal}`)
+    }, 10_000)
+    stallTimer.unref()
+    try {
+      await cleanupAcquisitionWork({ mock, gates, restoreSettings: resetMockSettings })
+      phase = 'mock.close'
+      await mock.close()
+      phase = 'acquisitionModule.stop'
+      await acquisitionModule.stop!()
+      phase = 'stopJobs'
+      await stopJobs()
+      phase = 'app.close'
+      await app.close()
+      phase = 'rm(rootDir)'
+      await rm(rootDir, { recursive: true, force: true })
+    } finally {
+      clearTimeout(stallTimer)
+    }
   })
 
   async function device(user: User): Promise<Device> {
@@ -138,6 +163,34 @@ describe('sessions with on-demand tracks', () => {
   })
   const jobsFor = (ids: string[]) => db.select({ recordingId: acquisitionJobs.recordingId, status: acquisitionJobs.status }).from(acquisitionJobs)
     .where(inArray(acquisitionJobs.recordingId, ids)).orderBy(acquisitionJobs.id)
+
+  /** Waits until every started job for `ids` finishes, its outcome reaches `target`, and session follow-ups settle. */
+  async function settleSessionOutcomes(target: Device, ids: string[]) {
+    await backgroundSettled()
+    let settled: { recordingId: string | null; status: string }[] = []
+    await eventually(async () => {
+      const rows = await db.select({
+        recordingId: acquisitionJobs.recordingId,
+        status: acquisitionJobs.status,
+        completedAt: acquisitionJobs.completedAt,
+      }).from(acquisitionJobs).where(inArray(acquisitionJobs.recordingId, ids))
+      expect(rows.every((job) => job.completedAt !== null)).toBe(true)
+      settled = rows
+    }, 30_000)
+    await eventually(() => {
+      const snapshot = target.client.getSnapshot()
+      const entries = [...snapshot.queue.history, ...(snapshot.session.current ? [snapshot.session.current] : []), ...snapshot.queue.queue]
+      for (const job of settled) {
+        if (!job.recordingId) continue
+        const expected = job.status === 'completed' ? 'ready' : 'failed'
+        for (const entry of entries) {
+          if (entry.trackId === job.recordingId) expect(entry.state).toBe(expected)
+        }
+      }
+    }, 10_000)
+    await backgroundSettled()
+    await flushSocket(target.socket)
+  }
 
   async function startRemote(host: User) {
     const phone = await device(host)
@@ -325,7 +378,7 @@ describe('sessions with on-demand tracks', () => {
     // The second song, clicked in its album.
     phone.client.dispatch({ type: 'playTracks', tracks: album.ids.map((trackId) => ({ trackId, albumId: album.albumId, durationMs: 0, state: 'preparing' as const })), startIndex: 1, seed: 1, startedFrom: 'song' })
     await eventually(() => expect(phone.client.getSnapshot().session).toMatchObject({ playing: false, current: { trackId: album.ids[1], state: 'failed' } }))
-    await new Promise((resolve) => setTimeout(resolve, 500))
+    await settleSessionOutcomes(phone, album.ids)
     expect(phone.client.getSnapshot().session).toMatchObject({ playing: false, current: { trackId: album.ids[1] } })
     // No stop notice: the client tells it as a song that could not play.
     expect(phone.events.filter((event) => event.type === 'playback.unavailable')).toEqual([])
@@ -354,7 +407,7 @@ describe('sessions with on-demand tracks', () => {
     phone.client.dispatch({ type: 'setAutoplay', value: false })
     play(phone, album)
     await eventually(() => expect(phone.client.getSnapshot()).toMatchObject({ session: { playing: false, current: { state: 'failed' } }, outage: { kind: 'exhausted' } }))
-    await new Promise((resolve) => setTimeout(resolve, 500))
+    await settleSessionOutcomes(phone, album.ids)
     const stops = phone.events.filter((event) => event.type === 'playback.unavailable')
     expect(stops).toEqual([{ type: 'playback.unavailable', trackId: phone.client.getSnapshot().session.current!.trackId, kind: 'exhausted', reason: null }])
   }, 60_000)
@@ -368,7 +421,7 @@ describe('sessions with on-demand tracks', () => {
     phone.client.dispatch({ type: 'setAutoplay', value: false })
     play(phone, album)
     await eventually(() => expect(phone.client.getSnapshot()).toMatchObject({ session: { playing: false, current: { state: 'failed' } }, outage: { kind: 'unavailable' } }))
-    await new Promise((resolve) => setTimeout(resolve, 500))
+    await settleSessionOutcomes(phone, album.ids)
     const { session: { current }, queue: { queue } } = phone.client.getSnapshot()
     expect(phone.events.filter((event) => event.type === 'playback.unavailable')).toEqual([{ type: 'playback.unavailable', trackId: current!.trackId, kind: 'unavailable', reason: null }])
     // It stopped short of the end: the rest of the queue is kept for when the user plays on.
@@ -393,32 +446,43 @@ describe('sessions with on-demand tracks', () => {
   }, 60_000)
 
   it('fetches the current entry and the next five, in queue order', async () => {
-    // Slow enough that nothing finishes and moves the queue while the jobs are counted.
-    mock.settings.delayMs = 20_000
-    const album = await remoteAlbum(13)
+    // Hold deliveries so nothing finishes and moves the queue while the jobs are counted.
+    const album = await remoteAlbum(13, (index) => `Queued ${index + 1}`)
+    holdFetch()
     const phone = await device(await signIn({ canAcquire: true }))
     play(phone, album)
     await eventually(async () => expect((await jobsFor(album.ids)).map((job) => job.recordingId)).toEqual(album.ids.slice(0, 6)), 10_000)
-    await new Promise((resolve) => setTimeout(resolve, 500))
+    await backgroundSettled()
+    await flushSocket(phone.socket)
     expect((await jobsFor(album.ids)).map((job) => job.recordingId)).toEqual(album.ids.slice(0, 6))
     expect(phone.client.getSnapshot().session.current).toMatchObject({ trackId: album.ids[0], state: 'preparing' })
   }, 30_000)
 
-  it('fetches ahead and pauses on an outage in a detached device\'s own session, telling that device alone', async () => {
+  it('fetches the current entry and the next five in a detached device\'s own session', async () => {
     const user = await signIn({ canAcquire: true })
     const laptop = await device(user)
     const phone = await device(user)
     expect(await phone.client.detach()).toEqual({ ok: true })
 
     // Five ahead, as in the shared session.
-    mock.settings.delayMs = 20_000
-    const ahead = await remoteAlbum(13)
+    const ahead = await remoteAlbum(13, (index) => `Detached ${index + 1}`)
+    holdFetch()
     play(phone, ahead)
     await eventually(async () => expect((await jobsFor(ahead.ids)).map((job) => job.recordingId)).toEqual(ahead.ids.slice(0, 6)), 10_000)
-    mock.settings.delayMs = 0
+    await backgroundSettled()
+    await flushSocket(phone.socket)
+    expect((await jobsFor(ahead.ids)).map((job) => job.recordingId)).toEqual(ahead.ids.slice(0, 6))
+    expect(laptop.client.getSnapshot().session.current).toBeNull()
+  }, 30_000)
+
+  it('pauses on an outage in a detached device\'s own session, telling that device alone', async () => {
+    const user = await signIn({ canAcquire: true })
+    const laptop = await device(user)
+    const phone = await device(user)
+    expect(await phone.client.detach()).toEqual({ ok: true })
 
     mock.settings.fail = true
-    const album = await remoteAlbum(20)
+    const album = await remoteAlbum(20, (index) => `Outage ${index + 1}`)
     play(phone, album)
     await eventually(() => expect(phone.client.getSnapshot().session).toMatchObject({ playing: false, current: { state: 'failed' } }))
     const current = phone.client.getSnapshot().session.current!
@@ -429,8 +493,8 @@ describe('sessions with on-demand tracks', () => {
 
   it('re-requests a preparing track when play is pressed again after its file arrives without an outcome', async () => {
     // Hold the provider so the track stays in `preparing` while marked as already requested.
-    mock.settings.delayMs = 20_000
-    const album = await remoteAlbum(1)
+    const album = await remoteAlbum(1, () => 'Missed Outcome')
+    holdFetch()
     const phone = await device(await signIn({ canAcquire: true }))
     play(phone, album)
     await eventually(async () => expect((await jobsFor(album.ids)).length).toBe(1), 10_000)

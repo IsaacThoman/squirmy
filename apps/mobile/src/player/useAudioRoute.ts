@@ -9,7 +9,7 @@ let rawRoute: AudioRoute | null = null;
 let route: AudioRoute | null = null;
 let port: OutputPort | null = null;
 let read = false;
-let pending: Promise<void> | null = null;
+let pending: { outdated: boolean } | null = null;
 const routeListeners = new Set<() => void>();
 const portListeners = new Set<() => void>();
 const symbolCache = new Map<string, boolean>();
@@ -55,9 +55,9 @@ function applyOutputs(outputs: AudioOutput[] | undefined): RouteChange {
   const nextPort: OutputPort | null = uid
     ? { uid, icon: nextRaw?.icon ?? (['iPad', 'tablet'].includes(deviceNoun()) ? 'ipad' : 'iphone'), name: nextRaw?.name ?? `${deviceNoun()} Speaker` }
     : null;
-  read = true;
   if (nextRaw?.icon !== rawRoute?.icon || nextRaw?.name !== rawRoute?.name) rawRoute = nextRaw;
-  const portChanged = nextPort?.uid !== port?.uid || nextPort?.icon !== port?.icon || nextPort?.name !== port?.name;
+  const portChanged = !read || nextPort?.uid !== port?.uid || nextPort?.icon !== port?.icon || nextPort?.name !== port?.name;
+  read = true;
   if (portChanged) port = nextPort;
   const routeChanged = syncRoute();
   return { routeChanged, portChanged };
@@ -91,20 +91,22 @@ function loadAsync(): void {
     return;
   }
   if (pending) return;
-  pending = native.currentOutputsAsync().then(outputs => {
+  const request = { outdated: false };
+  pending = request;
+  const finish = (outputs?: AudioOutput[]) => {
+    if (pending !== request) return; // The last listener went away during the read.
     pending = null;
-    notify(applyOutputs(outputs));
-  }, () => {
-    pending = null;
-  });
+    if (request.outdated) loadAsync();
+    else if (outputs) notify(applyOutputs(outputs));
+  };
+  void native.currentOutputsAsync().then(finish, () => finish());
 }
 
 function refresh() {
-  if (NowPlaying?.currentOutputsAsync) {
-    loadAsync();
-    return;
-  }
-  notify(loadSync());
+  // A Bluetooth-to-CarPlay handoff can change ports several times during one read.
+  // Discard its stale result and read once more, even if the first request fails.
+  if (pending) pending.outdated = true;
+  else loadAsync();
 }
 
 function startListening() {

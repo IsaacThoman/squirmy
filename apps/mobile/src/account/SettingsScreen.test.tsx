@@ -346,6 +346,7 @@ describe('SettingsScreen, SettingsSectionScreen & AudioFormatScreen (Android)', 
     expect(screen.getByText('Include all server music')).toBeTruthy();
     expect(screen.getByText('Show star ratings')).toBeTruthy();
     expect(screen.getByText('Allow explicit content')).toBeTruthy();
+    expect(screen.getByText('Turn off to skip explicit songs and play clean versions when available')).toBeTruthy();
     library.unmount();
 
     const storage = render(<SettingsSectionScreen section="storage" />);

@@ -123,18 +123,20 @@ async function main() {
     })
     speaker = running
     let connection = status.connection
-    running.client.subscribe(() => {
+    const unsubscribe = running.client.subscribe(() => {
       const snapshot = running.client.getSnapshot()
       status.connection = snapshot.connection
       if (snapshot.connection !== connection) {
         connection = snapshot.connection
         if (connection === 'online') log(`Connected to ${server} as “${config.name}”`)
-        if (connection === 'offline') log(`Lost the connection to ${server}; reconnecting`)
+        if (connection === 'offline' && !running.client.isDisposed()) log(`Lost the connection to ${server}; reconnecting`)
       }
     })
-    stop.signal.addEventListener('abort', () => signOut(), { once: true })
+    stop.signal.addEventListener('abort', signOut, { once: true })
     await signedOut
+    stop.signal.removeEventListener('abort', signOut)
     running.stop()
+    unsubscribe()
     speaker = null
     if (stop.signal.aborted) break
     log('The server signed this speaker out; pairing again')

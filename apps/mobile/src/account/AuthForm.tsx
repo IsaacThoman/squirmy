@@ -5,6 +5,7 @@ import { BrandMark } from '../BrandMark';
 import { sentenceCase } from '../dialogButtons';
 import { Button, DropdownMenu, MaterialShape, Text, TextField, useKeyboardInset, useM3Colors, type TextFieldHandle } from '../material';
 import { Icon } from '../ui';
+import { SystemBack } from '../systemBack';
 import { protocolNames, type Server } from './server';
 import { displayAddress, serverVersion } from './address';
 
@@ -29,8 +30,8 @@ export type FieldKind = 'url' | 'username' | 'password' | 'newPassword' | 'code'
 export type FieldHandle = { focus: () => void; clear: () => void };
 
 /** Every page before the app opens under the mascot. `destructive` (deleting the account) shows a warning instead, on Android. */
-/** `onCancel`: iOS puts Cancel in the navigation bar, as when adding an account. Android's page has none. */
-export type AuthPageProps = { title: string; message: string; destructive?: boolean; onCancel?: () => void; children: ReactNode };
+/** iOS puts Cancel in the navigation bar. Android takes system Back for the current step. */
+export type AuthPageProps = { title: string; message: string; destructive?: boolean; onCancel?: () => void; onBack?: () => void; children: ReactNode };
 export type AuthSectionProps = { title?: string; footer?: string | null; tone?: 'error' | 'note'; children: ReactNode };
 export type AuthFieldProps = {
   kind: FieldKind;
@@ -67,12 +68,13 @@ const SectionTone = createContext(false);
  * warning on `errorContainer` for deleting the account), an emphasized headline, then the section's fields, buttons and links. It scrolls clear of the
  * keyboard, which a drag puts away.
  */
-export function AuthPage({ title, message, destructive, children }: AuthPageProps) {
+export function AuthPage({ title, message, destructive, onBack, children }: AuthPageProps) {
   const colors = useM3Colors();
   const { top, bottom } = useSafeAreaInsets();
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const keyboard = useKeyboardInset(scroll);
   return <View style={[styles.page, { backgroundColor: colors.surface, paddingBottom: keyboard }]}>
+    {onBack && <SystemBack enabled onBack={onBack} />}
     <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
       contentContainerStyle={[styles.content, { paddingTop: top + 40, paddingBottom: bottom + 24 }]}>
       <View style={styles.header}>

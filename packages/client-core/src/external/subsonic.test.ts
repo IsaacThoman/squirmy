@@ -61,6 +61,20 @@ function server(replies: Responses = {}) {
 }
 
 describe('Subsonic and OpenSubsonic accounts', () => {
+  it('carries cancellation through track, favorites and playlist reads', async () => {
+    const { catalog, userdata, calls, id } = server({ getStarred2: { starred2: { song: [song, { ...song, id: 'second' }] } } })
+    const signal = new AbortController().signal
+    const lists = await userdata.playlists!({}, { signal })
+    await userdata.playlist!(lists.items[0]!.id, { signal })
+    await catalog.track!(id('track', song.id), {}, { signal })
+    const first = await userdata.likes!('track', { limit: 1 }, { signal })
+    if (first.nextCursor) await userdata.likes!('track', { cursor: first.nextCursor }, { signal })
+    for (const call of calls) expect(call.init.signal).toBe(signal)
+    expect(calls.filter(call => call.method === 'getStarred2')).toHaveLength(1)
+    await userdata.likes!('track')
+    expect(calls.at(-1)?.init.signal).toBeUndefined()
+  })
+
   it('uses salted UTF-8 token auth, preserves a proxy prefix and learns permissions and libraries', async () => {
     const { input, calls } = server({
       getOpenSubsonicExtensions: { openSubsonicExtensions: [{ name: 'songLyrics', versions: [1, 2] }] },
@@ -394,6 +408,119 @@ describe('Subsonic audio and lyrics', () => {
 })
 
 describe('Subsonic writes', () => {
+  function editablePlaylist(order: string[]) {
+    const { id, userdata, calls, db, fetch } = server({
+      getPlaylist: params => ({ playlist: { ...playlist, id: params.get('id'), songCount: order.length, entry: order.map(id => ({ id, title: id })) } }),
+      createPlaylist: params => {
+        order.splice(0, order.length, ...params.getAll('songId'))
+        return {}
+      },
+      updatePlaylist: params => {
+        for (const index of params.getAll('songIndexToRemove')) order.splice(Number(index), 1)
+        order.push(...params.getAll('songIdToAdd'))
+        return {}
+      },
+    })
+    const key = id('playlist', '123')
+    const readIds = async () => (await userdata.playlist!(key)).items.map(item => item.itemId)
+    return { key, userdata, calls, db, order, readIds, id, fetch }
+  }
+
+  it('keeps the original item and anchor IDs through a saved move, a refresh and its undo', async () => {
+    const { key, userdata, order, readIds } = editablePlaylist(['A', 'B', 'C'])
+    const [a, b, c] = await readIds()
+    const moved = await userdata.movePlaylistItem!(key, { itemId: a!, toIndex: 2, anchor: { itemId: c!, side: 'after' } })
+    expect(order).toEqual(['B', 'C', 'A'])
+    expect(moved.items.map(item => item.itemId)).toEqual([b, c, a])
+    expect(await readIds()).toEqual([b, c, a])
+    await userdata.movePlaylistItem!(key, {
+      itemId: a!, toIndex: 0, anchor: { itemId: b!, side: 'before' }, expectedSource: { previousId: c },
+    })
+    expect(order).toEqual(['A', 'B', 'C'])
+    expect(await readIds()).toEqual([a, b, c])
+  })
+
+  it('targets the queued occurrence across a move and successive removals without persisting slot IDs', async () => {
+    const { key, userdata, order, db, readIds } = editablePlaylist(['A', 'B', 'A', 'C', 'A'])
+    const before = await readIds()
+    const [first, b, middle, c, last] = before
+    await userdata.movePlaylistItem!(key, { itemId: first!, toIndex: 4 })
+    await userdata.removePlaylistItem!(key, b!)
+    await userdata.removePlaylistItem!(key, middle!)
+    expect(order).toEqual(['C', 'A', 'A'])
+    expect(await readIds()).toEqual([c, last, first])
+    await expect(userdata.removePlaylistItem!(key, middle!)).rejects.toMatchObject({ code: 'playlist_changed' })
+    for (const id of before) expect(db.has('id.' + id)).toBe(false)
+  })
+
+  it('gives a re-added duplicate a fresh ID and keeps the first copy when deduplicating', async () => {
+    const { key, userdata, id, readIds } = editablePlaylist(['A', 'A'])
+    const [first, second] = await readIds()
+    await userdata.removePlaylistItem!(key, first!)
+    const added = await userdata.addPlaylistItems!(key, { tracks: [{ trackId: id('track', 'A') }] })
+    expect(added.items[0]!.itemId).toBe(second)
+    expect([first, second]).not.toContain(added.items[1]!.itemId)
+    await userdata.dedupePlaylist!(key, false)
+    expect(await readIds()).toEqual([second])
+  })
+
+  it('does not revive stale slot IDs when an edited playlist leaves the cache', async () => {
+    const { key, userdata, calls, id, readIds } = editablePlaylist(['A', 'A', 'B'])
+    const [first, second] = await readIds()
+    await userdata.movePlaylistItem!(key, { itemId: first!, toIndex: 1 })
+    expect((await readIds())[0]).toBe(second)
+    for (let i = 0; i < 20; i++) await userdata.playlist!(id('playlist', String(i)))
+    await expect(userdata.removePlaylistItem!(key, first!)).rejects.toMatchObject({ code: 'playlist_changed' })
+    expect(calls.some(call => call.method === 'updatePlaylist')).toBe(false)
+  })
+
+  it('ignores a delayed pre-move refresh before applying the next queued edit', async () => {
+    const { key, userdata, order, readIds, fetch } = editablePlaylist(['A', 'B', 'C'])
+    const [a, b] = await readIds()
+    let release!: () => void
+    const delay = new Promise<void>(resolve => { release = resolve })
+    const respond = fetch.getMockImplementation()!
+    fetch.mockImplementationOnce(async (...args) => {
+      const response = await respond(...args)
+      await delay
+      return response
+    })
+    const pending = readIds()
+    await userdata.movePlaylistItem!(key, { itemId: a!, toIndex: 2 })
+    release()
+    await expect(pending).rejects.toMatchObject({ code: 'playlist_changed' })
+    await userdata.removePlaylistItem!(key, b!)
+    expect(order).toEqual(['C', 'A'])
+  })
+
+  it('rejects stale undo neighbors and discards saved IDs after an external reorder, even back to the initial songs', async () => {
+    const { key, userdata, order, calls, readIds } = editablePlaylist(['A', 'B', 'A', 'C'])
+    const [first, b, second, c] = await readIds()
+    await userdata.movePlaylistItem!(key, { itemId: first!, toIndex: 3 })
+    await expect(userdata.movePlaylistItem!(key, {
+      itemId: first!, toIndex: 0, anchor: { itemId: b!, side: 'before' }, expectedSource: { previousId: second },
+    })).rejects.toMatchObject({ code: 'playlist_changed' })
+    order.splice(0, order.length, 'A', 'B', 'A', 'C')
+    await expect(userdata.removePlaylistItem!(key, second!)).rejects.toMatchObject({ code: 'playlist_changed' })
+    await expect(userdata.movePlaylistItem!(key, { itemId: c!, toIndex: 1 })).rejects.toMatchObject({ code: 'playlist_changed' })
+    expect(calls.filter(call => call.method !== 'getPlaylist')).toHaveLength(1)
+  })
+
+  it('does not attach a proposed order to a different sequence returned after the write', async () => {
+    let order = ['A', 'B', 'C']
+    const { id, userdata, calls } = server({
+      getPlaylist: () => ({ playlist: { ...playlist, entry: order.map(id => ({ id, title: id })) } }),
+      createPlaylist: () => { order = ['C', 'B', 'A']; return {} },
+    })
+    const key = id('playlist', '123')
+    const [a, b] = (await userdata.playlist!(key)).items
+    const actual = await userdata.movePlaylistItem!(key, { itemId: a!.itemId, toIndex: 2 })
+    expect(actual.items.map(item => item.track.title)).toEqual(order)
+    expect(actual.items.map(item => item.itemId)).not.toContain(b!.itemId)
+    await expect(userdata.removePlaylistItem!(key, b!.itemId)).rejects.toMatchObject({ code: 'playlist_changed' })
+    expect(calls.some(call => call.method === 'updatePlaylist')).toBe(false)
+  })
+
   it('accepts empty playlist cover IDs in browse, search and playlist detail, using track covers when possible', async () => {
     const empty = { ...playlist, coverArt: '' }
     const { userdata, catalog, search, id } = server({

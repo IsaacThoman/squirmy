@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { findTarget } = require('../apple-target');
 const { IOSConfig, withAppDelegate, withEntitlementsPlist, withInfoPlist, withXcodeProject } = require('expo/config-plugins');
 
 /**
@@ -84,6 +85,10 @@ module.exports = (config, { widgets = true, siri = true } = {}) => {
 
   config = withAppDelegate(config, mod => {
     const appDelegate = mod.modResults;
+    // app.config.js enables Siri for every CarPlay build. One handler owns both routes,
+    // including incremental prebuilds that still have the old CarPlay-only handler.
+    const legacy = mediaHandlerMethod.replace('SquirmyMediaIntentHandler()', 'SquirmyPlayMediaIntentHandler()');
+    appDelegate.contents = appDelegate.contents.replace(legacy, mediaHandlerMethod);
     if (siri) {
       if (appDelegate.language !== 'swift' || !appDelegate.contents.includes(appDelegateMarker)) {
         throw new Error('Squirmy’s media suggestions could not find Expo’s generated app delegate.');
@@ -96,7 +101,7 @@ module.exports = (config, { widgets = true, siri = true } = {}) => {
       }
     } else if (appDelegate.contents.includes(mediaHandlerMethod)) {
       appDelegate.contents = appDelegate.contents
-        .replace(/^import Intents\n/, '')
+        .replace(/^import Intents\n/m, '')
         .replace(mediaHandlerMethod, appDelegateMarker);
     }
     return mod;
@@ -107,6 +112,8 @@ module.exports = (config, { widgets = true, siri = true } = {}) => {
     const sourceRoot = IOSConfig.Paths.getSourceRoot(mod.modRequest.projectRoot);
     const groupName = path.basename(sourceRoot);
     const iosRoot = path.dirname(sourceRoot);
+    const app = findTarget(project, groupName);
+    if (!app) throw new Error(`Could not find the ${groupName} app target.`);
 
     // React Native starts once per process: in the phone's window, or without one when Siri,
     // Shortcuts or a widget launches the app in the background (`SquirmySceneDelegate`).
@@ -122,7 +129,7 @@ module.exports = (config, { widgets = true, siri = true } = {}) => {
         fs.copyFileSync(path.join(__dirname, folder, name), path.join(sourceRoot, name));
         const filepath = path.posix.join(groupName, name);
         if (!project.hasFile(filepath)) {
-          IOSConfig.XcodeUtils.addBuildSourceFileToGroup({ filepath, groupName, project });
+          IOSConfig.XcodeUtils.addBuildSourceFileToGroup({ filepath, groupName, project, targetUuid: app.uuid });
         }
       }
     }
@@ -134,7 +141,7 @@ module.exports = (config, { widgets = true, siri = true } = {}) => {
     }
     writeExtensionFiles(path.join(iosRoot, extensionName), mod);
     const target = existing ?? addExtensionTarget(project, mod);
-    syncExtensionTarget(project, target, mod);
+    syncExtensionTarget(project, target, mod, app);
     return mod;
   });
 };
@@ -257,7 +264,7 @@ function addExtensionTarget(project, mod) {
  * both clean and incremental prebuilds so version numbers, accent colors, and new files
  * never drift from the app target.
  */
-function syncExtensionTarget(project, target, mod) {
+function syncExtensionTarget(project, target, mod, app) {
   const objects = project.hash.project.objects;
   const bundleId = `${mod.ios.bundleIdentifier}.widgets`;
 
@@ -324,7 +331,6 @@ function syncExtensionTarget(project, target, mod) {
     }
   }
 
-  const app = IOSConfig.XcodeUtils.getApplicationNativeTarget({ project, projectName: IOSConfig.XcodeUtils.getProjectName(mod.modRequest.projectRoot) });
   const appSettings = buildSettingsOf(project, app.target.buildConfigurationList);
   const configurationList = objects.XCConfigurationList[target.pbxNativeTarget.buildConfigurationList];
   for (const { value } of configurationList.buildConfigurations) {

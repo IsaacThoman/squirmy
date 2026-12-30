@@ -82,6 +82,8 @@ export class CrossfadeEngine implements BrowserEngine {
   private media: EngineMedia | undefined
   private preloaded: EnginePreload | null = null
   private standby: Standby | null = null
+  private cancellingStandby = false
+  private handingOver: Slot | null = null
   private fade: Fade | null = null
   private watcher: ReturnType<typeof setInterval> | null = null
   private beatWake: ReturnType<typeof setTimeout> | undefined
@@ -128,14 +130,18 @@ export class CrossfadeEngine implements BrowserEngine {
 
   /** Crossfades over `seconds` from the next song on; 0 turns it off. */
   setCrossfade(seconds: number): void {
-    if (seconds === this.seconds) return
-    this.seconds = Math.max(0, seconds)
+    const clamped = Math.max(0, seconds)
+    if (clamped === this.seconds) return
+    this.seconds = clamped
     this.route()
   }
 
   /** Fits each crossfade to the songs' outro and intro (`crossfadePlan`'s Smart transitions). */
   setSmartTransitions(on: boolean): void {
+    if (on === this.smart) return
     this.smart = on
+    if (this.standby?.starting && !this.fadeDue(this.standby)) this.cancelStandbyStart()
+    this.watch()
   }
 
   load(request: EngineLoad): void {
@@ -166,6 +172,7 @@ export class CrossfadeEngine implements BrowserEngine {
       return this.sync()
     }
     this.media = request.media
+    this.cancelStandbyStart()
     this.active.engine.load(request)
     this.sync()
   }
@@ -184,13 +191,16 @@ export class CrossfadeEngine implements BrowserEngine {
   pause(): void {
     this.settle()
     this.active.engine.pause()
+    this.cancelStandbyStart()
     this.sync()
   }
 
   seek(positionMs: number): void {
     this.settle()
+    this.cancelStandbyStart()
     this.active.engine.seek(positionMs)
     this.sync()
+    this.watch()
   }
 
   setGain(gain: number): void {
@@ -202,6 +212,7 @@ export class CrossfadeEngine implements BrowserEngine {
     this.settle()
     this.rate = rate
     for (const { engine } of this.slots) engine.setRate?.(rate)
+    if (this.standby?.starting && !this.fadeDue(this.standby)) this.cancelStandbyStart()
     this.watch()
   }
 
@@ -301,7 +312,10 @@ export class CrossfadeEngine implements BrowserEngine {
     if (standby?.request.entryId === request.entryId && standby.request.url === request.url) {
       standby.request = request
       this.other(this.active).engine.setGain(request.gain)
-      return this.sync()
+      if (standby.starting && !this.fadeDue(standby)) this.cancelStandbyStart()
+      this.sync()
+      this.watch()
+      return
     }
     this.dropStandby()
     // The other engine is still fading out: the preload waits for it.
@@ -337,18 +351,35 @@ export class CrossfadeEngine implements BrowserEngine {
           this.media = this.preloaded.media
           this.preloaded = null
         }
+      } else if (this.standby?.starting) {
+        if (event.type === 'error' || (event.type === 'status' && !this.fadeDue(this.standby))) {
+          this.cancelStandbyStart()
+        }
       }
       this.emit(event)
       return this.sync()
     }
-    if (this.fade?.outgoing === slot) return
+    if (this.fade?.outgoing === slot || this.handingOver === slot) return
     const standby = this.standby
-    if (!standby) return
+    if (!standby) {
+      if (event.type === 'status' && (event.status.state === 'playing' || event.status.state === 'buffering')) {
+        slot.engine.stop()
+      }
+      return
+    }
     if (event.type === 'error') return this.standbyFailed()
     if (event.type !== 'status' || event.status.entryId !== standby.request.entryId) return
     if (event.status.state === 'paused' && !standby.starting) standby.ready = true
-    if (event.status.state === 'playing' && standby.starting) this.begin()
-    this.sync()
+    if (event.status.state === 'playing') {
+      if (standby.starting && this.fadeDue(standby)) {
+        this.begin()
+        return
+      }
+      if (!this.cancellingStandby) this.resetStandby(slot, standby)
+    } else if (event.status.state === 'buffering' && !standby.starting && !this.cancellingStandby) {
+      this.resetStandby(slot, standby)
+    }
+    if (!this.cancellingStandby) this.sync()
   }
 
   /**
@@ -368,7 +399,12 @@ export class CrossfadeEngine implements BrowserEngine {
     const context = this.ensureContext()
     if (context.state !== 'running') void context.resume().catch(() => {})
     // Start incoming before swapping `active` so a synchronous `status` event never precedes `ended`.
-    incoming.engine.play()
+    this.handingOver = incoming
+    try {
+      incoming.engine.play()
+    } finally {
+      this.handingOver = null
+    }
     this.active = incoming
     this.media = standby.request.media
     outgoing.engine.stop()
@@ -393,6 +429,7 @@ export class CrossfadeEngine implements BrowserEngine {
   private watch(): void {
     clearTimeout(this.beatWake)
     this.beatWake = undefined
+    if (this.cancellingStandby) return
     const standby = this.standby
     if (!standby?.ready || standby.starting) return
     const status = this.active.engine.getStatus()
@@ -414,6 +451,39 @@ export class CrossfadeEngine implements BrowserEngine {
     // Mute the incoming slot before playback starts so no full-volume burst leaks before the fade curve begins.
     this.setFadeGain(incoming, 0)
     incoming.engine.play()
+  }
+
+  /** Whether a crossfade from the active entry into `standby` is currently due. */
+  private fadeDue(standby: Standby): boolean {
+    if (this.fade || this.seconds === 0 || standby.request.continuesAlbum) return false
+    const status = this.active.engine.getStatus()
+    const plan = this.plan(standby.request)
+    if (status.state !== 'playing' || status.entryId === null || !plan) return false
+    const untilFade = (plan.outgoingEndMs - status.positionMs - plan.fadeMs) / this.rate
+    return plan.beatMatched ? untilFade <= 0 : untilFade <= START_LEAD_MS
+  }
+
+  /** Cancels an in-flight standby pre-roll while keeping the entry loaded and ready for a future fade. */
+  private cancelStandbyStart(): void {
+    const standby = this.standby
+    if (!standby?.starting) return
+    this.resetStandby(this.other(this.active), standby)
+  }
+
+  /** Pauses a standby deck (muted) and rewinds it to its planned fade-in point without dropping it. */
+  private resetStandby(slot: Slot, standby: Standby): void {
+    standby.starting = false
+    this.setFadeGain(slot, 0)
+    const wasCancelling = this.cancellingStandby
+    this.cancellingStandby = true
+    try {
+      slot.engine.pause()
+      if (this.standby === standby && slot.engine.getStatus().positionMs !== standby.startMs) {
+        slot.engine.seek(standby.startMs)
+      }
+    } finally {
+      this.cancellingStandby = wasCancelling
+    }
   }
 
   /** The fade into `incoming` (`crossfadePlan`), once the loaded entry's length is known. */

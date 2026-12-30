@@ -41,6 +41,7 @@ const EXPOSED_RESPONSE_HEADERS = [
   'ETag',
   'Content-Type',
   'X-Squirmy-Server-Version',
+  'X-Squirmy-Start-Frame',
 ].join(', ')
 
 interface ActiveProxy {

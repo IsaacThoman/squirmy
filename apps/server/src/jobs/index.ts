@@ -2,7 +2,7 @@ import type { JobQueueStats } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { fromDrizzle, PgBoss, type QueueOptions } from 'pg-boss'
 import { getConfig } from '../config.js'
-import { db } from '../database/client.js'
+import { db, type Executor } from '../database/client.js'
 import { newId } from '../lib/ids.js'
 import { inLane } from '../lib/lane.js'
 import type { EnqueueOptions, JobDefinition, JobHandler, JobRegistry } from './types.js'
@@ -228,6 +228,21 @@ export async function stopJobs() {
 }
 
 /**
+ * Counts jobs of `names` that are active, retrying, immediate, or due now.
+ * Immediate created jobs have start_after = created_on, which can postdate this
+ * statement's transaction start now() when they commit before our snapshot; count them
+ * unconditionally and compare deferred jobs against clock_timestamp() instead of now().
+ */
+export async function countPendingJobs(names: readonly string[], executor: Executor = db): Promise<number> {
+  if (names.length === 0) return 0
+  const [row] = await executor.execute<{ pending: number }>(sql`
+    select count(*)::int as pending from pgboss.job
+    where name in ${names}
+      and (state in ('active', 'retry') or (state = 'created' and (start_after <= created_on or start_after <= clock_timestamp())))`)
+  return row?.pending ?? 0
+}
+
+/**
  * For tests: resolves once no job is ready or active. Jobs waiting out a retry backoff are
  * pulled forward so failures settle quickly; jobs deferred with `startAfter` are left alone.
  */
@@ -241,11 +256,9 @@ export async function drainJobs({ timeoutMs = 20_000 } = {}) {
     await db.execute(sql`update pgboss.job set start_after = now() where name in ${names} and state = 'retry' and start_after > now()`)
     // Every retry counts as pending, whatever its start_after: a job can fail between the
     // update above and this count, and its retry is not done just because it waits.
-    const [row] = await db.execute<{ pending: number }>(sql`
-      select count(*)::int as pending from pgboss.job
-      where name in ${names} and (state in ('active', 'retry') or (state = 'created' and start_after <= now()))`)
-    if (!row?.pending) return
-    if (Date.now() > deadline) throw new Error(`${row.pending} jobs still pending after ${timeoutMs} ms`)
+    const pending = await countPendingJobs(names)
+    if (!pending) return
+    if (Date.now() > deadline) throw new Error(`${pending} jobs still pending after ${timeoutMs} ms`)
     for (const id of workerIds) instance.notifyWorker(id)
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
