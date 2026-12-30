@@ -156,6 +156,8 @@ export const apiRoutes = {
   'userdata.addPlaylistItems': 'POST /playlists/:id/items',
   'userdata.movePlaylistItem': 'POST /playlists/:id/items/move',
   'userdata.removePlaylistItem': 'DELETE /playlists/:id/items/:itemId',
+  'userdata.removePlaylistItems': 'POST /playlists/:id/items/remove',
+  'userdata.restorePlaylistItems': 'POST /playlists/:id/items/restore',
   'userdata.playlistFolders': 'GET /playlists/folders',
   'userdata.createPlaylistFolder': 'POST /playlists/folders',
   'userdata.deletePlaylistFolder': 'DELETE /playlists/folders/:id',

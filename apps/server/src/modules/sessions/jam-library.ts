@@ -228,7 +228,7 @@ export async function jamLibrary(app: FastifyInstance) {
   app.post('/playlists/:id/items', request => editPlaylist<JamPlaylistAddResult>(request, async (hostId, id) => {
     const { tracks, skipDuplicates } = AddPlaylistItemsRequest.parse(request.body)
     const added = await appendPlaylistItems(hostId, id, tracks, { skipDuplicates })
-    return { ok: true, skipped: added < tracks.length }
+    return { ok: true, skipped: added.length < tracks.length }
   }))
   app.post('/playlists/:id/items/move', request => editPlaylist(request, async (hostId, id) => {
     await movePlaylistItem(hostId, id, MovePlaylistItemRequest.parse(request.body))

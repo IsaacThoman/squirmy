@@ -1,5 +1,5 @@
 import {
-  AlbumDetail, AlbumPage, ArtistPage, CustomMixConfig, HistoryPage, MixPage, MixSchedule, Ok, PLAYLIST_ITEM_LIMIT, PLAYLIST_LIMIT, PlaylistDetail, PlaylistPage, PlaylistSummary, queryKeys, TrackPage,
+  AddPlaylistItemsResult, AlbumDetail, AlbumPage, ArtistPage, CustomMixConfig, HistoryPage, MixPage, MixSchedule, Ok, PLAYLIST_ITEM_LIMIT, PLAYLIST_LIMIT, PlaylistDetail, PlaylistPage, PlaylistSummary, queryKeys, TrackPage,
   TrackSummary, UserSettings, WantPage,
 } from '@squirmy/contracts'
 import { and, asc, eq, inArray } from 'drizzle-orm'
@@ -17,6 +17,7 @@ import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createLibraryRoot } from '../../test/factories.js'
 import { invalidateProviders } from '../acquisition/providers.js'
 import { setRating } from './likes.js'
+import { setPlaylistCollaborator } from './playlists.js'
 import { refreshWants } from './wants.js'
 
 vi.mock('../../realtime/index.js', async (importOriginal) => ({
@@ -284,6 +285,93 @@ describe('userdata', () => {
       expect(detail.items.map((item) => item.track.id)).toEqual([gray, a, a, c, c])
       expect(await positions(playlist.id)).toEqual([0, 1, 2, 3, 4])
       expect(errorCode(await call(mira, { method: 'DELETE', url: `/playlists/${playlist.id}/items/${newId()}` }), 404)).toBe('playlist_item_not_found')
+    })
+
+    describe('undoing a change', () => {
+      const setup = async (count = 5) => {
+        const { tracks } = await createAlbum({ owned: true, tracks: Array.from({ length: count }, (_, index) => ({ title: `T${index}` })) })
+        const ids = tracks.map((track) => track.recordingId)
+        const { id } = await create(mira, { name: 'Undo' })
+        const send = (path: string, itemIds: string[], who = mira) => call(who, { method: 'POST', url: `/playlists/${id}/items/${path}`, payload: { itemIds } })
+        const put = async (...trackIds: string[]) => body(await add(mira, id, { tracks: trackIds.map((trackId) => ({ trackId })) }), AddPlaylistItemsResult)
+        const songs = (detail: PlaylistDetail) => detail.items.map((item) => ids.indexOf(item.track.id))
+        const read = async () => body(await call(mira, { url: `/playlists/${id}` }), PlaylistDetail)
+        return { id, ids, send, put, songs, read }
+      }
+
+      it('puts removed songs back as the same items, in the places they had', async () => {
+        const { id, ids, send, put, songs } = await setup()
+        const { items } = await put(...ids)
+        for (const picked of [[0], [4], [2], [0, 1, 3], [1, 2, 4], [0, 1, 2, 3, 4]]) {
+          const itemIds = picked.map((index) => items[index]!.itemId)
+          const without = body(await send('remove', itemIds), PlaylistDetail)
+          expect(songs(without)).toEqual([0, 1, 2, 3, 4].filter((index) => !picked.includes(index)))
+          expect(body(await send('restore', itemIds.reverse()), PlaylistDetail).items).toEqual(items)
+          expect(await positions(id)).toEqual([0, 1, 2, 3, 4])
+        }
+        // The single removal every client uses can be undone too, once.
+        await call(mira, { method: 'DELETE', url: `/playlists/${id}/items/${items[1]!.itemId}` })
+        expect(body(await send('restore', [items[1]!.itemId]), PlaylistDetail).items).toEqual(items)
+        expect(errorCode(await send('restore', [items[1]!.itemId]), 409)).toBe('nothing_to_undo')
+      })
+
+      it('keeps what else changed meanwhile, and goes after the nearest song still there', async () => {
+        const { id, ids, send, put, songs } = await setup(6)
+        const { items } = await put(...ids.slice(0, 5))
+        await send('remove', [items[2]!.itemId])
+        // The song before it goes as well, the last comes first, and another is added.
+        await send('remove', [items[1]!.itemId])
+        await call(mira, { method: 'POST', url: `/playlists/${id}/items/move`, payload: { itemId: items[4]!.itemId, toIndex: 0 } })
+        await put(ids[5]!)
+        expect(songs(body(await send('restore', [items[2]!.itemId]), PlaylistDetail))).toEqual([4, 0, 2, 3, 5])
+      })
+
+      it('neither loses nor doubles a song added again by hand before a late undo', async () => {
+        const { ids, send, put, songs, read } = await setup(3)
+        const { items } = await put(...ids)
+        await send('remove', [items[0]!.itemId])
+        const again = await put(ids[0]!)
+        expect(songs(body(await send('restore', [items[0]!.itemId]), PlaylistDetail))).toEqual([1, 2, 0])
+        expect((await read()).items.at(-1)!.itemId).toBe(again.addedItemIds![0])
+
+        // A copy that was there all along does not count as added again.
+        await put(ids[1]!)
+        await send('remove', [items[1]!.itemId])
+        expect(songs(body(await send('restore', [items[1]!.itemId]), PlaylistDetail))).toEqual([1, 2, 0, 1])
+      })
+
+      it('takes back only the items an addition made, whatever happened to them since', async () => {
+        const { id, ids, send, put, songs } = await setup(4)
+        await put(ids[0]!)
+        const [one, other] = await Promise.all([put(ids[1]!, ids[2]!), put(ids[1]!)])
+        expect(one.addedItemIds).toHaveLength(2)
+        expect(songs(body(await send('remove', other.addedItemIds!), PlaylistDetail))).toEqual([0, 1, 2])
+        // Removed and added again by hand: the late undo leaves the new copy alone.
+        await call(mira, { method: 'DELETE', url: `/playlists/${id}/items/${one.addedItemIds![0]}` })
+        await put(ids[1]!)
+        expect(songs(body(await send('remove', one.addedItemIds!), PlaylistDetail))).toEqual([0, 1])
+        expect(songs(body(await send('remove', one.addedItemIds!), PlaylistDetail))).toEqual([0, 1])
+        const skipped = body(await add(mira, id, { tracks: [{ trackId: ids[0]! }], skipDuplicates: true }), AddPlaylistItemsResult)
+        expect(skipped.addedItemIds).toEqual([])
+      })
+
+      it('is for the person who removed them, while they may edit, for 15 minutes', async () => {
+        const { id, ids, send, put } = await setup(2)
+        const { items } = await put(...ids)
+        const itemIds = [items[0]!.itemId]
+        await setPlaylistCollaborator(mira.id, id, lune.id, 'edit')
+        await send('remove', itemIds)
+        expect(errorCode(await send('restore', itemIds, lune), 409)).toBe('nothing_to_undo')
+        await setPlaylistCollaborator(mira.id, id, lune.id, 'add')
+        expect(errorCode(await send('restore', itemIds, lune), 403)).toBe('forbidden')
+        expect(errorCode(await send('remove', [items[1]!.itemId], lune), 403)).toBe('forbidden')
+        const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16 * 60_000)
+        try {
+          expect(errorCode(await send('restore', itemIds), 409)).toBe('nothing_to_undo')
+        } finally {
+          now.mockRestore()
+        }
+      })
     })
 
     it('uses the covers of the first four distinct albums', async () => {

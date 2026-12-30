@@ -1,4 +1,4 @@
-import type { AlbumSummary, CachePinEntityType, CreateCustomMixRequest, LikeEntityType, MixSummary, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
+import type { AlbumSummary, CachePinEntityType, CreateCustomMixRequest, LikeEntityType, MixSummary, PlaylistDetail, PlaylistItem, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import type { ShareTarget } from '@/components/share/ShareDialog'
 
@@ -46,6 +46,8 @@ export type LibraryActions = {
   addToPlaylist: (playlist: Pick<PlaylistSummary, 'id' | 'name'>, tracks: TrackSummary[]) => Promise<boolean>
   /** Opens the new playlist dialog; the playlist starts with `tracks` when given. */
   newPlaylist: (tracks?: TrackSummary[]) => void
+  /** Says on the player's status line that songs were taken out of a playlist, with Undo. `playlist` is what is left. */
+  songsRemoved: (playlist: PlaylistDetail, items: PlaylistItem[]) => void
   /** The server lets members make public links; off, nothing offers Share. */
   sharingEnabled: boolean
   /** Opens the dialog that makes a public link to an album, playlist or song. */
@@ -86,6 +88,7 @@ export type LibraryCommands = Pick<
   | 'setWanted'
   | 'addToPlaylist'
   | 'newPlaylist'
+  | 'songsRemoved'
   | 'share'
   | 'downloadTrackFile'
   | 'newMix'

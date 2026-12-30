@@ -12,6 +12,7 @@ import type {
   AcquisitionUsage,
   ActivityResponse,
   AddPlaylistItemsRequest,
+  AddPlaylistItemsResult,
   AdminUploadAlbumQuery,
   AdminUploadsQuery,
   AlbumAcquirableFormats,
@@ -145,6 +146,7 @@ import type {
   PlaylistDetail,
   PlaylistFolder,
   PlaylistFolderRequest,
+  PlaylistItemIdsRequest,
   PlaylistImportResult,
   PlaylistPage,
   PlaylistPerson,
@@ -705,11 +707,17 @@ export function buildApiClient(options: Omit<ApiClientOptions, 'validate'>, hook
       updatePlaylist: (playlistId: string, body: UpdatePlaylistRequest) => send<PlaylistSummary>('userdata.updatePlaylist', 'PATCH', `/playlists/${id(playlistId)}`, body),
       deletePlaylist: (playlistId: string) => send<Ok>('userdata.deletePlaylist', 'DELETE', `/playlists/${id(playlistId)}`),
       addPlaylistItems: (playlistId: string, body: AddPlaylistItemsRequest) =>
-        send<PlaylistDetail>('userdata.addPlaylistItems', 'POST', `/playlists/${id(playlistId)}/items`, body),
+        send<AddPlaylistItemsResult>('userdata.addPlaylistItems', 'POST', `/playlists/${id(playlistId)}/items`, body),
       movePlaylistItem: (playlistId: string, body: MovePlaylistItemRequest) =>
         send<PlaylistDetail>('userdata.movePlaylistItem', 'POST', `/playlists/${id(playlistId)}/items/move`, body),
       removePlaylistItem: (playlistId: string, itemId: string) =>
         send<PlaylistDetail>('userdata.removePlaylistItem', 'DELETE', `/playlists/${id(playlistId)}/items/${id(itemId)}`),
+      /** Removes several songs in one change. Those gone already are left out. */
+      removePlaylistItems: (playlistId: string, itemIds: string[]) =>
+        send<PlaylistDetail>('userdata.removePlaylistItems', 'POST', `/playlists/${id(playlistId)}/items/remove`, { itemIds } satisfies PlaylistItemIdsRequest),
+      /** Undo: puts back songs this user just removed, where they were. */
+      restorePlaylistItems: (playlistId: string, itemIds: string[]) =>
+        send<PlaylistDetail>('userdata.restorePlaylistItems', 'POST', `/playlists/${id(playlistId)}/items/restore`, { itemIds } satisfies PlaylistItemIdsRequest),
       playlistFolders: () => get<PlaylistFolder[]>('userdata.playlistFolders', '/playlists/folders'),
       createPlaylistFolder: (body: PlaylistFolderRequest) => send<PlaylistFolder>('userdata.createPlaylistFolder', 'POST', '/playlists/folders', body),
       deletePlaylistFolder: (folderId: string) => send<Ok>('userdata.deletePlaylistFolder', 'DELETE', `/playlists/folders/${id(folderId)}`),

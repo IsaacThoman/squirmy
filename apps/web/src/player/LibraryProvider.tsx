@@ -21,6 +21,7 @@ import { ConfirmDialog } from '@/components/ui/dialog'
 import { downloadExternalTrackFile, downloadTrackFile as fetchTrackFile } from '@/lib/file-download'
 import { plural } from '@/lib/format'
 import { useAfterPaint } from '@/lib/use-after-paint'
+import { usePlaylistUndo } from './use-playlist-undo'
 import { LibraryCommandsContext, LibraryContext, LibraryFailures, LibraryFailuresContext, type CachePinTarget, type LibraryActions, type LibraryCommands, type LibraryTarget, type WantTarget } from './library-context'
 
 // Rarely opened modal dialogs: loaded on first open and kept mounted so closing animations stay intact.
@@ -191,12 +192,15 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     },
   })
 
+  const { added: songsAdded, removed: songsRemoved } = usePlaylistUndo()
   const add = useMutation({
-    mutationFn: ({ playlist, tracks, skipDuplicates }: { playlist: Pick<PlaylistSummary, 'id' | 'name'>; tracks: TrackSummary[]; skipDuplicates?: boolean }) =>
+    mutationFn: ({ playlist, tracks, skipDuplicates }: { playlist: Pick<PlaylistSummary, 'id' | 'name'>; tracks: TrackSummary[]; skipDuplicates?: boolean; announced?: boolean }) =>
       api.userdata.addPlaylistItems(playlist.id, { tracks: playlistTracks(tracks), skipDuplicates }),
-    // The place that added them says it did, or that it did not (the menu entry, the sidebar row, the dialog).
-    onSuccess: detail => {
+    // The place that added them says it did, or that it did not (the menu entry, the sidebar row,
+    // the dialog); the status line keeps it a while longer, with Undo.
+    onSuccess: ({ addedItemIds, ...detail }, { tracks, announced }) => {
       queryClient.setQueryData(queryKeys.playlist(detail.id), detail)
+      songsAdded({ ...detail, addedItemIds }, tracks.length, announced)
       if (external) {
         void Promise.all([
           queryClient.invalidateQueries({ queryKey: queryKeys.playlists() }),
@@ -363,7 +367,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       setRepeatedAdd({ playlist, tracks, repeated })
       return false
     }
-    await addTo({ playlist, tracks })
+    await addTo({ playlist, tracks, announced: true })
     return true
   }, [api, queryClient, addTo])
 
@@ -386,6 +390,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     setWanted: (target, wanted) => handled(setWanted({ target, wanted }).then(() => {})),
     addToPlaylist: (playlist, tracks) => handled(addToPlaylist(playlist, tracks)),
     newPlaylist: (tracks = []) => openDraft(tracks),
+    songsRemoved,
     share: setSharing,
     downloadTrackFile: track => handled(downloadTrackFile(track)),
     newMix: initial => setMixDraft({ kind: 'create', initial }),
@@ -394,7 +399,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     setRating: (track, rating) => handled(setRating({ track, rating }).then(() => {})),
     setArtistBlocked: (artist, blocked) => handled(setArtistBlocked({ artist, blocked }).then(() => {})),
     setTrackBlocked: (track, blocked) => handled(setTrackBlocked({ track, blocked }).then(() => {})),
-  }), [setCachePinned, setSaved, setWanted, addToPlaylist, openDraft, downloadTrackFile, editMix, setRating, setArtistBlocked, setTrackBlocked])
+  }), [setCachePinned, setSaved, setWanted, addToPlaylist, openDraft, songsRemoved, downloadTrackFile, editMix, setRating, setArtistBlocked, setTrackBlocked])
 
   const actions = useMemo<LibraryActions>(() => ({
     ...commands,

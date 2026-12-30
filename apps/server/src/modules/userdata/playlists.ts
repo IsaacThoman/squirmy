@@ -7,7 +7,7 @@
  */
 import {
   PLAYLIST_ITEM_LIMIT, PLAYLIST_LIMIT, queryKeys,
-  type Artwork, type CreatePlaylistRequest, type PageQuery, type PlaylistDetail, type PlaylistPage, type PlaylistSummary,
+  type AddPlaylistItemsResult, type Artwork, type CreatePlaylistRequest, type PageQuery, type PlaylistDetail, type PlaylistPage, type PlaylistSummary,
   type MovePlaylistItemRequest, type PlaylistCollaborator, type PlaylistCollaboratorRole, type PlaylistDedupeResult,
   type PlaylistFolder, type PlaylistPerson, type UpdatePlaylistRequest,
 } from '@squirmy/contracts'
@@ -373,14 +373,15 @@ export async function addPlaylistItems(
   id: string,
   tracks: PlaylistTracks,
   options: { skipDuplicates?: boolean } = {},
-): Promise<PlaylistDetail> {
-  await appendPlaylistItems(userId, id, tracks, options)
-  return getPlaylist(userId, id)
+): Promise<AddPlaylistItemsResult> {
+  const addedItemIds = await appendPlaylistItems(userId, id, tracks, options)
+  return { ...await getPlaylist(userId, id), addedItemIds }
 }
 
 /**
- * Count inserts under the playlist lock. A guest needs to know if another listener
- * just added the same song, without fetching the owner's whole playlist again.
+ * Answers the ids of the items it made, under the playlist lock: Undo takes out exactly those,
+ * and a guest needs to know if another listener just added the same song, without fetching the
+ * owner's whole playlist again.
  *
  * Appends tracks in request order. Unknown track ids fail the whole request with
  * `track_not_found`. Each item remembers the album it was added from: the one given, or
@@ -393,7 +394,7 @@ export async function appendPlaylistItems(
   id: string,
   tracks: PlaylistTracks,
   options: { skipDuplicates?: boolean } = {},
-): Promise<number> {
+): Promise<string[]> {
   // Permission first, so a caller learns nothing about tracks from a playlist they cannot change.
   await checkItemAccess(userId, id, 'add')
   if (tracks.length > PLAYLIST_ITEM_LIMIT) throw playlistFull()
@@ -411,12 +412,11 @@ export async function appendPlaylistItems(
       return [{ recordingId: summary.id, albumId: summary.album?.id ?? null }]
     })
     if (present.length + rows.length > PLAYLIST_ITEM_LIMIT) throw playlistFull()
-    if (rows.length > 0) {
-      const start = present.reduce((max, item) => Math.max(max, item.position + 1), 0)
-      await insertItems(tx, userId, id, start, rows.map((row) => ({ trackId: row.recordingId, albumId: row.albumId })))
-      await touch(tx, id)
-    }
-    return { playlist, added: rows.length }
+    if (rows.length === 0) return { playlist, added: [] }
+    const start = present.reduce((max, item) => Math.max(max, item.position + 1), 0)
+    const added = await insertItems(tx, userId, id, start, rows.map((row) => ({ trackId: row.recordingId, albumId: row.albumId })))
+    await touch(tx, id)
+    return { playlist, added }
   })
   await invalidatePlaylist(playlist)
   return added
@@ -427,9 +427,11 @@ async function checkItemAccess(userId: string, id: string, access: ItemAccess) {
 }
 
 async function insertItems(tx: Transaction, userId: string, id: string, start: number, rows: readonly { trackId: string; albumId: string | null }[]) {
-  await tx.insert(playlistItems).values(rows.map((row, index) => ({
+  const items = rows.map((row, index) => ({
     id: newId(), playlistId: id, position: start + index, recordingId: row.trackId, albumId: row.albumId, addedBy: userId,
-  })))
+  }))
+  await tx.insert(playlistItems).values(items)
+  return items.map((item) => item.id)
 }
 
 async function setPositions(tx: Transaction, id: string, ids: readonly string[]) {
@@ -465,23 +467,129 @@ export async function movePlaylistItem(userId: string, id: string, move: MovePla
   await invalidatePlaylist(playlist)
 }
 
+/** How long a removed song can be put back, and how many the server remembers at most. */
+const RESTORE_MS = 15 * 60_000
+const RESTORE_LIMIT = 50_000
+/** How many of the songs before a removed one are remembered to find its place again. */
+const RESTORE_ANCHORS = 20
+
+/**
+ * Songs just removed from playlists, by item id, oldest first, so Undo puts back the same items:
+ * when and by whom they were added included. In memory only, like the queue's undo; a restart
+ * forgets them and the undo is refused.
+ */
+const removals = new Map<string, {
+  item: typeof playlistItems.$inferSelect
+  removedBy: string
+  at: number
+  /** The items before it, nearest first. */
+  before: string[]
+  /** How many copies of the recording the removal left. More than that by now: someone added it again. */
+  left: number
+}>()
+
+function forgetOldRemovals() {
+  for (const [itemId, { at }] of removals) {
+    if (Date.now() - at < RESTORE_MS && removals.size <= RESTORE_LIMIT) return
+    removals.delete(itemId)
+  }
+}
+
 /** Removes one item and closes the gap. */
 export async function removePlaylistItem(userId: string, id: string, itemId: string): Promise<PlaylistDetail> {
-  const playlist = await db.transaction(async (tx) => {
-    const playlist = await lockItems(tx, userId, id)
-    const [removed] = await tx.delete(playlistItems)
-      .where(and(eq(playlistItems.id, itemId), eq(playlistItems.playlistId, id)))
-      .returning({ position: playlistItems.position })
-    if (!removed) throw notFound('No such playlist item', 'playlist_item_not_found')
-    await tx.update(playlistItems).set({ position: sql`${playlistItems.position} - 1` })
-      .where(and(eq(playlistItems.playlistId, id), sql`${playlistItems.position} > ${removed.position}`))
-    await touch(tx, id)
-    return playlist
-  })
-  await invalidatePlaylist(playlist)
+  if (await removeItems(userId, id, [itemId]) === 0) throw notFound('No such playlist item', 'playlist_item_not_found')
   return getPlaylist(userId, id)
 }
 
+/** Removes several items in one change. Those gone already are left out. */
+export async function removePlaylistItems(userId: string, id: string, itemIds: readonly string[]): Promise<PlaylistDetail> {
+  await removeItems(userId, id, itemIds)
+  return getPlaylist(userId, id)
+}
+
+async function removeItems(userId: string, id: string, itemIds: readonly string[]): Promise<number> {
+  const wanted = new Set(itemIds)
+  const { playlist, order, removed } = await db.transaction(async (tx) => {
+    const playlist = await lockItems(tx, userId, id)
+    const order = await itemsInOrder(tx, id)
+    const removed = order.filter((item) => wanted.has(item.id))
+    if (removed.length > 0) {
+      await tx.delete(playlistItems).where(and(eq(playlistItems.playlistId, id), sql`${playlistItems.id} = any(${uuidArray(removed.map((item) => item.id))})`))
+      await setPositions(tx, id, order.filter((item) => !wanted.has(item.id)).map((item) => item.id))
+      await touch(tx, id)
+    }
+    return { playlist, order, removed }
+  })
+  if (removed.length === 0) return 0
+  const copies = countCopies(order.filter((item) => !wanted.has(item.id)))
+  const at = Date.now()
+  order.forEach((item, index) => {
+    if (!wanted.has(item.id)) return
+    const before = order.slice(Math.max(0, index - RESTORE_ANCHORS), index).map((one) => one.id).reverse()
+    removals.set(item.id, { item: { ...item, position: index }, removedBy: userId, at, before, left: copies.get(item.recordingId) ?? 0 })
+  })
+  forgetOldRemovals()
+  await invalidatePlaylist(playlist)
+  return removed.length
+}
+
+/**
+ * Undo of a removal: puts back the items `userId` just removed together, each after the nearest
+ * song that was before it and is still there. Whatever else changed meanwhile stays. A song that
+ * was added again since is not doubled: it stays where it was put. Fails with `nothing_to_undo`
+ * once the removal is forgotten.
+ */
+export async function restorePlaylistItems(userId: string, id: string, itemIds: readonly string[]): Promise<PlaylistDetail> {
+  await checkItemAccess(userId, id, 'edit')
+  forgetOldRemovals()
+  const found = [...new Set(itemIds)].flatMap((itemId) => {
+    const removal = removals.get(itemId)
+    return removal && removal.removedBy === userId && removal.item.playlistId === id ? [removal] : []
+  }).sort((a, b) => a.item.position - b.item.position)
+  if (found.length === 0) throw conflict('These songs can’t be put back any more.', 'nothing_to_undo')
+  // Follows merges since, and leaves out songs that left the catalog.
+  const summaries = await alignedTrackSummaries(userId, found.map(({ item }) => ({ id: item.recordingId, albumId: item.albumId })))
+
+  const { playlist, restored } = await db.transaction(async (tx) => {
+    const playlist = await lockItems(tx, userId, id)
+    const items = await itemsInOrder(tx, id)
+    const present = new Set(items.map((item) => item.id))
+    const copies = countCopies(items)
+    const order = items.map((item) => item.id)
+    const rows: (typeof playlistItems.$inferInsert)[] = []
+    found.forEach(({ item, before, left }, index) => {
+      const summary = summaries[index]
+      if (!summary || present.has(item.id)) return
+      const again = (copies.get(summary.id) ?? 0) - left
+      if (again > 0) {
+        copies.set(summary.id, left + again - 1)
+        return
+      }
+      const anchor = before.find((itemId) => order.includes(itemId))
+      order.splice(anchor ? order.indexOf(anchor) + 1 : Math.min(before.length ? item.position : 0, order.length), 0, item.id)
+      rows.push({ ...item, recordingId: summary.id, albumId: summary.album?.id ?? null })
+    })
+    if (rows.length === 0) return { playlist, restored: false }
+    if (order.length > PLAYLIST_ITEM_LIMIT) throw playlistFull()
+    await tx.insert(playlistItems).values(rows)
+    await setPositions(tx, id, order)
+    await touch(tx, id)
+    return { playlist, restored: true }
+  })
+  for (const { item } of found) removals.delete(item.id)
+  if (restored) await invalidatePlaylist(playlist)
+  return getPlaylist(userId, id)
+}
+
+function itemsInOrder(tx: Transaction, id: string) {
+  return tx.select().from(playlistItems).where(eq(playlistItems.playlistId, id)).orderBy(playlistItems.position, playlistItems.id)
+}
+
+function countCopies(items: readonly { recordingId: string }[]) {
+  const copies = new Map<string, number>()
+  for (const { recordingId } of items) copies.set(recordingId, (copies.get(recordingId) ?? 0) + 1)
+  return copies
+}
 
 export type PlaylistItemSlot = { itemId: string } | { trackId: string; albumId?: string | null }
 

@@ -168,6 +168,7 @@ function useFixtureLibrary(): LibraryActions {
     addToPlaylist: async () => true,
     // New playlists need the server.
     newPlaylist: () => {},
+    songsRemoved: () => {},
     sharingEnabled: true,
     share: () => {},
     canDownloadFiles: true,

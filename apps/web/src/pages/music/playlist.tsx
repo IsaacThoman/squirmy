@@ -1,5 +1,5 @@
 import { COMMAND_TRACK_LIMIT, queryKeys } from '@squirmy/contracts/runtime'
-import type { MovePlaylistItemRequest, PlaylistDetail } from '@squirmy/contracts'
+import type { MovePlaylistItemRequest, PlaylistDetail, PlaylistItem } from '@squirmy/contracts'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Download, Folder, Image, Layers, Users } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
@@ -13,7 +13,7 @@ import { ConfirmDialog } from '@/components/ui/dialog'
 import type { MenuEntry } from '@/components/ui/menu'
 import { LikedView, PlaylistView } from '@/components/views/PlaylistView'
 import { moveItem } from '@/lib/reorder'
-import { FAILURE_MS } from '@/player/library-context'
+import { FAILURE_MS, useLibraryCommands } from '@/player/library-context'
 import { usePlayerControls, type PlayOptions } from '@/player/player-context'
 import { usePlayCollections } from '@/player/use-play-collections'
 import { Loaded, SONGS_AFTER } from './loaded'
@@ -96,14 +96,17 @@ function EditablePlaylist({ playlist, onDeleting }: { playlist: PlaylistDetail; 
     onSuccess: save,
     onError: () => refused('Couldn’t move the song. Try again.'),
   })
+  // Said, with Undo, once the server has removed them: until then there is nothing to put back.
+  const { songsRemoved } = useLibraryCommands()
   const pendingDrops = useRef(0)
   const dropSeq = useRef(0)
   const drop = useMutation({
-    mutationFn: ({ itemId }: { itemId: string; title: string; seq: number }) => api.userdata.removePlaylistItem(playlist.id, itemId),
+    mutationFn: ({ item: { itemId } }: { item: PlaylistItem; seq: number }) => api.userdata.removePlaylistItem(playlist.id, itemId),
     onMutate: () => {
       pendingDrops.current += 1
     },
-    onSuccess: (detail, { seq }) => {
+    onSuccess: (detail, { item, seq }) => {
+      songsRemoved(detail, [item])
       pendingDrops.current = Math.max(0, pendingDrops.current - 1)
       if (pendingDrops.current > 0) return
       if (seq === dropSeq.current) save(detail)
@@ -115,9 +118,9 @@ function EditablePlaylist({ playlist, onDeleting }: { playlist: PlaylistDetail; 
         ])
       }
     },
-    onError: (_error, { title }) => {
+    onError: (_error, { item }) => {
       pendingDrops.current = Math.max(0, pendingDrops.current - 1)
-      return refused(`Couldn’t remove “${title}”. Try again.`)
+      return refused(`Couldn’t remove “${item.track.title}”. Try again.`)
     },
   })
 
@@ -171,7 +174,7 @@ function EditablePlaylist({ playlist, onDeleting }: { playlist: PlaylistDetail; 
               durationMs: Math.max(0, detail.durationMs - track.durationMs),
             }
           })
-          drop.mutate({ itemId, title: track.title, seq: ++dropSeq.current })
+          drop.mutate({ item: entry, seq: ++dropSeq.current })
         }}
         onRemoveMany={async indexes => {
           const items = indexes.flatMap(index => (playlist.items[index] ? [playlist.items[index]] : []))
@@ -195,11 +198,12 @@ function EditablePlaylist({ playlist, onDeleting }: { playlist: PlaylistDetail; 
           try {
             // Subsonic assigns fresh item IDs after each change. Send all selected
             // occurrences in one operation against the same playlist revision.
-            const removeMany = external?.api.external.removePlaylistItems
+            const removeMany = external ? external.api.external.removePlaylistItems : api.userdata.removePlaylistItems
             if (removeMany) latest = await removeMany(playlist.id, [...gone])
             else {
               for (const item of items) latest = await api.userdata.removePlaylistItem(playlist.id, item.itemId)
             }
+            if (latest) songsRemoved(latest, items)
             pendingDrops.current = Math.max(0, pendingDrops.current - 1)
             if (pendingDrops.current === 0) {
               if (latest && seq === dropSeq.current) save(latest)

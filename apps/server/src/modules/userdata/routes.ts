@@ -1,9 +1,9 @@
 import { Readable } from 'node:stream'
 import {
   AddPlaylistItemsRequest, CachePinEntityType, CreatePlaylistRequest, HistoryExportQuery, HistoryImportQuery, Id, LibraryPinKind, LikeEntityType, LikeQuery, MovePlaylistItemRequest, PageQuery, UpdatePlaylistRequest,
-  PlaylistCollaboratorRole, PlaylistDedupeRequest, PlaylistExportFormat, PlaylistFolderRequest,
+  PlaylistCollaboratorRole, PlaylistDedupeRequest, PlaylistItemIdsRequest, PlaylistExportFormat, PlaylistFolderRequest,
   EqualizerProfileInput, RatingEntityType, RatingRequest, UpdateUserSettings, WantEntityType,
-  type AlbumSummary, type ArtistPage, type ArtistSummary, type CachePinsResponse, type HistoryPage, type MixSummary, type Ok, type Page, type PlaylistDetail, type PlaylistPage, type PlaylistSummary,
+  type AddPlaylistItemsResult, type AlbumSummary, type ArtistPage, type ArtistSummary, type CachePinsResponse, type HistoryPage, type MixSummary, type Ok, type Page, type PlaylistDetail, type PlaylistPage, type PlaylistSummary,
   type PlaylistCollaborator, type PlaylistDedupeResult, type PlaylistFolder, type PlaylistImportResult, type PlaylistPerson,
   type TrackSummary, type UnlikeResponse, type UserSettings, type WantPage,
 } from '@squirmy/contracts'
@@ -24,7 +24,7 @@ import { exportPlaylist, importPlaylist, readPlaylistFile } from './playlist-fil
 import {
   createPlaylistFolder, dedupePlaylist, deletePlaylistFolder, listPlaylistCollaborators,
   listPlaylistFolders, playlistPeople, setPlaylistCollaborator, setPlaylistCover,
-  addPlaylistItems, createPlaylist, deletePlaylist, getPlaylist, listPlaylists, movePlaylistItem, removePlaylistItem, updatePlaylist,
+  addPlaylistItems, createPlaylist, deletePlaylist, getPlaylist, listPlaylists, movePlaylistItem, removePlaylistItem, removePlaylistItems, restorePlaylistItems, updatePlaylist,
 } from './playlists.js'
 import { syncAudioFormats } from '../sessions/index.js'
 import { editEqualizerProfile, getUserSettings, updateUserSettings } from './settings.js'
@@ -113,7 +113,7 @@ export async function userdataRoutes(app: FastifyInstance) {
     await deletePlaylist(requireUser(request).id, IdParams.parse(request.params).id)
     return { ok: true }
   })
-  app.post('/playlists/:id/items', async (request): Promise<PlaylistDetail> => {
+  app.post('/playlists/:id/items', async (request): Promise<AddPlaylistItemsResult> => {
     const body = AddPlaylistItemsRequest.parse(request.body)
     return addPlaylistItems(requireUser(request).id, IdParams.parse(request.params).id, body.tracks, { skipDuplicates: body.skipDuplicates })
   })
@@ -124,6 +124,10 @@ export async function userdataRoutes(app: FastifyInstance) {
     await movePlaylistItem(userId, id, body)
     return getPlaylist(userId, id)
   })
+  app.post('/playlists/:id/items/remove', async (request): Promise<PlaylistDetail> =>
+    removePlaylistItems(requireUser(request).id, IdParams.parse(request.params).id, PlaylistItemIdsRequest.parse(request.body).itemIds))
+  app.post('/playlists/:id/items/restore', async (request): Promise<PlaylistDetail> =>
+    restorePlaylistItems(requireUser(request).id, IdParams.parse(request.params).id, PlaylistItemIdsRequest.parse(request.body).itemIds))
   app.delete('/playlists/:id/items/:itemId', async (request): Promise<PlaylistDetail> => {
     const { id, itemId } = ItemParams.parse(request.params)
     return removePlaylistItem(requireUser(request).id, id, itemId)

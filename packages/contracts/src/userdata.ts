@@ -263,6 +263,13 @@ export const AddPlaylistItemsRequest = z.object({
   skipDuplicates: z.boolean().optional(),
 })
 export type AddPlaylistItemsRequest = z.infer<typeof AddPlaylistItemsRequest>
+/** The playlist after the songs went in, and which of its items they are, for Undo. Other music servers do not say. */
+export const AddPlaylistItemsResult = PlaylistDetail.extend({ addedItemIds: z.array(Id).optional() })
+export type AddPlaylistItemsResult = z.infer<typeof AddPlaylistItemsResult>
+
+/** Items to take out of a playlist, or, for `restore`, items just taken out to put back. */
+export const PlaylistItemIdsRequest = z.object({ itemIds: z.array(Id).min(1).max(PLAYLIST_ITEM_LIMIT) })
+export type PlaylistItemIdsRequest = z.infer<typeof PlaylistItemIdsRequest>
 
 export const MovePlaylistItemRequest = z.object({
   itemId: Id, toIndex: z.number().int().min(0),

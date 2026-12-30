@@ -68,6 +68,8 @@ Visualizers use WebGL 2 and hold still (with auto-cycle paused) when reduced mot
 
 Create playlists from **+** in the sidebar (up to 10,000 songs per playlist and 1,000 playlists per account). Add up to 1,000 songs at a time. If you select more, split the selection into smaller groups. Use **Find in playlist**, **Sort**, **⋯ → Remove duplicates** (optionally **Include other editions**), and **⋯ → Change cover**.
 
+After you add or remove songs, the player says so for ten seconds with **Undo**. Undoing a removal puts the songs back where they were; undoing an addition takes out only the songs you just added.
+
 - **Collaborators**: **⋯ → Collaborators** invites server accounts as **Can edit songs** or **Add only** (including on private playlists); songs show who added them.
 - **Folders**: create personal folders via **+ → Playlist folder** or **Library → Playlists → New folder**; deleting a folder returns its playlists to the top level.
 - **Import and export**: **Import playlist** accepts UTF-8 M3U, M3U8, XSPF, plain text (`Artist - Title` per line), and Spotify [Exportify CSV](https://github.com/watsonbox/exportify#export-format) (matches indexed server files; never fetches external URLs). **⋯ → Export playlist** downloads M3U8, XSPF, or JSON.

@@ -178,6 +178,111 @@ describe('changing a playlist', () => {
   })
 })
 
+describe('undoing a playlist change', () => {
+  const afterDark = playlistDetail('00000000-0000-4000-8400-000000000001')!
+  const blueHour = album('blue-hour')
+  const newSong = blueHour.discs[0].tracks.find(track => !afterDark.items.some(item => item.track.id === track.id))!
+
+  /** A playlist kept as the server keeps it, enough to add, remove and put back. */
+  async function playlistServer(route: string, options: { role?: 'add' } = {}) {
+    const { services, api } = fakeServices()
+    const me = (await api.auth.me()).id
+    let detail = { ...afterDark, ownerId: options.role ? 'someone-else' : me, collaboratorRole: options.role }
+    const removed = new Map<string, { item: typeof detail.items[number]; index: number }>()
+    const set = (items: typeof detail.items) => (detail = { ...detail, items, trackCount: items.length })
+    let added = 0
+    const remove = async (_id: string, itemIds: string[]) => {
+      detail.items.forEach((item, index) => { if (itemIds.includes(item.itemId)) removed.set(item.itemId, { item, index }) })
+      return set(detail.items.filter(item => !itemIds.includes(item.itemId)))
+    }
+    api.userdata.playlist.mockImplementation(async () => detail)
+    api.userdata.playlists.mockImplementation(async () => ({ items: [detail], nextCursor: null }))
+    const calls = {
+      addPlaylistItems: vi.fn(async (_id: string, { tracks }: { tracks: { trackId: string }[] }) => {
+        const items = tracks.map(({ trackId }) => ({
+          itemId: `added-${++added}`, addedAt: new Date().toISOString(),
+          track: [...blueHour.discs[0].tracks, ...afterDark.items.map(item => item.track)].find(track => track.id === trackId)!,
+        }))
+        return { ...set([...detail.items, ...items]), addedItemIds: items.map(item => item.itemId) }
+      }),
+      removePlaylistItem: vi.fn((id: string, itemId: string) => remove(id, [itemId])),
+      removePlaylistItems: vi.fn(remove),
+      restorePlaylistItems: vi.fn(async (_id: string, itemIds: string[]) => {
+        const items = [...detail.items]
+        for (const itemId of itemIds) items.splice(removed.get(itemId)!.index, 0, removed.get(itemId)!.item)
+        return set(items)
+      }),
+    }
+    Object.assign(api.userdata, calls)
+    renderWithApp(<AppRoutes />, route, services)
+    const player = within(await screen.findByRole('region', { name: 'Player' }))
+    return { ...calls, player, titles: () => detail.items.map(item => item.track.title) }
+  }
+  const choose = async (title: string, ...entries: string[]) => {
+    await userEvent.click(await screen.findByRole('button', { name: `More options for ${title}` }))
+    for (const name of entries) await userEvent.click(await screen.findByRole('menuitem', { name }))
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull(), { timeout: 3000 })
+  }
+
+  it('says on the player’s status line what was added, reads it out once, and takes back just that', async () => {
+    const server = await playlistServer(`/album/${blueHour.id}`)
+    const before = server.titles()
+    await userEvent.click(await screen.findByRole('button', { name: `More options for ${newSong.title}` }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Add to playlist' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: afterDark.name }))
+    const said = `Added to ${afterDark.name}`
+    await waitFor(() => expect(screen.getAllByRole('status', { hidden: true }).filter(region => region.textContent?.includes(said))).toHaveLength(1))
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull(), { timeout: 3000 })
+    // The menu read it out. The line only shows it, with Undo.
+    expect(server.player.getByText(said).closest('[role=status]')).toBeNull()
+    expect(server.titles()).toEqual([...before, newSong.title])
+    await userEvent.click(server.player.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(server.titles()).toEqual(before))
+    expect(server.removePlaylistItems).toHaveBeenCalledWith(afterDark.id, ['added-1'])
+    expect(server.player.queryByText(said)).toBeNull()
+  })
+
+  it('says and reads out what was removed, and puts it back in its place', async () => {
+    const server = await playlistServer(`/playlist/${afterDark.id}`)
+    const before = server.titles()
+    await choose(before[1]!, 'Remove from playlist')
+    expect((await server.player.findByText(`Removed “${before[1]}”`)).closest('[role=status]')).not.toBeNull()
+    expect(server.titles()).toEqual(before.filter((_, index) => index !== 1))
+    await userEvent.click(server.player.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(server.titles()).toEqual(before))
+    expect(await screen.findByRole('button', { name: `More options for ${before[1]}` })).toBeInTheDocument()
+    expect(server.player.queryByRole('button', { name: 'Undo' })).toBeNull()
+  })
+
+  it('offers to undo the latest change only, so adding a removed song again by hand keeps it', async () => {
+    const server = await playlistServer(`/album/${blueHour.id}`)
+    const before = server.titles()
+    await choose(newSong.title, 'Add to playlist', afterDark.name)
+    await userEvent.click(server.player.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(server.titles()).toEqual(before))
+    await choose(newSong.title, 'Add to playlist', afterDark.name)
+    expect(server.titles()).toEqual([...before, newSong.title])
+    expect(server.player.getAllByRole('button', { name: 'Undo' })).toHaveLength(1)
+    await userEvent.click(server.player.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(server.removePlaylistItems).toHaveBeenLastCalledWith(afterDark.id, ['added-2']))
+  })
+
+  it('says why when it is too late to undo', async () => {
+    const server = await playlistServer(`/playlist/${afterDark.id}`)
+    server.restorePlaylistItems.mockRejectedValue(new ApiError(409, 'nothing_to_undo', 'These songs can’t be put back any more.'))
+    await choose(server.titles()[0]!, 'Remove from playlist')
+    await userEvent.click(await server.player.findByRole('button', { name: 'Undo' }))
+    expect(await server.player.findByText('Couldn’t undo. These songs can’t be put back any more.')).toBeInTheDocument()
+  })
+
+  it('offers no Undo to someone who may only add', async () => {
+    const server = await playlistServer(`/album/${blueHour.id}`, { role: 'add' })
+    await choose(newSong.title, 'Add to playlist', afterDark.name)
+    expect(server.player.getByText(`Added to ${afterDark.name}`)).toBeInTheDocument()
+    expect(server.player.queryByRole('button', { name: 'Undo' })).toBeNull()
+  })
+})
+
 describe('adding to a playlist', () => {
   const afterDark = playlistDetail('00000000-0000-4000-8400-000000000001')!
   const blueHour = album('blue-hour')

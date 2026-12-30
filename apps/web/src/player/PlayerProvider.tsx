@@ -725,7 +725,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         client.rename(browserName())
       },
       forgetPlayback: (trackId, options) => client.forgetPlayback(trackId, options),
-      tell: ({ tone, ...line }) => status.show({ ...line, tone, key: ACTION_STATUS }, tone === 'error' ? STATUS_ERROR_MS : STATUS_EVENT_MS),
+      tell: ({ tone, action, ...line }) => {
+        if (!action) return status.show({ ...line, tone, key: ACTION_STATUS }, tone === 'error' ? STATUS_ERROR_MS : STATUS_EVENT_MS)
+        const run = () => {
+          status.clear(UNDO_STATUS)
+          action.run()
+        }
+        status.show({ ...line, tone, key: UNDO_STATUS, action: { ...action, run } }, STATUS_UNDO_MS)
+      },
     }
     return self
   }, [client, engine, listening, clock, store, tab, viewer, picked, status, downloads, retryQueueSummaries, cancelPendingPlay, dispatch, volumePreview])
