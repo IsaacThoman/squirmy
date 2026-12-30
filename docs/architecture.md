@@ -413,7 +413,7 @@ An album is a release group and its releases are its editions: the 1973 LP, the 
 
 A playlist owner controls metadata, folders, custom artwork and membership. `playlist_collaborators` grants an existing account access to a playlist of songs. Each item carries its contributor in `added_by`. Item writes lock the playlist row before checking membership and changing positions. Moves can name an adjacent item rather than relying on a position read earlier. Subsonic overwrites verify the ordered item IDs they were built from under the same lock.
 
-Playlist imports compare indexed file locations and normalized text keys against the local catalog. A file is parsed before the playlist and its matching items are created in a single transaction. The import result carries unmatched entries. Exports use library-root-relative paths and preserve item order.
+Playlist imports compare indexed file locations and normalized text keys against the local catalog. A title's edition words are ignored on both sides (`editionFreeTitle`: "Low Tide - Remastered 2009" is "Low Tide"), but live, remix, acoustic, demo, mono and clean versions stay apart. Of several candidates, the album the file names comes first, then a song with a file, then the exact edition; two songs that still tie are left unmatched. A file is parsed before the playlist and its matching items are created in a single transaction. The import result carries unmatched entries. Exports use library-root-relative paths and preserve item order.
 
 ### Custom mixes
 

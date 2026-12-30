@@ -49,6 +49,61 @@ describe('playlist files', () => {
     expect(detail.items.map((item) => item.track.id)).toEqual([first, second, third])
   })
 
+  it('matches a song whichever edition the file or the library names', async () => {
+    const user = await createUser()
+    const artist = await createArtist({ name: 'Mara Finch' })
+    const root = await createLibraryRoot()
+    const own = async (title: string, tracks: string[]) => {
+      const album = await createAlbum({ artist, title, tracks: tracks.map((track) => ({ title: track })) })
+      for (const { recordingId } of album.tracks) {
+        await createFile({ rootId: root.id, recordingId, albumId: album.albumId, relPath: `${newId()}.flac` })
+      }
+      return album.tracks.map((track) => track.recordingId)
+    }
+    const [lowTide, ropes, both, bothRemaster] = await own('Harbour', ['Low Tide', 'Ropes - 2011 Remaster', 'Two Bells', 'Two Bells - Remastered 2009'])
+    // Another song of one name on a compilation: the album in the file decides.
+    const [compiled] = await own('Collected', ['Low Tide'])
+    // The catalog lists the remaster too, without a file.
+    await createAlbum({ artist, title: 'Ropes', tracks: [{ title: 'Ropes - Remastered 2009' }] })
+
+    const csv = [
+      'Track Name,Artist Name(s),Album Name',
+      'Low Tide - Remastered 2009,Mara Finch,Harbour (Remastered)',
+      'Low Tide (2009 Remaster),Mara Finch,Collected',
+      'Ropes,Mara Finch,',
+      'Ropes - Remastered 2009,Mara Finch,',
+      'Two Bells,Mara Finch,',
+      'Two Bells - Remastered 2009,Mara Finch,',
+    ].join('\n')
+    const result = await importPlaylist(user.id, 'Editions.csv', new TextEncoder().encode(csv))
+    expect(result.unmatched).toEqual([])
+    const detail = await getPlaylist(user.id, result.playlist.id)
+    expect(detail.items.map((item) => item.track.id)).toEqual([lowTide, compiled, ropes, ropes, both, bothRemaster])
+  })
+
+  it('matches a remastered label beside a path, and keeps other versions of a song apart', async () => {
+    const user = await createUser()
+    const artist = await createArtist({ name: 'Mara Finch' })
+    const root = await createLibraryRoot()
+    const album = await createAlbum({ artist, title: 'Harbour', tracks: [{ title: 'Low Tide' }, { title: 'Night Ferry (Live)' }, { title: 'Fog Bell' }] })
+    for (const [i, { recordingId }] of album.tracks.entries()) {
+      await createFile({ rootId: root.id, recordingId, albumId: album.albumId, relPath: `Harbour/${i + 1}.flac` })
+    }
+    const others = [
+      'Low Tide - Live', 'Low Tide - Live / Remastered 2009', 'Low Tide (Acoustic)', 'Low Tide - Demo', 'Low Tide - 2009 Remix', 'Low Tide (Mono)',
+      'Low Tide (Clean)', 'Low Tide - Part 2', 'Night Ferry - Remastered 2009', 'Fog',
+    ]
+    const m3u = [
+      '#EXTM3U', '#EXTINF:200,Mara Finch - Low Tide - Remastered 2009', 'Harbour/1.flac',
+      '#EXTINF:200,Mara Finch - Night Ferry (Live) [2009 Remaster]', 'elsewhere/2.flac',
+      ...others.flatMap((title) => [`#EXTINF:200,Mara Finch - ${title}`, 'elsewhere/x.flac']),
+    ].join('\n')
+    const result = await importPlaylist(user.id, 'Versions.m3u8', new TextEncoder().encode(m3u))
+    expect(result.unmatched.map((entry) => entry.text)).toEqual(others.map((title) => `Mara Finch - ${title}`))
+    const detail = await getPlaylist(user.id, result.playlist.id)
+    expect(detail.items.map((item) => item.track.id)).toEqual(album.tracks.slice(0, 2).map((track) => track.recordingId))
+  })
+
   it('exports playlists with access checks, redirects, null album fallback and version picks', async () => {
     const owner = await createUser()
     const outsider = await createUser()
