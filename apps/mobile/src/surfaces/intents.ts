@@ -11,12 +11,18 @@ import type { Api } from '../account/AccountProvider';
 import { homeItemCollection } from '../library/collections';
 import { mixSubtitle } from '../library/customMix';
 import { loadRest, maxPlayed } from '../library/loadAll';
+import type { offlineMusic } from './offlineIntents';
 
 export type IntentDeps = {
   api: Api | null;
   serverUrl: string;
   viewer: Viewer | null;
   offline: boolean;
+  /** A connected car owns explicit music selections. Transport controls keep their shared-session behavior. */
+  carPlay?: boolean;
+  local?: ReturnType<typeof offlineMusic>;
+  signal?: AbortSignal;
+  isCurrent?: () => boolean;
   /** Whether playback is currently active, so `togglePlayback`, `next` and `previous` wait for audio when playing. */
   playing?: boolean;
   /** Whether a current entry is loaded in the session; when explicitly false, playback controls refuse. */
@@ -32,8 +38,8 @@ export type IntentDeps = {
     next: () => void;
     previous: () => void;
     playTracks: (tracks: readonly TrackSummary[], options: { start?: number; shuffle?: boolean; context?: PlaybackContext }) => void;
-    playHere?: (tracks: readonly TrackSummary[], options: { start?: number; shuffle?: boolean; context?: PlaybackContext }) => void;
-    resumeHere?: () => void;
+    playHere: (tracks: readonly TrackSummary[], options: { start?: number; shuffle?: boolean; context?: PlaybackContext }) => boolean;
+    resumeHere: () => boolean;
   };
   /** Shuffling the library stops loading pages after this long, and shuffles what it has. */
   libraryBudgetMs?: number;
@@ -58,6 +64,7 @@ export const intentText = {
   unplayable: (title: string) => `Nothing in “${title}” can play right now.`,
   noLiked: 'You haven’t liked any songs yet.',
   emptyLibrary: 'Your library has no songs to shuffle yet.',
+  failed: 'Squirmy couldn’t finish that request.',
   unknown: 'Squirmy can’t do that.',
 } as const;
 
@@ -68,7 +75,12 @@ const artworkSize = 300;
 
 const kinds = new Set(['album', 'artist', 'playlist', 'track', 'liked', 'mix']);
 
+function checkCurrent(deps: IntentDeps) {
+  if (deps.signal?.aborted || deps.isCurrent?.() === false) throw new IntentRefusal(intentText.failed);
+}
+
 export async function runIntent(action: string, payload: Record<string, unknown>, deps: IntentDeps): Promise<IntentOutcome> {
+  checkCurrent(deps);
   const command = (run: () => void): IntentOutcome => {
     run();
     return { wait: 'command', result: {} };
@@ -88,14 +100,21 @@ export async function runIntent(action: string, payload: Record<string, unknown>
       return { ...command(deps.actions.play), wait: 'playback' };
     case 'resumeHere':
       if (deps.hasCurrent === false && deps.hasQueue === false) throw new IntentRefusal(intentText.nothingPlaying);
-      return { ...command(deps.actions.resumeHere ?? deps.actions.play), wait: 'playback' };
+      if (!deps.actions.resumeHere()) throw new IntentRefusal(intentText.failed);
+      return { wait: 'playback', result: {} };
     case 'next':
       if (deps.hasCurrent === false) throw new IntentRefusal(intentText.nothingPlaying);
       return { ...command(deps.actions.next), wait: deps.playing ? 'playback' : 'command' };
     case 'previous':
       if (deps.hasCurrent === false) throw new IntentRefusal(intentText.nothingPlaying);
       return { ...command(deps.actions.previous), wait: deps.playing ? 'playback' : 'command' };
-    case 'play': return play(itemOf(payload.item), payload.shuffle === true, deps);
+    case 'play': return play(itemOf(payload.item), payload.shuffle === true, deps, deps.carPlay);
+    case 'playSearch': {
+      const [first] = await search(String(payload.query ?? ''), deps);
+      if (!first) throw new IntentRefusal(intentText.notFound);
+      checkCurrent(deps);
+      return play(first, payload.shuffle === true, deps, true);
+    }
     case 'playSuggestion': return play(itemOf(payload.item), payload.shuffle === true, deps, true);
     case 'shuffleLibrary': return shuffleLibrary(deps);
     case 'search': return { wait: 'none', result: { items: await search(String(payload.query ?? ''), deps) } };
@@ -120,42 +139,64 @@ function idOf(id: string): string {
   return id.slice(id.indexOf(':') + 1);
 }
 
+function startPlayback(
+  tracks: readonly TrackSummary[], shuffle: boolean, context: PlaybackContext, deps: IntentDeps, here: boolean, refusal: string,
+): IntentOutcome {
+  checkCurrent(deps);
+  if (!tracks.some(deps.canPlay)) throw new IntentRefusal(refusal);
+  deps.prime(tracks);
+  if (here) {
+    if (!deps.actions.playHere(tracks, { shuffle, context })) throw new IntentRefusal(intentText.failed);
+  } else {
+    deps.actions.playTracks(tracks, { shuffle, context });
+  }
+  return { wait: 'playback', result: {} };
+}
+
 async function play(item: Pick<IntentItem, 'id' | 'kind' | 'title'>, shuffle: boolean, deps: IntentDeps, here = false): Promise<IntentOutcome> {
-  const api = online(deps);
-  const start = (tracks: readonly TrackSummary[], context: PlaybackContext, title = item.title) => {
-    if (!tracks.some(deps.canPlay)) throw new IntentRefusal(intentText.unplayable(title));
-    deps.prime(tracks);
-    const playFn = here ? (deps.actions.playHere ?? deps.actions.playTracks) : deps.actions.playTracks;
-    playFn(tracks, { shuffle, context });
-    return { wait: 'playback' as const, result: {} };
-  };
+  const start = (tracks: readonly TrackSummary[], context: PlaybackContext, title = item.title) =>
+    startPlayback(tracks, shuffle, context, deps, here, intentText.unplayable(title));
   const id = idOf(item.id);
+  if (deps.local) {
+    const context: PlaybackContext = item.kind === 'track' ? { type: 'search', id: null, title: item.title }
+      : item.kind === 'liked' ? { type: 'liked', id: null, title: 'Liked Songs' }
+      : { type: item.kind, id, title: item.title };
+    return start(deps.local.tracks(item), context);
+  }
+  const api = online(deps);
+  const call = deps.signal ? { signal: deps.signal } : undefined;
   switch (item.kind) {
     case 'album': {
-      const album = await api.catalog.album(id);
+      const album = await api.catalog.album(id, {}, { signal: deps.signal });
       return start(album.discs.flatMap(disc => disc.tracks), { type: 'album', id: album.id, title: album.title }, album.title);
     }
     case 'playlist': {
-      const playlist = await api.userdata.playlist(id);
+      const playlist = await (call ? api.userdata.playlist(id, call) : api.userdata.playlist(id));
       return start(playlist.items.map(entry => entry.track), { type: 'playlist', id: playlist.id, title: playlist.name }, playlist.name);
     }
     case 'liked': {
-      const first = await api.userdata.likes('track', { limit: pageSize });
+      const first = await (call ? api.userdata.likes('track', { limit: pageSize }, call) : api.userdata.likes('track', { limit: pageSize }));
       if (!first.items.length) throw new IntentRefusal(intentText.noLiked);
-      const tracks = await loadRest(first.items, first.nextCursor, (cursor, limit) => api.userdata.likes('track', { cursor, limit }), maxPlayed);
+      const tracks = await loadRest(first.items, first.nextCursor, (cursor, limit) => {
+        checkCurrent(deps);
+        return call ? api.userdata.likes('track', { cursor, limit }, call) : api.userdata.likes('track', { cursor, limit });
+      }, maxPlayed, deps.signal).catch(error => {
+        checkCurrent(deps);
+        throw error;
+      });
       return start(tracks, { type: 'liked', id: null, title: 'Liked Songs' }, 'Liked Songs');
     }
     case 'artist': {
-      const artist = await api.catalog.artist(id);
+      const artist = await api.catalog.artist(id, {}, { signal: deps.signal });
       return start(artist.topTracks, { type: 'artist', id: artist.id, title: artist.name }, artist.name);
     }
     case 'track': {
-      const track = await api.catalog.track(id);
+      const track = await (call ? api.catalog.track(id, {}, call) : api.catalog.track(id));
       // A song plays on its own, as one found in Search does; Autoplay goes on from it.
       return start([track], { type: 'search', id: null, title: track.title }, track.title);
     }
     case 'mix': {
-      const mix = await api.radio.mix(id);
+      const mix = await (call ? api.radio.mix(id, call) : api.radio.mix(id));
       return start(mix.tracks, { type: 'mix', id: mix.id, title: mix.name }, mix.name);
     }
     default: throw new IntentRefusal(intentText.notFound);
@@ -167,34 +208,50 @@ async function play(item: Pick<IntentItem, 'id' | 'kind' | 'title'>, shuffle: bo
  * most, then what was loaded plays: Siri does not wait long.
  */
 async function shuffleLibrary(deps: IntentDeps): Promise<IntentOutcome> {
+  const start = (tracks: readonly TrackSummary[]) => startPlayback(tracks.slice(0, maxPlayed), true,
+    { type: 'other', id: null, title: 'Songs' }, deps, Boolean(deps.carPlay), intentText.emptyLibrary);
+  if (deps.local) return start(deps.local.library());
   const api = online(deps);
   const now = deps.now ?? Date.now;
   const until = now() + (deps.libraryBudgetMs ?? libraryBudgetMs);
   const tracks: TrackSummary[] = [];
   let cursor: string | undefined;
   do {
+    checkCurrent(deps);
     const page = await api.catalog.tracks({ cursor, limit: pageSize, sort: 'recent' });
     tracks.push(...page.items);
     cursor = page.nextCursor ?? undefined;
   } while (cursor && tracks.length < maxPlayed && now() < until);
-  if (!tracks.some(deps.canPlay)) throw new IntentRefusal(intentText.emptyLibrary);
-  deps.prime(tracks);
-  deps.actions.playTracks(tracks.slice(0, maxPlayed), { shuffle: true, context: { type: 'other', id: null, title: 'Songs' } });
-  return { wait: 'playback', result: {} };
+  return start(tracks);
 }
 
 /** The library's answer at once and the catalog's if it comes soon, merged as Search merges them, playable only. */
 export async function search(query: string, deps: IntentDeps): Promise<IntentItem[]> {
   const q = query.trim().slice(0, 200);
   if (!q) return [];
+  if (deps.local) return deps.local.search(q).slice(0, searchLimit);
   const api = online(deps);
   const params = { q, limit: searchLimit, ...api.external ? { scope: 'server' as const } : {} };
-  const first = await api.search.find(params).catch(() => undefined);
+  const find = () => api.search.find(params, { signal: deps.signal });
+  const first = await find().catch(() => undefined);
+  checkCurrent(deps);
   if (!first) throw new IntentRefusal(intentText.offline);
   let answer = first;
   if (first.catalogStatus === 'pending') {
-    await new Promise(resolve => setTimeout(resolve, searchPollMs));
-    answer = await api.search.find(params).catch(() => first);
+    await new Promise<void>(resolve => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        deps.signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, searchPollMs);
+      deps.signal?.addEventListener('abort', onAbort, { once: true });
+    });
+    checkCurrent(deps);
+    answer = await find().catch(() => first);
+    checkCurrent(deps);
   }
   const merged = mergeSearch(answer.library, answer.catalog, deps.viewer, { query: q });
   const items = merged.top && !merged.items.some(item => sameItem(item, merged.top!)) ? [merged.top, ...merged.items] : merged.items;
@@ -239,7 +296,9 @@ export function intentItem(item: SearchItem, serverUrl: string): IntentItem {
 
 /** Names for saved shortcuts' items the intents no longer remember. One the server no longer has is left out. */
 async function lookup(ids: readonly string[], deps: IntentDeps): Promise<IntentItem[]> {
+  if (deps.local) return deps.local.lookup(ids.slice(0, 20));
   const api = online(deps);
+  const call = deps.signal ? { signal: deps.signal } : undefined;
   const found = await Promise.all(ids.slice(0, 20).map(async (id): Promise<IntentItem | null> => {
     if (id === 'liked') return { id: 'liked', kind: 'liked', title: 'Liked Songs', subtitle: 'Playlist' };
     const colon = id.indexOf(':');
@@ -248,12 +307,12 @@ async function lookup(ids: readonly string[], deps: IntentDeps): Promise<IntentI
     const key = id.slice(colon + 1);
     try {
       switch (kind) {
-        case 'album': return intentItem({ type: 'album', album: await api.catalog.album(key) }, deps.serverUrl);
-        case 'artist': return intentItem({ type: 'artist', artist: await api.catalog.artist(key) }, deps.serverUrl);
-        case 'playlist': return intentItem({ type: 'playlist', playlist: await api.userdata.playlist(key) }, deps.serverUrl);
-        case 'track': return intentItem({ type: 'track', track: await api.catalog.track(key) }, deps.serverUrl);
+        case 'album': return intentItem({ type: 'album', album: await (call ? api.catalog.album(key, {}, call) : api.catalog.album(key)) }, deps.serverUrl);
+        case 'artist': return intentItem({ type: 'artist', artist: await (call ? api.catalog.artist(key, {}, call) : api.catalog.artist(key)) }, deps.serverUrl);
+        case 'playlist': return intentItem({ type: 'playlist', playlist: await (call ? api.userdata.playlist(key, call) : api.userdata.playlist(key)) }, deps.serverUrl);
+        case 'track': return intentItem({ type: 'track', track: await (call ? api.catalog.track(key, {}, call) : api.catalog.track(key)) }, deps.serverUrl);
         case 'mix': {
-          const mix = await api.radio.mix(key);
+          const mix = await (call ? api.radio.mix(key, call) : api.radio.mix(key));
           const url = publicArtworkUrl(deps.serverUrl, mix.artworks[0], artworkSize);
           return {
             id: `mix:${mix.id}`,
@@ -269,6 +328,7 @@ async function lookup(ids: readonly string[], deps: IntentDeps): Promise<IntentI
       return null;
     }
   }));
+  checkCurrent(deps);
   return found.filter((item): item is IntentItem => item !== null);
 }
 

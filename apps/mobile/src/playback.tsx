@@ -1,13 +1,13 @@
 import {
   AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artworkUrl, createInitialSession, isOtherContext, isTrackBlocked, playableIfUnblocked, queuedCount, randomSeed, refreshFetchedTracks, SessionClient, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
   LocalSessionTransport, sleepTimerChoices, sleepTimerLabel, splitSession,
-  type JamResult, type PlaybackNotice, type PlayerEngine, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice,
+  type CommandTracker, type JamResult, type PlaybackNotice, type PlayerEngine, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice,
 } from '@squirmy/client-core';
 import { createSocketTransport } from '@squirmy/client-core/socket';
 import { COMMAND_TRACK_LIMIT, queryKeys, QUEUE_LIMIT } from '@squirmy/contracts/runtime';
 import type {
   ClientDevice, DeviceInfo, JamInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, QueueMoveList, QueueSeed, SessionCommand, SleepTimer, SleepTimerRequest,
-  TrackSummary,
+  RepeatMode, TrackSummary,
 } from '@squirmy/contracts';
 import * as Network from 'expo-network';
 import { useQueryClient } from '@tanstack/react-query';
@@ -171,7 +171,11 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const adaptiveQuality = settings?.adaptiveQuality ?? true;
   // The format order picks which copy of an album plays, so a change resolves what is loaded again.
   const audioFormats = audioFormatsKey(settings?.audioFormats);
-  const [runtime, setRuntime] = useState<Runtime | null>(null);
+  // Cleanup runs after the new profile commits. Until its player opens, expose the
+  // idle snapshot and inert controls, never the previous session's player.
+  const [opened, setRuntime] = useState<(Runtime & { account: string; socket: typeof socket }) | null>(null);
+  const runtime = opened && opened.account === account && opened.socket === socket && opened.api.external === external
+    ? opened : null;
   const runtimeRef = useRef<Runtime | null>(null);
   runtimeRef.current = runtime;
   const stream = useRef({ qualityWifi, qualityCellular, adaptiveQuality, network: networkRef.current, audioFormats });
@@ -666,7 +670,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       followPlaying();
       holdWhilePlaying();
       setRuntime({
-        client, api, device, engine, loading, seeks, isOffline: () => live.current.offline, hasLocalFile, updateStreamQuality,
+        account, socket, client, api, device, engine, loading, seeks, isOffline: () => live.current.offline, hasLocalFile, updateStreamQuality,
         boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
         crossfade: engine.crossfade === true,
       });
@@ -870,6 +874,7 @@ function createActions(runtime: Runtime | null, availability: AvailabilityRef) {
       runtime?.client.attach(options) ?? Promise.resolve({ ok: false, error: 'offline' }),
     toggleShuffle: () => send({ type: 'setShuffle', value: !session().shuffle, seed: randomSeed() }),
     cycleRepeat: () => send({ type: 'setRepeat', value: nextRepeat(session().repeat) }),
+    setRepeat: (value: RepeatMode) => send({ type: 'setRepeat', value }),
     toggleAutoplay: () => send({ type: 'setAutoplay', value: !session().autoplay }),
     /** Sets the session's sleep timer, which stops whichever device plays; null turns it off. */
     setSleepTimer: (timer: SleepTimerRequest | null) => send({ type: 'setSleepTimer', timer }),
@@ -1141,9 +1146,9 @@ export function useSessionSelection<T>(select: (snapshot: SessionClientSnapshot)
 
 /**
  * The session client for a request from outside the app (Siri, Shortcuts, a widget's button):
- * null until it runs. `settled` resolves true once every command made has reached the server
- * and, for `playback`, once the music sounds here or another device was told to play; false
- * if the client shuts down or the wait exceeds `timeoutMs`.
+ * null until it runs. Online, `settled` waits for command acknowledgments. A playback
+ * request also needs the engine to start here or a playing session on another device.
+ * With `requireLocal`, only this device counts and a file can start before reconnect.
  */
 export function useSessionRuntime() {
   const runtime = useContext(RuntimeContext);
@@ -1153,37 +1158,55 @@ export function useSessionRuntime() {
     subscribe: (listener: () => void) => runtime.client.subscribe(listener),
     positionMs: () => runtime.seeks.position(),
     serverNow: () => runtime.client.serverNow(),
-    settled: (wait: 'command' | 'playback', timeoutMs: number) => settled(runtime, wait, timeoutMs),
+    trackCommands: () => runtime.client.trackCommands(),
+    settled: (wait: 'command' | 'playback', timeoutMs: number, options?: SettleOptions) => settled(runtime, wait, timeoutMs, options),
   }, [runtime]);
 }
 
 export type SettleRuntime = {
   client: Pick<SessionClient, 'getSnapshot' | 'subscribe' | 'save'>
-    & Partial<Pick<SessionClient, 'hasUnackedCommands' | 'onCommandSettled' | 'isDisposed'>>;
+    & Partial<Pick<SessionClient, 'hasUnackedCommands' | 'onCommandSettled' | 'isDisposed' | 'isLoadingEntry'>>;
   engine: Pick<PlayerEngine, 'getStatus' | 'subscribe'>;
   loading: { subscribe: (listener: () => void) => () => void };
   isOffline: () => boolean;
 };
 
-export function settled(runtime: SettleRuntime, wait: 'command' | 'playback', timeoutMs: number): Promise<boolean> {
+export type SettleOptions = { requireLocal?: boolean; signal?: AbortSignal; commands?: CommandTracker };
+
+export function settled(
+  runtime: SettleRuntime,
+  wait: 'command' | 'playback',
+  timeoutMs: number,
+  { requireLocal, signal, commands }: SettleOptions = {},
+): Promise<boolean> {
   let sawErrorEntryId: string | null = null;
   const evaluate = (): 'wait' | 'done' | 'abort' => {
-    if (runtime.client.isDisposed?.()) return 'abort';
+    const commandStatus = commands?.status();
+    if (signal?.aborted || runtime.client.isDisposed?.() || commandStatus === 'failed' || commandStatus === 'idle') return 'abort';
     const { connection, session, isActiveDevice } = runtime.client.getSnapshot();
     const offline = runtime.isOffline();
-    if (offline && !isActiveDevice) return 'abort';
-    const offlineLocal = offline && isActiveDevice;
-    const hasUnacked = runtime.client.hasUnackedCommands
-      ? runtime.client.hasUnackedCommands()
-      : runtime.client.save().pending.some(pending => pending.ackVersion === null);
-    if (!offlineLocal && (connection !== 'online' || hasUnacked)) {
-      return 'wait';
+    if ((offline || requireLocal) && !isActiveDevice) return 'abort';
+    // An explicit local play can start from a file before the first socket hello.
+    const offlineLocal = isActiveDevice && (offline || (requireLocal && connection !== 'online'));
+    if (commandStatus === 'pending') {
+      if (!offlineLocal) return 'wait';
+    } else if (commandStatus === undefined) {
+      const hasUnacked = runtime.client.hasUnackedCommands
+        ? runtime.client.hasUnackedCommands()
+        : runtime.client.save().pending.some(pending => pending.ackVersion === null);
+      if (!offlineLocal && (connection !== 'online' || hasUnacked)) {
+        return 'wait';
+      }
     }
-    // Nothing to start (paused or empty), or another device plays it.
-    if (wait === 'command' || !session.playing || !isActiveDevice || !session.current) return 'done';
-    if (sawErrorEntryId !== null && sawErrorEntryId === session.current.id) return 'done';
+    if (wait === 'command') return 'done';
+    if (!session.playing || !session.current || session.current.state === 'failed' || session.current.blocked) return 'abort';
+    if (!isActiveDevice) return session.activeDeviceId ? 'done' : 'abort';
+    if (sawErrorEntryId === session.current.id) return 'abort';
     if (session.current.state !== 'ready' || session.stalled) return 'wait';
     const status = runtime.engine.getStatus();
+    if (status.entryId === session.current.id && status.state === 'error' && !runtime.client.isLoadingEntry?.(session.current.id)) {
+      return 'abort';
+    }
     return status.entryId === session.current.id && status.state === 'playing' ? 'done' : 'wait';
   };
   return new Promise(resolve => {
@@ -1201,7 +1224,9 @@ export function settled(runtime: SettleRuntime, wait: 'command' | 'playback', ti
       else if (outcome === 'abort') finish(false);
     };
     const timer = setTimeout(() => finish(false), timeoutMs);
+    signal?.addEventListener('abort', check);
     stops.push(
+      () => signal?.removeEventListener('abort', check),
       () => clearTimeout(timer),
       runtime.client.subscribe(check),
       ...(runtime.client.onCommandSettled ? [runtime.client.onCommandSettled(check)] : []),

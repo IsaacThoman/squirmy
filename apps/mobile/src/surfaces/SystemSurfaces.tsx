@@ -1,18 +1,21 @@
-import { ApiError } from '@squirmy/client-core';
+import { ApiError, type CommandTracker } from '@squirmy/client-core';
 import type { HomeResponse, TrackSummary } from '@squirmy/contracts';
 import { queryKeys } from '@squirmy/contracts/runtime';
 import { useQueryClient } from '@tanstack/react-query';
 import * as Linking from 'expo-linking';
 import { router, useRootNavigationState } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { scheduleOnUI } from 'react-native-worklets';
 import AppIntents, { type IntentRequest } from '../../modules/app-intents';
-import { useAccount, useServerUrl, useSignedInApi } from '../account/AccountProvider';
+import { useAccount, useAccountKey, useServerUrl, useSignedInApi } from '../account/AccountProvider';
+import { PLAYBACK_READY_WAIT_MS } from '../carplay/readiness';
+import { getCarPlayState } from '../carplay/state';
 import { useTrackStore } from '../data/library';
 import { useHome } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { onBackgroundFlush } from '../data/backgroundFlush';
 import { useAvailabilityNow, useDownloadManager, useViewer } from '../downloads/DownloadsProvider';
+import { useLibraryStore } from '../library-store/hooks';
 import { pageHref } from '../library/links';
 import { useCurrentTrack, usePlaybackActions, useSessionRuntime, useSessionSelection, type PlaybackActions } from '../playback';
 import { present, settle, usePlayerTransition } from '../player/transition';
@@ -21,6 +24,7 @@ import { nextDownloadActivity, type DownloadActivity } from './downloadActivity'
 import { donationFor, IntentRefusal, intentText, runIntent, type IntentDeps } from './intents';
 import { widgetLink, type WidgetLink } from './links';
 import { useMediaSuggestions } from './mediaSuggestions';
+import { offlineMusic } from './offlineIntents';
 import { snapshotKey, suggestedMediaItems, suggestedMediaKey, surfaceSnapshot } from './snapshot';
 import { Waiters } from '../waiters';
 
@@ -43,6 +47,10 @@ const nowPlayingLinkWaitMs = 5000;
 type PendingWidgetLink = { link: WidgetLink; expiresAt?: number };
 
 type NavRoute = { name: string; params?: Record<string, unknown>; state?: NavState };
+type IntentBridge = {
+  status: 'ready' | 'restoring' | 'stopped';
+  pending: Map<string, { cancel: () => void; abortAccount: () => void }>;
+};
 type NavState = { key?: string; index?: number; routes?: readonly NavRoute[] };
 
 /**
@@ -95,10 +103,24 @@ export function SystemSurfaces({ phoneMounted }: { phoneMounted: boolean }) {
     });
   }, [ready]);
 
+  // A cached sign-in can replace the token without a restoring render. A disk read
+  // unmounts Surfaces, but native requests can still arrive before passive cleanup.
+  const account = useAccountKey();
+  const token = state.status === 'signedIn' ? state.token : null;
+  const [bridge] = useState<IntentBridge>(() => ({ status: 'stopped', pending: new Map() }));
+  useLayoutEffect(() => {
+    bridge.status = state.status === 'restoring' ? 'restoring' : 'ready';
+    for (const entry of [...bridge.pending.values()]) entry.abortAccount();
+    // On full shutdown let the native bridge cancel without a reply.
+    return () => { bridge.status = 'stopped'; };
+  }, [account, bridge, state.status, token]);
+
   if (!AppIntents || state.status === 'restoring') return null;
   return (
     <Surfaces
       native={AppIntents}
+      account={account}
+      bridge={bridge}
       rootNavState={ready ? navigation : null}
       incomingLink={incomingLink}
       onConsumeIncomingLink={consumedSeq => {
@@ -110,16 +132,22 @@ export function SystemSurfaces({ phoneMounted }: { phoneMounted: boolean }) {
 
 function Surfaces({
   native,
+  account,
+  bridge,
   rootNavState,
   incomingLink,
   onConsumeIncomingLink,
 }: {
   native: Native;
+  account: string | null;
+  bridge: IntentBridge;
   rootNavState: NavState | null | undefined;
   incomingLink: { link: WidgetLink; seq: number } | null;
   onConsumeIncomingLink: (seq: number) => void;
 }) {
   const { state } = useAccount();
+  const { pending } = bridge;
+  const library = useLibraryStore();
   const api = useSignedInApi();
   const serverUrl = useServerUrl();
   const queryClient = useQueryClient();
@@ -159,18 +187,14 @@ function Surfaces({
   const { motion, close } = usePlayerTransition();
 
   // Requests read the app as it is when they run, not as it was when they arrived.
-  const live = useRef({
-    state, api, serverUrl, offline, viewer, canPlay, tracks, runtime, actions,
-    current: playback.current, playing: playback.playing, stalled: playback.stalled,
-    positionMs: playback.positionMs, remoteDevice: playback.remoteDevice,
-    track, home, downloads, cache,
-  });
-  live.current = {
-    state, api, serverUrl, offline, viewer, canPlay, tracks, runtime, actions,
+  const latest = {
+    state, account, api, serverUrl, offline, viewer, canPlay, tracks, runtime, actions, library, holdOpen,
     current: playback.current, playing: playback.playing, stalled: playback.stalled,
     positionMs: playback.positionMs, remoteDevice: playback.remoteDevice,
     track, home, downloads, cache,
   };
+  const live = useRef(latest);
+  useLayoutEffect(() => { live.current = latest; });
   const [waiters] = useState(() => new Waiters());
   useEffect(() => waiters.notify());
 
@@ -179,11 +203,17 @@ function Surfaces({
   const signedIn = state.status === 'signedIn';
   const written = useRef<string | null>(null);
   const hadMissingArtwork = useRef(false);
+  const suggestionsWritten = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    written.current = null;
+    suggestionsWritten.current = null;
+    hadMissingArtwork.current = false;
+  }, [account]);
   const writeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const writeWidgets = useRef(async (_force = false) => undefined as void);
   writeWidgets.current = async (force = false) => {
     const cur = live.current;
-    if (cur.state.status === 'restoring' || !native.hasWidgets) return;
+    if (bridge.status !== 'ready' || !native.hasWidgets) return;
     const isSignedIn = cur.state.status === 'signedIn';
 
     // Always read live runtime/store state when available so intent completions never write
@@ -229,55 +259,150 @@ function Surfaces({
     if (!force && key === written.current) return;
     written.current = key;
     await native.setSnapshot(built.snapshot, built.artwork).catch(() => {
-      if (written.current === key) written.current = null;
+      if (live.current.account === cur.account && written.current === key) written.current = null;
     });
   };
 
   useEffect(() => {
-    const answer = async ({ id, action, payload }: IntentRequest) => {
-      const release = holdOpen();
+    const answer = async ({ id, action, payload, expiresAt }: IntentRequest) => {
+      if (bridge.status !== 'ready') {
+        if (bridge.status === 'restoring') native.respond(id, null, intentText.failed);
+        return;
+      }
+      const controller = new AbortController();
+      const release = live.current.holdOpen();
+      const { account } = live.current;
+      const car = getCarPlayState();
+      const lookup = action === 'search' || action === 'lookup';
+      const selection = action === 'play' || action === 'playSuggestion' || action === 'playSearch' || action === 'shuffleLibrary';
+      const inCar = car.connected && (lookup || selection);
+      let commands: CommandTracker | undefined;
+      let responded = false;
+      // Native time includes a cold boot and time spent queued before JS attached.
+      const remaining = (limit: number) => Math.max(0, Math.min(limit, expiresAt - Date.now() - 150));
+      const isCurrent = () => !controller.signal.aborted && remaining(Infinity) > 0
+        && live.current.account === account
+        && (!inCar || (getCarPlayState().connected && getCarPlayState().generation === car.generation));
+      const respond = (result: Record<string, unknown> | null, error: string | null) => {
+        if (responded) return;
+        responded = true;
+        native.respond(id, result, error);
+      };
+      const cancel = () => {
+        if (!pending.delete(id)) return;
+        clearTimeout(timer);
+        controller.abort();
+        waiters.notify();
+        commands?.dispose();
+        release();
+      };
+      const abortAccount = () => {
+        if (!pending.has(id)) return;
+        respond(null, intentText.failed);
+        cancel();
+      };
+      pending.set(id, { cancel, abortAccount });
+      const timer = setTimeout(cancel, remaining(Infinity));
       try {
-        // An app launched for this request is still restoring the account, then the session.
-        await waiters.until(() => live.current.state.status !== 'restoring', startWaitMs);
         if (live.current.state.status !== 'signedIn') throw new IntentRefusal(intentText.signedOut);
-        const lookup = action === 'search' || action === 'lookup';
-        if (!lookup) await waiters.until(() => live.current.runtime !== null, startWaitMs);
+        if (!lookup || inCar) {
+          await waiters.until(() => !isCurrent() || live.current.runtime !== null || (lookup && live.current.offline), remaining(startWaitMs));
+          if (!isCurrent()) throw new IntentRefusal(intentText.failed);
+        }
         const session = live.current.runtime;
+        const stillCurrent = () => isCurrent() && (lookup || live.current.runtime === session);
         if (!lookup && !session) throw new IntentRefusal(intentText.offline);
 
-        // Wait for `session:hello` before sending playback commands on a reconnecting socket so
-        // remote-device commands are not discarded when the snapshot arrives.
-        if (!lookup && session && !live.current.offline && session.snapshot().connection !== 'online') {
-          await waitForSessionOnline(session, () => live.current.offline, waiters, connectWaitMs);
+        // Wait for session:hello before dispatching on a reconnecting socket. Offline CarPlay
+        // requests still run against this account's files once the local indexes are ready.
+        if ((!lookup || inCar) && session && !live.current.offline && session.snapshot().connection !== 'online') {
+          const stop = session.subscribe(() => waiters.notify());
+          try {
+            await waiters.until(
+              () => !stillCurrent() || live.current.offline || session.snapshot().connection === 'online',
+              remaining(inCar ? PLAYBACK_READY_WAIT_MS : connectWaitMs),
+            );
+          } finally {
+            stop();
+          }
+          if (!stillCurrent()) throw new IntentRefusal(intentText.failed);
         }
-
-        const before = session?.snapshot();
-        const deps = intentDeps(live.current, before);
+        if (inCar && live.current.offline) {
+          const { downloads, cache, library } = live.current;
+          await Promise.all([downloads?.ready, cache?.ready, library?.start()]);
+        }
+        const cur = live.current;
+        if (!stillCurrent()) throw new IntentRefusal(intentText.failed);
+        const canTrack = typeof session?.trackCommands === 'function';
+        const runAction = <T,>(fn: () => T): T => {
+          if (!stillCurrent()) throw new IntentRefusal(intentText.failed);
+          if (!canTrack || !session) return fn();
+          commands ??= session.trackCommands();
+          return commands.capture(fn);
+        };
+        const trackedActions: IntentDeps['actions'] = {
+          playPause: () => runAction(() => live.current.actions.playPause()),
+          play: () => runAction(() => live.current.actions.play()),
+          pause: () => runAction(() => live.current.actions.pause()),
+          next: () => runAction(() => live.current.actions.next()),
+          previous: () => runAction(() => live.current.actions.previous()),
+          playTracks: (...args) => runAction(() => live.current.actions.playTracks(...args)),
+          playHere: (...args) => runAction(() => live.current.actions.playHere(...args)),
+          resumeHere: () => runAction(() => live.current.actions.resumeHere()),
+        };
+        const deps: IntentDeps = {
+          ...intentDeps(cur, session?.snapshot()),
+          actions: trackedActions,
+          carPlay: inCar,
+          local: inCar && cur.offline ? offlineMusic(queryClient, cur.library, cur.downloads, cur.cache, cur.canPlay) : undefined,
+          signal: controller.signal,
+          isCurrent: stillCurrent,
+        };
         const outcome = await runIntent(action, payload, deps);
         if (outcome.wait !== 'none' && session) {
-          await session.settled(outcome.wait, outcome.wait === 'playback' ? playbackWaitMs : commandWaitMs);
-          // Wait briefly for the new track's summary (e.g. after Next/Previous) before reloading widgets.
-          const afterCurrent = session.snapshot().session.current;
-          if (afterCurrent && !live.current.offline) {
-            await waitForTrackSummary(live.current.tracks, afterCurrent.trackId, afterCurrent.albumId, trackSummaryWaitMs);
+          if (canTrack && (!commands || commands.count === 0)) {
+            throw new IntentRefusal(intentText.failed);
           }
-          // iOS reloads a widget once its button's intent is answered: it should find the change.
-          await writeWidgets.current(true);
+          const wait = remaining(outcome.wait === 'playback' ? playbackWaitMs : commandWaitMs);
+          const localPlay = action === 'resumeHere' || action === 'playSuggestion' || action === 'playSearch' || inCar;
+          if (!wait || !await session.settled(outcome.wait, wait, {
+            requireLocal: localPlay,
+            signal: controller.signal,
+            ...(commands ? { commands } : {}),
+          }) || !stillCurrent()) {
+            throw new IntentRefusal(intentText.failed);
+          }
+          const after = session.snapshot();
+          if (localPlay && (!after.isActiveDevice || !after.session.playing || after.session.current?.state !== 'ready' || after.session.stalled)) {
+            throw new IntentRefusal(intentText.failed);
+          }
+          if (native.hasWidgets) {
+            // iOS reloads a widget once its button's intent is answered: it should find the change.
+            const current = after.session.current;
+            if (current && !live.current.offline) {
+              await waitForTrackSummary(live.current.tracks, current.trackId, current.albumId, remaining(trackSummaryWaitMs), controller.signal);
+            }
+            if (stillCurrent()) await writeWidgets.current(true);
+          }
         }
-        native.respond(id, outcome.result, null);
+        if (!stillCurrent()) throw new IntentRefusal(intentText.failed);
+        respond(outcome.result, null);
       } catch (error) {
-        native.respond(id, null, refusal(error));
+        if (!controller.signal.aborted) respond(null, refusal(error));
       } finally {
-        release();
+        cancel();
       }
     };
     const subscription = native.addListener('onRequest', request => void answer(request));
+    const cancellation = native.addListener('onCancel', ({ id }) => pending.get(id)?.cancel());
     native.setListening(true);
     return () => {
       native.setListening(false);
       subscription.remove();
+      cancellation.remove();
+      for (const entry of [...pending.values()]) entry.cancel();
     };
-  }, [holdOpen, native, waiters]);
+  }, [bridge, native, pending, queryClient, waiters]);
 
   useEffect(() => {
     clearTimeout(writeTimer.current);
@@ -289,7 +414,7 @@ function Surfaces({
       clearTimeout(writeTimer.current);
       writeTimer.current = undefined;
     };
-  }, [anchorAt, cache, current, downloads, home, native, offline, playing, positionMs, remoteDevice, serverUrl, signedIn, stalled, state.status, track]);
+  }, [account, anchorAt, cache, current, downloads, home, native, offline, playing, positionMs, remoteDevice, serverUrl, signedIn, stalled, state.status, track]);
 
   // Flush any pending debounced snapshot when the app leaves the foreground so widgets stay current.
   useEffect(() => {
@@ -340,6 +465,8 @@ function Surfaces({
 
   // What the session plays from, for Siri's suggestions; not what a relaunch restored.
   const donated = useRef<string | null | undefined>(undefined);
+  // The first context of a replacement player may be restored from disk.
+  useEffect(() => { donated.current = undefined; }, [account, runtime]);
   const donationMeta = useRef({ current, track, home, serverUrl, downloads, cache });
   donationMeta.current = { current, track, home, serverUrl, downloads, cache };
   const sessionHydrated = Boolean(runtime && (connection === 'online' || offline));
@@ -372,21 +499,24 @@ function Surfaces({
       native.donate(item).catch(() => undefined);
       if (suggestionsEnabled) native.donateMediaSuggestion?.(item).catch(() => undefined);
     }
-  }, [context, native, sessionHydrated, signedIn, suggestionsEnabled]);
+  }, [account, context, native, runtime, sessionHydrated, signedIn, suggestionsEnabled]);
 
   // SiriKit Lock Screen and Control Center media suggestions: Jump back in and Made for you when
   // opted in from Settings; cleared whenever turned off or signed out.
-  const suggestionsWritten = useRef<string | null>(null);
   useEffect(() => {
     if (!native.hasMediaSuggestions || state.status === 'restoring') return;
     if (!signedIn || !mediaSuggestions) {
       if (suggestionsWritten.current !== 'cleared') {
         suggestionsWritten.current = 'cleared';
-        native.clearMediaSuggestions?.().catch(() => { suggestionsWritten.current = null; });
+        native.clearMediaSuggestions?.().catch(() => {
+          if (live.current.account === account && suggestionsWritten.current === 'cleared') suggestionsWritten.current = null;
+        });
       }
       return;
     }
     const timer = setTimeout(() => {
+      // The profile can change before this effect's cleanup cancels the timer.
+      if (bridge.status !== 'ready' || live.current.account !== account) return;
       const items = suggestedMediaItems({
         home,
         serverUrl,
@@ -395,10 +525,12 @@ function Surfaces({
       const key = suggestedMediaKey(items);
       if (key === suggestionsWritten.current) return;
       suggestionsWritten.current = key;
-      native.setMediaSuggestions?.(items).catch(() => { suggestionsWritten.current = null; });
+      native.setMediaSuggestions?.(items).catch(() => {
+        if (live.current.account === account && suggestionsWritten.current === key) suggestionsWritten.current = null;
+      });
     }, writeDelayMs);
     return () => clearTimeout(timer);
-  }, [cache, downloads, home, mediaSuggestions, native, serverUrl, signedIn, state.status]);
+  }, [account, bridge, cache, downloads, home, mediaSuggestions, native, serverUrl, signedIn, state.status]);
 
   // The downloads Live Activity, from the manager's counts.
   // Starts `undefined` so cold launch still sends `null` once to dismiss any activity left behind.
@@ -550,44 +682,15 @@ export function inspectRootNav(state: NavState | null | undefined): RootNavInspe
   };
 }
 
-function waitForSessionOnline(
-  session: NonNullable<ReturnType<typeof useSessionRuntime>>,
-  isOffline: () => boolean,
-  waiters: Waiters,
-  timeoutMs: number,
-): Promise<void> {
-  const ready = () => isOffline() || session.snapshot().connection === 'online';
-  if (ready()) return Promise.resolve();
-  return new Promise(resolve => {
-    let finished = false;
-    let stopSession: (() => void) | undefined;
-    const finish = () => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      stopSession?.();
-      resolve();
-    };
-    const timer = setTimeout(finish, timeoutMs);
-    stopSession = session.subscribe?.(() => {
-      if (ready()) finish();
-    });
-    if (!stopSession) {
-      finish();
-      return;
-    }
-    void waiters.until(() => finished || ready(), timeoutMs).then(() => finish());
-  });
-}
-
 function waitForTrackSummary(
   tracks: ReturnType<typeof useTrackStore>,
   trackId: string,
   albumId: string | null,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<TrackSummary | undefined> {
   const existing = tracks.get(trackId, albumId);
-  if (existing) return Promise.resolve(existing);
+  if (existing || signal?.aborted) return Promise.resolve(existing);
   const read = () => (tracks.peek ? tracks.peek(trackId, albumId) : tracks.get(trackId, albumId));
   return new Promise(resolve => {
     let finished = false;
@@ -595,10 +698,13 @@ function waitForTrackSummary(
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       stop();
       resolve(found);
     };
+    const onAbort = () => finish(undefined);
     const timer = setTimeout(() => finish(read()), timeoutMs);
+    signal?.addEventListener('abort', onAbort);
     const stop = tracks.subscribe(() => {
       const found = read();
       if (found) finish(found);

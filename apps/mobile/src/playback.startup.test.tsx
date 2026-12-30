@@ -2,7 +2,7 @@
 import { createInitialSession, FakeEngine, splitSession, type SessionClientOptions } from '@squirmy/client-core';
 import type { ClientDevice, QueueEntry, SessionState, TrackSummary, UserSettings } from '@squirmy/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { useState, useSyncExternalStore, type PropsWithChildren } from 'react';
+import { useLayoutEffect, useState, useSyncExternalStore, type PropsWithChildren } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render } from '../test/render';
 import { getCarPlayState, publishCarPlayState } from './carplay/state';
@@ -199,7 +199,7 @@ vi.mock('./carplay/bridge', () => ({
 vi.mock('../modules/audio-engine', () => ({ default: null }));
 vi.mock('../modules/now-playing', () => ({ default: harness.nowPlaying, SystemVolume: null }));
 
-import { PlaybackProvider } from './playback';
+import { PlaybackProvider, usePlaybackActions, useSessionRuntime } from './playback';
 
 function Wrapper({ children }: PropsWithChildren) {
   const [client] = useState(() => new QueryClient());
@@ -371,6 +371,28 @@ describe('PlaybackProvider like-change isolation and cold-start startup', () => 
     });
     expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'play', playHere: true });
     expect(harness.release).toHaveBeenCalledOnce();
+  });
+
+  it.each(['account', 'socket'])('hides the previous player on the first commit after changing the %s', async change => {
+    const commits: ReturnType<typeof useSessionRuntime>[] = [];
+    function ReadPlayer() {
+      const runtime = useSessionRuntime();
+      const actions = usePlaybackActions();
+      useLayoutEffect(() => {
+        commits.push(runtime);
+        if (commits.length === 1) actions.pause();
+      });
+      return null;
+    }
+    const { rerender } = await act(async () => render(<Wrapper />));
+    expect(harness.sessionClientCount).toBe(1);
+    if (change === 'account') harness.account = 'account-2';
+    else harness.socket = {};
+    await act(async () => rerender(<Wrapper><ReadPlayer /></Wrapper>));
+    expect(commits[0]).toBeNull();
+    expect(harness.dispatch).not.toHaveBeenCalled();
+    expect(commits.at(-1)).not.toBeNull();
+    expect(harness.sessionClientCount).toBe(2);
   });
 
   it('keeps idle Play listening across replacement of the runtime', async () => {
