@@ -5173,3 +5173,201 @@ describe('SessionClient per-request command tracking', () => {
     expect(client.getPositionMs()).toBe(6000)
   })
 })
+
+describe('SessionClient offline no-op play', () => {
+  async function playingHere() {
+    const context = setup()
+    await context.settle()
+    context.client.dispatch({ type: 'playTracks', tracks: seeds(1, 2, 3), seed: 1 })
+    await context.settle()
+    return context
+  }
+
+  it.each([
+    ['seek', false, 'offline', 'playing'],
+    ['seek', true, 'offline', 'playing'],
+    ['pause', false, 'offline', 'playing'],
+    ['pause', true, 'offline', 'playing'],
+    ['seek', false, 'connecting', 'playing'],
+    ['seek', false, 'offline', 'buffering'],
+  ] as const)('settles redundant offline play locally so reconnect preserves remote %s (playHere: %s, phase: %s, engine: %s)', async (remote, playHere, phase, engineState) => {
+    const { client, transport, server, engine, settle } = await playingHere()
+    await vi.advanceTimersByTimeAsync(5000)
+    transport.disconnect()
+    if (engineState === 'buffering') engine.buffer()
+    server.apply(remote === 'seek' ? { type: 'seek', positionMs: 23_000 } : { type: 'pause' }, WEB)
+    await vi.advanceTimersByTimeAsync(2000)
+    if (phase === 'connecting') transport.connect()
+
+    const sentBefore = server.commands.length
+    const tracker = client.trackCommands()
+    const observed: string[] = []
+    const stop = client.onCommandSettled(() => observed.push(`${tracker.count}:${tracker.status()}`))
+    const id = tracker.capture(() => client.dispatch(playHere ? { type: 'play', playHere: true } : { type: 'play' }))
+    stop()
+
+    expect(id).toBeTruthy()
+    expect(tracker.count).toBe(1)
+    expect(tracker.status()).toBe('acked')
+    expect(observed).toEqual(['1:acked'])
+    expect(client.hasUnackedCommands()).toBe(false)
+    expect(client.save().pending).toEqual([])
+
+    if (phase === 'offline') transport.connect()
+    await settle()
+    expect(server.commands.slice(sentBefore)).toEqual([])
+    if (remote === 'seek') {
+      expect(server.session.playing).toBe(true)
+      expect(positionAt(server.session, server.now())).toBe(25_000)
+      expect(engine.getStatus().positionMs).toBe(25_000)
+    } else {
+      expect(server.session.playing).toBe(false)
+      expect(engine.getStatus().state).toBe('paused')
+    }
+    tracker.dispose()
+  })
+
+  it('defers settlement notification across mixed captures with pending commands and local refusals', async () => {
+    const { client, transport, server, settle } = await playingHere()
+    transport.disconnect()
+    await vi.advanceTimersByTimeAsync(2000)
+
+    const observed: string[] = []
+    const mixed = client.trackCommands()
+    const stop = client.onCommandSettled(() => observed.push(`${mixed.count}:${mixed.status()}`))
+    mixed.capture(() => {
+      client.dispatch({ type: 'play' })
+      client.dispatch({ type: 'setRepeat', value: 'all' })
+    })
+    stop()
+
+    expect(mixed.count).toBe(2)
+    expect(mixed.status()).toBe('pending')
+    expect(observed).toEqual(['2:pending'])
+    expect(client.save().pending.map(item => item.command.type)).toEqual(['setRepeat'])
+
+    transport.connect()
+    await settle()
+    expect(mixed.status()).toBe('acked')
+    expect(server.session.repeat).toBe('all')
+    mixed.dispose()
+
+    // A rejected real command in a mixed capture marks the tracker failed.
+    transport.disconnect()
+    const failing = client.trackCommands()
+    failing.capture(() => {
+      client.dispatch({ type: 'play' })
+      client.dispatch({ type: 'setRepeat', value: 'one' })
+    })
+    expect(failing.status()).toBe('pending')
+    server.rejecting = true
+    transport.connect()
+    await settle()
+    expect(failing.status()).toBe('failed')
+    server.rejecting = false
+    failing.dispose()
+
+    // A local refusal after a redundant offline play marks the tracker failed after capture.
+    const detach = client.detach()
+    await settle()
+    expect(await detach).toEqual({ ok: true })
+    transport.disconnect()
+    const refusedObserved: string[] = []
+    const refused = client.trackCommands()
+    const stopRefused = client.onCommandSettled(() => refusedObserved.push(`${refused.count}:${refused.status()}`))
+    refused.capture(() => {
+      expect(client.dispatch({ type: 'play' })).toBeTruthy()
+      expect(client.dispatch({ type: 'transfer', deviceId: WEB })).toBeNull()
+    })
+    stopRefused()
+    expect(refused.count).toBe(1)
+    expect(refused.status()).toBe('failed')
+    expect(refusedObserved).toEqual(['1:failed'])
+    refused.dispose()
+  })
+
+  it('still queues meaningful offline plays: explicit play after pause, playHere takeover, and non-playing states', async () => {
+    // 1. Explicit offline play after offline pause resumes playback and syncs on reconnect.
+    const afterPause = await playingHere()
+    afterPause.transport.disconnect()
+    afterPause.client.dispatch({ type: 'pause' })
+    await afterPause.settle()
+    const resumeTracker = afterPause.client.trackCommands()
+    resumeTracker.capture(() => afterPause.client.dispatch({ type: 'play' }))
+    expect(resumeTracker.status()).toBe('pending')
+    expect(afterPause.client.save().pending.map(item => item.command.type)).toEqual(['pause', 'play'])
+    afterPause.transport.connect()
+    await afterPause.settle()
+    expect(resumeTracker.status()).toBe('acked')
+    expect(afterPause.server.session.playing).toBe(true)
+    expect(afterPause.engine.getStatus().state).toBe('playing')
+    resumeTracker.dispose()
+    afterPause.client.dispose()
+
+    // 2. Offline playHere when another device is paused (or playing) is not treated as a no-op.
+    for (const remotePlaying of [false, true]) {
+      const remote = setup()
+      await remote.settle()
+      remote.server.apply({ type: 'playTracks', tracks: seeds(1, 2), seed: 1, playHere: true }, WEB)
+      if (!remotePlaying) remote.server.apply({ type: 'pause' }, WEB)
+      await remote.settle()
+      remote.transport.disconnect()
+      const tracker = remote.client.trackCommands()
+      tracker.capture(() => remote.client.dispatch({ type: 'play', playHere: true }))
+      expect(tracker.status()).toBe('pending')
+      expect(remote.client.save().pending.map(item => item.command.type)).toEqual(['play'])
+      tracker.dispose()
+      remote.client.dispose()
+    }
+
+    // 3. Offline play when engine is errored, loading, paused, refused, or stopped/held still queues.
+    const errored = await playingHere()
+    errored.transport.disconnect()
+    errored.engine.fail('decode')
+    await errored.settle()
+    errored.client.dispatch({ type: 'play' })
+    expect(errored.client.save().pending.map(item => item.command.type)).toEqual(['play'])
+    errored.client.dispose()
+
+    const loading = setup()
+    await loading.settle()
+    loading.engine.holdLoads = true
+    loading.client.dispatch({ type: 'playTracks', tracks: seeds(1, 2), seed: 1 })
+    await loading.settle()
+    loading.transport.disconnect()
+    loading.client.dispatch({ type: 'play' })
+    expect(loading.client.save().pending.map(item => item.command.type)).toEqual(['play'])
+    loading.client.dispose()
+
+    const stopped = await playingHere()
+    stopped.client.dispose()
+    stopped.transport.disconnect()
+    stopped.client.start()
+    await stopped.settle()
+    stopped.client.dispatch({ type: 'play' })
+    expect(stopped.client.save().pending.map(item => item.command.type)).toEqual(['play'])
+    stopped.client.dispose()
+
+    // 4. Offline play when current entry is preparing or failed still queues.
+    const preparing = setup()
+    await preparing.settle()
+    preparing.server.apply({ type: 'playTracks', tracks: [{ trackId: track(1), albumId: null, durationMs: 200_000, state: 'preparing' }], seed: 1 }, PHONE)
+    await preparing.settle()
+    preparing.transport.disconnect()
+    preparing.client.dispatch({ type: 'play' })
+    expect(preparing.client.save().pending.map(item => item.command.type)).toEqual(['play'])
+    preparing.client.dispose()
+
+    // 5. Online play while already playing keeps sending to the server.
+    const online = await playingHere()
+    const sentBefore = online.server.commands.length
+    const onlineTracker = online.client.trackCommands()
+    onlineTracker.capture(() => online.client.dispatch({ type: 'play' }))
+    expect(onlineTracker.status()).toBe('pending')
+    await online.settle()
+    expect(onlineTracker.status()).toBe('acked')
+    expect(online.server.commands.slice(sentBefore).map(env => env.command.type)).toEqual(['play'])
+    onlineTracker.dispose()
+    online.client.dispose()
+  })
+})

@@ -434,6 +434,35 @@ describe('sessions end to end', () => {
     expect((await getSnapshot(userId)).state).toMatchObject({ activeDeviceId: phone.id, playing: true, current: { id: third.id } })
   })
 
+  it.each(['seek', 'pause'] as const)('preserves a remote %s after an already playing phone receives Play offline', async (action) => {
+    const phone = await device('phone-offline-play')
+    const web = await device('web-offline-play')
+    phone.client.dispatch(playAlbum())
+    await settled()
+    await eventually(() => expect(engineState(phone).state).toBe('playing'))
+    time += 4_000
+    await offline(phone)
+    await eventually(() => expect(web.client.getSnapshot().session.stalled).toBe(true))
+
+    // A headset can send Play again while audio continues on the phone.
+    time += 500
+    phone.client.dispatch({ type: 'play' })
+    web.client.dispatch(action === 'seek' ? { type: 'seek', positionMs: 23_000 } : { type: 'pause' })
+    await eventually(async () => expect((await getSnapshot(userId)).state).toMatchObject(
+      action === 'seek' ? { positionMs: 23_000 } : { playing: false },
+    ))
+    time += 1_500
+    expect(engineState(phone)).toMatchObject({ state: 'playing', positionMs: 6_000 })
+    await online(phone)
+    await eventually(() => expect(phone.client.hasUnackedCommands()).toBe(false))
+    await settled()
+
+    const state = (await getSnapshot(userId)).state
+    expect(state.playing).toBe(action === 'seek')
+    expect(positionAt(state, time)).toBe(action === 'seek' ? 23_000 : 4_000)
+    expect(engineState(phone)).toMatchObject({ state: action === 'seek' ? 'playing' : 'paused', positionMs: positionAt(state, time) })
+  })
+
   it('lets a device advance while offline and applies its commands when it returns', async () => {
     const a = await device('device-a-e2e2')
     const b = await device('device-b-e2e2')

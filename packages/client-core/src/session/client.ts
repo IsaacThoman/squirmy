@@ -52,8 +52,9 @@ export type CommandSettlement = 'idle' | 'pending' | 'acked' | 'failed'
 
 /**
  * Bounded per-request outcome tracker for commands dispatched synchronously inside `capture(fn)`.
- * Outcomes are attached before `flush()`, so synchronous acks and rejections are recorded
- * without retaining command history. Callers observe transitions via `SessionClient.onCommandSettled`.
+ * Outcomes are attached before `flush()`, so synchronous acks, locally accepted offline no-ops
+ * (already playing the same ready entry), and rejections are recorded without retaining command
+ * history. Callers observe transitions via `SessionClient.onCommandSettled`.
  */
 export type CommandTracker = {
   /** Runs `fn` synchronously, capturing every command `SessionClient.dispatch` handles during `fn`. */
@@ -438,7 +439,9 @@ export class SessionClient {
   private disposed = false
   /** Freeze this output's last playing snapshot until a new hello, holding the engine until a playback choice. */
   private stopped: { at: number; holdEngine: boolean } | null = null
-  private activeTracker: ((pending: Pending | null) => void) | null = null
+  private activeTracker: ((pending: Pending | 'local' | null) => void) | null = null
+  private captureDepth = 0
+  private deferredLocalSettled = false
   /** Bumped on every connect and disconnect; stale async work checks it. */
   private attempt = 0
   /** Bumped on every completed hello. */
@@ -634,13 +637,14 @@ export class SessionClient {
       if (pendingCount > 0) return 'pending'
       return total > 0 ? 'acked' : 'idle'
     }
-    const attach = (pending: Pending | null) => {
+    const attach = (pending: Pending | 'local' | null) => {
       if (disposed) return
       if (!pending) {
         failed = true
         return
       }
       total += 1
+      if (pending === 'local') return
       pendingCount += 1
       this.onPendingSettled(pending, ok => {
         pendingCount = Math.max(0, pendingCount - 1)
@@ -652,10 +656,16 @@ export class SessionClient {
         if (disposed) return fn()
         const previous = this.activeTracker
         this.activeTracker = attach
+        this.captureDepth += 1
         try {
           return fn()
         } finally {
           this.activeTracker = previous
+          this.captureDepth -= 1
+          if (this.captureDepth === 0 && this.deferredLocalSettled) {
+            this.deferredLocalSettled = false
+            if (!this.disposed) this.notifyCommandSettled()
+          }
         }
       },
       status,
@@ -666,7 +676,10 @@ export class SessionClient {
 
   /**
    * Applies a command locally at once and sends it (now, or after reconnecting). Returns
-   * the command's id, which `undo` names it by; null when it was not sent.
+   * the command's id, which `undo` names it by; null when it was not accepted.
+   * An offline `play` while this device's engine is already playing that same ready, unblocked
+   * entry is accepted and settled locally (returning an id and marking any active tracker
+   * `acked`) without queuing or persisting a stale `play` to replay on reconnect.
    * Throws when the command does not match `SessionCommand`.
    */
   dispatch(command: SessionCommand): string | null {
@@ -688,6 +701,12 @@ export class SessionClient {
       return null
     }
     const commandId = this.newCommandId()
+    if (this.isRedundantOfflinePlay(parsed)) {
+      this.activeTracker?.('local')
+      if (this.captureDepth > 0) this.deferredLocalSettled = true
+      else this.notifyCommandSettled()
+      return commandId
+    }
     if (this.failedEntryId && this.connection === 'online' && (parsed.type === 'pause' || parsed.type === 'next' || parsed.type === 'playQueueEntry')) {
       // An automatic skip or pause belongs to this output and entry. The error report
       // may already have moved the output by the time the command arrives.
@@ -719,6 +738,24 @@ export class SessionClient {
       this.activeTracker = savedTracker
     }
     return commandId
+  }
+
+  /**
+   * True when `command` is an offline `play` while this device's engine is already actively
+   * playing or buffering the same ready, unblocked entry. Settling it locally avoids queuing
+   * or persisting a stale resume that could overwrite a newer remote seek or pause on reconnect.
+   */
+  private isRedundantOfflinePlay(command: SessionCommand): boolean {
+    if (this.connection === 'online' || command.type !== 'play') return false
+    const current = this.local.current
+    if (!this.isActive() || !this.local.playing || this.stopped?.holdEngine
+      || current?.state !== 'ready' || current.blocked
+      || this.refusedEntryId === current.id || this.failedEntryId === current.id
+      || this.loadedTrack?.entryId !== current.id || this.loadedTrack.trackId !== current.trackId) {
+      return false
+    }
+    const status = this.player?.engine.getStatus()
+    return status?.entryId === current.id && (status.state === 'playing' || status.state === 'buffering')
   }
 
   /**
