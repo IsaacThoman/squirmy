@@ -38,9 +38,12 @@ describe('signal path', () => {
     expect(legacy.signal).toBeUndefined()
     expect(legacy.supportsIfPlayback).toBeUndefined()
     expect(SessionHelloAck.parse({ ...hello, supportsIfPlayback: true }).supportsPlaybackRevision).toBeUndefined()
+    expect(legacy.supportsLastPlaybackCommandId).toBeUndefined()
     expect(legacy.supportsSleepTimerRevision).toBeUndefined()
     expect(legacy.restartedFromAnchorAt).toBeUndefined()
-    const guards = { supportsIfPlayback: true, supportsPlaybackRevision: true, supportsSleepTimerRevision: true }
+    const guards = {
+      supportsIfPlayback: true, supportsPlaybackRevision: true, supportsLastPlaybackCommandId: true, supportsSleepTimerRevision: true,
+    }
     const updated = { ...hello, signal: { ...report, deviceId: 'tv' }, ...guards, restartedFromAnchorAt: 0 }
     expect(SessionHelloAck.parse(updated)).toMatchObject({ signal: { deviceId: 'tv' }, ...guards, restartedFromAnchorAt: 0 })
   })
@@ -82,10 +85,18 @@ describe('sleep timer revision contract', () => {
 
   it('validates optional playbackRevision on SessionState and ifPlayback.revision on CommandEnvelope', () => {
     expect(SessionState.parse(baseState).playbackRevision).toBeUndefined()
-    expect(SessionState.parse({ ...baseState, playbackRevision: 'play-1' }).playbackRevision).toBe('play-1')
-    expect(SessionState.parse({ ...baseState, playbackRevision: 'p'.repeat(64) }).playbackRevision).toBe('p'.repeat(64))
+    expect(SessionState.parse(baseState).lastPlaybackCommandId).toBeUndefined()
+    expect(SessionState.parse({ ...baseState, playbackRevision: 'play-1', lastPlaybackCommandId: 'cmd-1' })).toMatchObject({
+      playbackRevision: 'play-1', lastPlaybackCommandId: 'cmd-1',
+    })
+    expect(SessionState.parse({ ...baseState, playbackRevision: 'p'.repeat(64), lastPlaybackCommandId: 'c'.repeat(64) })).toMatchObject({
+      playbackRevision: 'p'.repeat(64), lastPlaybackCommandId: 'c'.repeat(64),
+    })
     expect(SessionState.safeParse({ ...baseState, playbackRevision: '' }).success).toBe(false)
     expect(SessionState.safeParse({ ...baseState, playbackRevision: 'p'.repeat(65) }).success).toBe(false)
+    for (const lastPlaybackCommandId of ['', 'c'.repeat(65), null]) {
+      expect(SessionState.safeParse({ ...baseState, lastPlaybackCommandId }).success).toBe(false)
+    }
 
     const base = { commandId: 'cmd-1', command: { type: 'pause' as const }, ifPlayback: { activeDeviceId: null, entryId: null } }
     expect(CommandEnvelope.parse(base).ifPlayback?.revision).toBeUndefined()

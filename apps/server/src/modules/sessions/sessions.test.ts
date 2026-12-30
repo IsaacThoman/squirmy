@@ -1905,7 +1905,9 @@ describe('sessions', () => {
       const web = await device('play-rev-web')
       const initialHello = await phone.hello()
       expect(initialHello.supportsPlaybackRevision).toBe(true)
+      expect(initialHello.supportsLastPlaybackCommandId).toBe(true)
       expect(initialHello.snapshot.state.playbackRevision).toBeUndefined()
+      expect(initialHello.snapshot.state.lastPlaybackCommandId).toBeUndefined()
 
       // Malformed guard values are rejected by schema validation.
       expect(await phone.socket.emitWithAck('session:command', {
@@ -2613,6 +2615,132 @@ describe('sessions', () => {
       const after = (await getSnapshot(user.id)).state
       expect(after.positionMs).toBe(paused.positionMs)
       expect(after.playbackRevision).not.toBe(rev)
+    })
+
+    it('tracks lastPlaybackCommandId for owner playback commands, preserves across unrelated edits, undo, and grace, and clears on guest, server, or scope changes', async () => {
+      const clock = stoppedClock()
+      const timers = manualTimers()
+      const phone = await open('play-cmd-phone')
+      const web = await device('play-cmd-web')
+
+      const initial = await phone.hello()
+      expect(initial.supportsLastPlaybackCommandId).toBe(true)
+      expect(initial.snapshot.state.lastPlaybackCommandId).toBeUndefined()
+
+      // Owner playback command sets lastPlaybackCommandId; non-transfer clears lastTransferCommandId.
+      await phone.send(playAlbum(), 'cmd-play-album')
+      expect((await getSnapshot(user.id)).state).toMatchObject({ lastPlaybackCommandId: 'cmd-play-album' })
+      expect((await getSnapshot(user.id)).state.lastTransferCommandId).toBeUndefined()
+
+      await phone.send({ type: 'next' }, 'cmd-next-1')
+      const afterNext = (await getSnapshot(user.id)).state
+      const nextRev = afterNext.playbackRevision!
+      expect(afterNext.lastPlaybackCommandId).toBe('cmd-next-1')
+
+      // Unrelated edits (volume, repeat, queue), dedupe retry, clock freeze/restart, and grace expiry preserve it.
+      await web.send({ type: 'setVolume', deviceId: phone.deviceId, value: 0.4 })
+      await web.send({ type: 'setRepeat', value: 'all' })
+      await web.send({ type: 'enqueue', tracks: [seeds()[0]!], placement: 'last' })
+      expect(await phone.send({ type: 'next' }, 'cmd-next-1')).toEqual({ ok: true, version: (await getSnapshot(user.id)).version })
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playbackRevision: nextRev,
+        lastPlaybackCommandId: 'cmd-next-1',
+      })
+
+      clock.advance(5)
+      phone.socket.disconnect()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.stalled).toBe(true))
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playbackRevision: nextRev,
+        lastPlaybackCommandId: 'cmd-next-1',
+      })
+
+      const phoneBack = await open(phone.deviceId)
+      const restarted = await phoneBack.hello()
+      expect(restarted.supportsLastPlaybackCommandId).toBe(true)
+      expect(restarted.restartedFromAnchorAt).toBeDefined()
+      expect(restarted.snapshot.state).toMatchObject({
+        playbackRevision: nextRev,
+        lastPlaybackCommandId: 'cmd-next-1',
+      })
+
+      // Self-transfer sets BOTH lastTransferCommandId and lastPlaybackCommandId; grace deviceLost preserves both.
+      clock.advance(1_000)
+      phoneBack.socket.disconnect()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.stalled).toBe(true))
+      clock.advance(30_000)
+      timers.fireAll()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.activeDeviceId).toBeNull())
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playbackRevision: nextRev,
+        lastPlaybackCommandId: 'cmd-next-1',
+      })
+
+      const reclaimer = await device(phone.deviceId)
+      await reclaimer.send({ type: 'transfer', deviceId: phone.deviceId, play: true }, 'cmd-reclaim')
+      const reclaimRev = (await getSnapshot(user.id)).state.playbackRevision!
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playbackRevision: reclaimRev,
+        lastTransferCommandId: 'cmd-reclaim',
+        lastPlaybackCommandId: 'cmd-reclaim',
+      })
+
+      // Natural sleep timer expiry preserves lastPlaybackCommandId.
+      await reclaimer.send({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: 5_000 } })
+      clock.advance(5_000)
+      timers.fireAll()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.playing).toBe(false))
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playbackRevision: reclaimRev,
+        lastTransferCommandId: 'cmd-reclaim',
+        lastPlaybackCommandId: 'cmd-reclaim',
+      })
+
+      // Any intervening owner controller playback change overwrites lastPlaybackCommandId and clears lastTransferCommandId.
+      const beforeWebSeek = (await getSnapshot(user.id)).state
+      await web.send({ type: 'seek', positionMs: beforeWebSeek.positionMs }, 'cmd-web-seek')
+      expect((await getSnapshot(user.id)).state).toMatchObject({ lastPlaybackCommandId: 'cmd-web-seek' })
+      expect((await getSnapshot(user.id)).state.lastTransferCommandId).toBeUndefined()
+      expect((await getSnapshot(user.id)).state.playbackRevision).not.toBe(reclaimRev)
+
+      // Server-origin controlPlayback clears lastPlaybackCommandId.
+      await controlPlayback(user.id, { type: 'play' })
+      expect((await getSnapshot(user.id)).state.lastPlaybackCommandId).toBeUndefined()
+
+      // Guest jam playback command clears lastPlaybackCommandId.
+      await reclaimer.send({ type: 'seek', positionMs: 1_000 }, 'cmd-before-guest')
+      expect((await getSnapshot(user.id)).state.lastPlaybackCommandId).toBe('cmd-before-guest')
+      expect(await reclaimer.socket.emitWithAck('session:jam', { action: 'start' })).toMatchObject({ ok: true })
+      const joined = await remotes.join({ token: remotes.tokenForHost(user.id) })
+      const guest = remotes.guestFor(joined.guestToken)
+      expect(await guestCommand(guest, { commandId: 'guest-seek-1', command: { type: 'seek', positionMs: 2_000 } })).toMatchObject({ ok: true })
+      expect((await getSnapshot(user.id)).state.lastPlaybackCommandId).toBeUndefined()
+      expect(await reclaimer.socket.emitWithAck('session:jam', { action: 'end' })).toMatchObject({ ok: true })
+
+      // Detach clears lastPlaybackCommandId in both the forked own scope and the left-behind shared scope.
+      await reclaimer.send({ type: 'seek', positionMs: 3_000 }, 'cmd-before-detach')
+      expect((await getSnapshot(user.id)).state.lastPlaybackCommandId).toBe('cmd-before-detach')
+      const detached = await reclaimer.socket.emitWithAck('session:detach', {})
+      if (!detached.ok) throw new Error(`detach refused: ${detached.error}`)
+      expect(detached.snapshot.state.lastPlaybackCommandId).toBeUndefined()
+      expect((await getSnapshot(user.id)).state.lastPlaybackCommandId).toBeUndefined()
+
+      // Attach with bringQueue clears lastPlaybackCommandId on the shared session.
+      await reclaimer.send({ type: 'seek', positionMs: 4_000 }, 'cmd-own-seek')
+      const attached = await reclaimer.socket.emitWithAck('session:attach', { bringQueue: true })
+      if (!attached.ok) throw new Error(`attach refused: ${attached.error}`)
+      expect(attached.snapshot.state.lastPlaybackCommandId).toBeUndefined()
+      expect((await getSnapshot(user.id)).state.lastPlaybackCommandId).toBeUndefined()
+
+      // Queue undo does not change playback, so it preserves lastPlaybackCommandId.
+      await reclaimer.send({ type: 'playTracks', tracks: seeds().slice(0, 2), seed: 1 }, 'cmd-before-undo')
+      const beforeUndoRev = (await getSnapshot(user.id)).state.playbackRevision!
+      await reclaimer.send({ type: 'enqueue', tracks: [seeds()[2]!], where: 'next' }, 'cmd-enq-undo')
+      await reclaimer.send({ type: 'undo', commandId: 'cmd-enq-undo' }, 'cmd-undo-1')
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playbackRevision: beforeUndoRev,
+        lastPlaybackCommandId: 'cmd-before-undo',
+      })
     })
   })
 

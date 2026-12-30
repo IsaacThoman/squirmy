@@ -171,7 +171,9 @@ describe('detached sessions', () => {
     const moved = ok(await a.detach())
 
     expect(moved.snapshot.scope).toEqual({ type: 'device', deviceId: 'device-a-2' })
-    expect(moved.snapshot.state).toEqual({ ...before.state, playbackRevision: expect.any(String) })
+    const { lastPlaybackCommandId: _dropped, ...beforeState } = before.state
+    expect(moved.snapshot.state).toEqual({ ...beforeState, playbackRevision: expect.any(String) })
+    expect(moved.snapshot.state.lastPlaybackCommandId).toBeUndefined()
     expect(moved.snapshot.state.playbackRevision).not.toBe(before.state.playbackRevision)
     expect(moved.snapshot.queue).toEqual(before.queue)
     expect(moved.snapshot.version).toBe(before.version)

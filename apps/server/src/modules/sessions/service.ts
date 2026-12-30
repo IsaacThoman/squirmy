@@ -89,7 +89,7 @@ const awayClocks = new Map<string, { at: number; positionMs: number; entryId: st
 /**
  * Shared sessions whose active output was released by automatic disconnect grace (`deviceLost`)
  * with no subsequent playback change, keyed by live session record. Lets automatic jam presence
- * return of that same paused host output preserve `playbackRevision` and `lastTransferCommandId`.
+ * return of that same paused host output preserve `playbackRevision`, `lastTransferCommandId` and `lastPlaybackCommandId`.
  */
 const graceLostOutputs = new WeakMap<SessionRecord, string>()
 /** The scheduled end of each session's `time` sleep timer, by session key (see `armSleepTimer`). */
@@ -296,6 +296,7 @@ function helloAck(record: SessionRecord, deviceId: string): SessionHelloAck {
     supportsSleepTimerDeadline: true,
     supportsIfPlayback: true,
     supportsPlaybackRevision: true,
+    supportsLastPlaybackCommandId: true,
     supportsSleepTimerRevision: true,
     ...(signal ? { signal } : {}),
   }
@@ -350,6 +351,7 @@ function withRevisions(
   playbackRevision: string | undefined,
   lastTransferCommandId?: string,
   sleepTimerCommandId?: string,
+  lastPlaybackCommandId?: string,
 ): Session {
   if (
     session.sleepTimerRevision === sleepTimerRevision
@@ -357,6 +359,7 @@ function withRevisions(
     && session.sleepTimerCommandId === sleepTimerCommandId
     && session.playbackRevision === playbackRevision
     && session.lastTransferCommandId === lastTransferCommandId
+    && session.lastPlaybackCommandId === lastPlaybackCommandId
   ) return session
   const rest = { ...session }
   if (sleepTimerRevision === undefined) delete rest.sleepTimerRevision
@@ -369,6 +372,8 @@ function withRevisions(
   else rest.playbackRevision = playbackRevision
   if (lastTransferCommandId === undefined) delete rest.lastTransferCommandId
   else rest.lastTransferCommandId = lastTransferCommandId
+  if (lastPlaybackCommandId === undefined) delete rest.lastPlaybackCommandId
+  else rest.lastPlaybackCommandId = lastPlaybackCommandId
   return rest
 }
 
@@ -412,6 +417,7 @@ function commit(
     sleepTimerCommandId?: string
     clearedBy?: Session['sleepTimerClearedBy']
     playback?: 'rotate' | 'preserve'
+    playbackCommandId?: string
     transferCommandId?: string
   },
 ): Change | null {
@@ -428,9 +434,12 @@ function commit(
     ? newId()
     : previous.playbackRevision ?? (previous.sleepTimer !== next.sleepTimer && next.sleepTimer?.kind === 'time' ? newId() : undefined)
   // A retry can be acknowledged long after a different controller moved the playhead.
-  // Keep proof of a successful reclaim only for the revision that it established.
+  // Keep proof of a successful playback edit or reclaim only for the revision that it established.
   const lastTransferCommandId = rotatePlayback ? options?.transferCommandId : previous.lastTransferCommandId
-  next = withRevisions(next, sleepTimerRevision, sleepTimerClearedBy, playbackRevision, lastTransferCommandId, sleepTimerCommandId)
+  const lastPlaybackCommandId = rotatePlayback ? options?.playbackCommandId : previous.lastPlaybackCommandId
+  next = withRevisions(
+    next, sleepTimerRevision, sleepTimerClearedBy, playbackRevision, lastTransferCommandId, sleepTimerCommandId, lastPlaybackCommandId,
+  )
   // Sleep, catalog changes and remote controls can change what the receiver was asked to play.
   const moving = handoffs.get(record.key)
   let interrupted: Change['interrupted']
@@ -1627,6 +1636,7 @@ async function applyCommand(
           ...(armed ? { sleepTimerCommandId: commandId } : {}),
           ...(clearedBy ? { clearedBy } : {}),
           ...(playback ? { playback } : {}),
+          ...(deviceId && playback === 'rotate' ? { playbackCommandId: commandId } : {}),
           ...(command.type === 'transfer' && command.deviceId === deviceId ? { transferCommandId: commandId } : {}),
         }
       : undefined,
