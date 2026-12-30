@@ -110,6 +110,18 @@ struct OfflineIndexTests {
     #expect(restored.downloadedLikedSongs?.map(\.id) == ["t250", "t1"])
   }
 
+  @Test func restores550DownloadedLikedSongsInLikeOrderFor500SongPlaybackSelection() throws {
+    var index = OfflineIndex()
+    let ids = Array((1...550).reversed())
+    let liked = DownloadCollection(kind: .liked, entityId: likedSongsId, title: "Liked Songs", tracks: ids.map { ref($0) })
+    index.put(liked, summaries: ids.map(summary))
+    for id in ids { index.finished(file(id)) }
+    let restored = try JSONDecoder().decode(OfflineIndex.self, from: JSONEncoder().encode(index))
+    let songs = try #require(restored.downloadedLikedSongs)
+    #expect(songs.count == 550)
+    #expect(Array(songs.prefix(ResponseCache.likedSongsPlaybackLimit)).map(\.id) == ids.prefix(500).map { "t\($0)" })
+  }
+
   @Test func syncDropsSongsLeftOutAndQueuesNewOnes() {
     var index = OfflineIndex()
     index.put(DownloadCollection(kind: .liked, entityId: likedSongsId, title: "Liked Songs", tracks: [ref(1), ref(2)]))
