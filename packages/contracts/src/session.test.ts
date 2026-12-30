@@ -101,6 +101,28 @@ describe('sleep timer revision contract', () => {
       expect(SessionState.safeParse({ ...baseState, lastPlaybackCommandId }).success).toBe(false)
     }
 
+    expect(SessionState.parse(baseState).rateBasePlayback).toBeUndefined()
+    expect(SessionState.parse({ ...baseState, playbackRevision: 'play-2', lastPlaybackCommandId: 'rate-1', rateBasePlayback: { revision: 'play-1' } })).toMatchObject({
+      playbackRevision: 'play-2', lastPlaybackCommandId: 'rate-1', rateBasePlayback: { revision: 'play-1' },
+    })
+    expect(SessionState.parse({
+      ...baseState, playbackRevision: 'play-2', lastPlaybackCommandId: 'rate-1',
+      rateBasePlayback: { revision: 'p'.repeat(64), commandId: 'c'.repeat(64) },
+    })).toMatchObject({
+      rateBasePlayback: { revision: 'p'.repeat(64), commandId: 'c'.repeat(64) },
+    })
+    for (const rateBasePlayback of [
+      null,
+      {},
+      { revision: '' },
+      { revision: 'p'.repeat(65) },
+      { revision: 'play-1', commandId: '' },
+      { revision: 'play-1', commandId: 'c'.repeat(65) },
+      { revision: 'play-1', commandId: null },
+    ]) {
+      expect(SessionState.safeParse({ ...baseState, rateBasePlayback }).success).toBe(false)
+    }
+
     const base = { commandId: 'cmd-1', command: { type: 'pause' as const }, ifPlayback: { activeDeviceId: null, entryId: null } }
     expect(CommandEnvelope.parse(base).ifPlayback?.revision).toBeUndefined()
     expect(CommandEnvelope.parse({ ...base, ifPlayback: { ...base.ifPlayback, revision: null } }).ifPlayback?.revision).toBeNull()

@@ -248,6 +248,16 @@ export const SessionState = z.object({
   lastTransferCommandId: z.string().min(1).max(64).optional(),
   /** The owner controller command that established this playback revision. Absent for guest, server-origin, or scope-transition edits. */
   lastPlaybackCommandId: z.string().min(1).max(64).optional(),
+  /**
+   * When an owner `setRate` established this `playbackRevision`, the immediately preceding
+   * playback revision (and its owner command id, when present) it was applied directly on
+   * top of. Retained across edits that preserve `playbackRevision` and cleared on any other
+   * playback rotation or scope transition.
+   */
+  rateBasePlayback: z.object({
+    revision: PlaybackRevision,
+    commandId: z.string().min(1).max(64).optional(),
+  }).optional(),
   /** Present while the session hosts a jam. See "Listen together". */
   jam: JamInfo.optional(),
 })
