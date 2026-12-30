@@ -104,7 +104,8 @@ describe('album page', () => {
     const list = await screen.findByRole('list', { name: 'Blue Hour tracks' })
     expect(within(list).getAllByRole('heading', { name: work.title })).toHaveLength(1)
     const first = within(list).getByText('Andante').closest('li')!
-    expect(within(first).getByText('3')).toBeInTheDocument()
+    // The number is the song's place on the disc, not the movement's place in the work.
+    expect(within(first).getByText('1')).toBeInTheDocument()
     expect(within(first).getByTitle('Explicit')).toBeInTheDocument()
     // Credits live in the row's menu only, not as a button beside the title.
     expect(within(first).queryByRole('button', { name: `Credits for ${tracks[0]!.title}` })).toBeNull()

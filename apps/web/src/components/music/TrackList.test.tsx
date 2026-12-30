@@ -477,3 +477,43 @@ describe('TrackList auto-virtualization', () => {
     expect(screen.queryByText('Title')).toBeNull()
   })
 })
+
+describe('TrackList works', () => {
+  const lantern = { id: '00000000-0000-4000-8a00-000000000001', mbid: null, title: 'Paper Lantern' }
+  const suite = { id: '00000000-0000-4000-8a00-000000000002', mbid: null, title: 'Harbour Suite' }
+  const tide = { id: '00000000-0000-4000-8a00-000000000003', mbid: null, title: 'Low Water' }
+  const songs = (disc: number, works: (typeof lantern | null)[]): TrackSummary[] => works.map((work, i) => ({
+    ...track('soft-signal'),
+    id: `00000000-0000-4000-8b0${disc}-${String(i).padStart(12, '0')}`,
+    title: `Song ${disc}.${i + 1}`,
+    position: i + 1,
+    disc,
+    works: work ? [work === tide ? work : { ...work, movementName: `Movement ${disc}.${i + 1}`, movementNumber: 7 }] : undefined,
+  }))
+  /** Three parts apart, one after the disc break, two movements in a row, then two takes of one song. */
+  const discs = [
+    { disc: 1, title: null, tracks: songs(1, [null, lantern, null, lantern, null, lantern]) },
+    { disc: 2, title: null, tracks: songs(2, [lantern, null, suite, suite, tide, tide]) },
+  ]
+
+  it.each([['plain', 0], ['virtualized', 90]])('heads only neighbouring songs of a work and numbers by disc position (%s)', (_, extra) => {
+    const shown = [...discs, ...(extra ? [{ disc: 3, title: null, tracks: songs(3, Array<null>(extra).fill(null)) }] : [])]
+    renderWithApp(
+      <OnDemandContext value={{ viewer: requester }}>
+        <TrackList label="Songs" tracks={shown.flatMap(disc => disc.tracks)} discs={shown} variant="album" onPlay={vi.fn()} onAction={vi.fn()} />
+      </OnDemandContext>,
+    )
+    const list = screen.getByRole('list', { name: 'Songs' })
+    expect(within(list).getAllByRole('heading', { level: 3 }).map(heading => heading.textContent).filter(text => !text.startsWith('Disc'))).toEqual(['Harbour Suite'])
+    const rows = [...list.querySelectorAll<HTMLElement>('[data-slot="track-row"]')].slice(0, 12)
+    const expected: [string, string][] = [
+      ['1', 'Song 1.1'], ['2', 'Song 1.2'], ['3', 'Song 1.3'], ['4', 'Song 1.4'], ['5', 'Song 1.5'], ['6', 'Song 1.6'],
+      ['1', 'Song 2.1'], ['2', 'Song 2.2'], ['3', 'Movement 2.3'], ['4', 'Movement 2.4'], ['5', 'Song 2.5'], ['6', 'Song 2.6'],
+    ]
+    expect(rows).toHaveLength(expected.length)
+    expected.forEach(([number, title], i) => {
+      expect(within(rows[i]!).getByText(number)).toBeInTheDocument()
+      expect(within(rows[i]!).getByText(title)).toBeInTheDocument()
+    })
+  })
+})

@@ -545,6 +545,23 @@ function useSelectionKeys(tracks: TrackSummary[], getItemKey?: (index: number) =
   return useMemo(() => tracks.map((track, index) => getItemKey?.(index) ?? track.id), [tracks, getItemKey])
 }
 
+/**
+ * The work a song on a disc is a movement of, when the song before or after it is another movement
+ * of it, and the heading to put above the first of them. Songs that only share a work, such as a
+ * song's parts spread over an album or a take beside its demo, stay ordinary songs.
+ */
+function workAt(disc: TrackSummary[], index: number) {
+  const workOf = (track: TrackSummary | undefined) => {
+    const work = track?.works?.length === 1 ? track.works[0] : undefined
+    return work?.movementName || work?.movementNumber ? work : undefined
+  }
+  const work = workOf(disc[index])
+  if (!work) return {}
+  const continues = workOf(disc[index - 1])?.id === work.id
+  if (!continues && workOf(disc[index + 1])?.id !== work.id) return {}
+  return { work, heading: continues ? undefined : work.title }
+}
+
 export function TrackList(props: TrackListProps) {
   if (props.tracks.length > AUTO_VIRTUALIZE_AT) return <AutoVirtualTrackList {...props} />
   return <PlainTrackList {...props} />
@@ -557,33 +574,22 @@ function PlainTrackList({ tracks, discs, addedAt, addedByNames, header = true, l
   const selection = useTrackSelection({ tracks, keys, batch, list, onAlbumPage: variant === 'album' })
   const showDiscs = discs && discs.length > 1
   const starts = discs?.map((_, index) => discs.slice(0, index).reduce((sum, disc) => sum + disc.tracks.length, 0)) ?? []
-  const workCounts = new Map<string, number>()
-  if (variant === 'album') {
-    for (const track of tracks) {
-      if (track.works?.length !== 1) continue
-      const id = track.works[0]!.id
-      workCounts.set(id, (workCounts.get(id) ?? 0) + 1)
-    }
-  }
   const rows = (items: TrackSummary[], start: number) => items.map((track, i) => {
-    const work = track.works?.length === 1 ? track.works[0] : undefined
-    const grouped = work && (workCounts.get(work.id) ?? 0) > 1 ? work : undefined
-    const previous = items[i - 1]?.works
-    const heading = grouped && !(previous?.length === 1 && previous[0]?.id === grouped.id)
+    const { work, heading } = variant === 'album' ? workAt(items, i) : {}
     return (
       <Fragment key={`${track.id}-${start + i}`}>
         {heading && (
           <li className="flex items-center gap-3 px-2 pb-2 pt-4 text-sm font-medium text-muted-foreground">
             <span className="flex w-8 shrink-0 justify-center"><Music2 aria-hidden className="size-3.5" /></span>
-            <h3>{grouped.title}</h3>
+            <h3>{heading}</h3>
           </li>
         )}
         <TrackRow
           track={track}
           index={start + i}
           selectionKey={keys[start + i]}
-          number={variant === 'album' ? grouped?.movementNumber ?? track.position ?? start + i + 1 : undefined}
-          movementName={grouped?.movementName}
+          number={variant === 'album' ? track.position ?? start + i + 1 : undefined}
+          movementName={work?.movementName}
           addedAt={addedAt?.[start + i]}
           addedByName={addedByNames?.[start + i]}
           variant={variant}
@@ -634,22 +640,11 @@ function AutoVirtualTrackList({ tracks, discs, addedAt, addedByNames, header = t
     const built: FlatTrackEntry[] = []
     const toEntry = new Int32Array(tracks.length)
     const showDiscs = Boolean(discs && discs.length > 1)
-    const workCounts = new Map<string, number>()
-    if (variant === 'album') {
-      for (const track of tracks) {
-        if (track.works?.length !== 1) continue
-        const id = track.works[0]!.id
-        workCounts.set(id, (workCounts.get(id) ?? 0) + 1)
-      }
-    }
     const pushRows = (items: TrackSummary[], start: number) => {
       for (let i = 0; i < items.length; i += 1) {
         const track = items[i]!
-        const work = variant === 'album' && track.works?.length === 1 ? track.works[0] : undefined
-        const grouped = work && (workCounts.get(work.id) ?? 0) > 1 ? work : undefined
-        const previous = items[i - 1]?.works
-        const heading = grouped && !(previous?.length === 1 && previous[0]?.id === grouped.id)
-        if (heading) built.push({ kind: 'work', key: `work-${grouped.id}-${start + i}`, title: grouped.title })
+        const { work, heading } = variant === 'album' ? workAt(items, i) : {}
+        if (heading) built.push({ kind: 'work', key: `work-${work.id}-${start + i}`, title: heading })
         const trackIndex = start + i
         toEntry[trackIndex] = built.length
         built.push({
@@ -657,8 +652,8 @@ function AutoVirtualTrackList({ tracks, discs, addedAt, addedByNames, header = t
           key: `${track.id}-${trackIndex}`,
           track,
           index: trackIndex,
-          number: variant === 'album' ? grouped?.movementNumber ?? track.position ?? trackIndex + 1 : undefined,
-          movementName: grouped?.movementName,
+          number: variant === 'album' ? track.position ?? trackIndex + 1 : undefined,
+          movementName: work?.movementName,
         })
       }
     }
