@@ -1,4 +1,4 @@
-import { ApiError, artworkUrl, canFetch, explicitBlocked, isTrackBlocked, streamUrl, type Viewer } from '@squirmy/client-core';
+import { ApiError, artistBlocked, artworkUrl, canFetch, explicitBlocked, isTrackBlocked, streamUrl, type Viewer } from '@squirmy/client-core';
 import type { AlbumDetail, MixDetail, PlaylistDetail, PlaylistItem, SyncPlaylistItem, TrackSummary } from '@squirmy/contracts';
 import { queryKeys } from '@squirmy/contracts/runtime';
 import { useQueryClient } from '@tanstack/react-query';
@@ -45,6 +45,7 @@ type DownloadsValue = {
   manager: DownloadManager | null;
   offline: boolean;
   viewer: Viewer | null;
+  tracks?: ReturnType<typeof useTrackStore>;
   keptFiles?: ReturnType<typeof keptFileReader>;
 };
 
@@ -260,7 +261,7 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
   }, [manager, onInvalidate]);
 
   const keptFiles = useMemo(() => offline ? keptFileReader(manager) : undefined, [manager, offline]);
-  const value = useMemo(() => ({ manager, offline, viewer, keptFiles }), [manager, offline, viewer, keptFiles]);
+  const value = useMemo(() => ({ manager, offline, viewer, tracks, keptFiles }), [manager, offline, viewer, tracks, keptFiles]);
   return (
     <ViewerContext.Provider value={viewer}>
       <DownloadsContext.Provider value={value}>{children}</DownloadsContext.Provider>
@@ -334,7 +335,7 @@ type PlayableTrack = Pick<TrackSummary, 'id' | 'availability'> & { explicit?: bo
  * what plays when they run.
  */
 export function useAvailabilityNow() {
-  const { manager, offline, viewer } = useContext(DownloadsContext);
+  const { manager, offline, viewer, tracks } = useContext(DownloadsContext);
   const cache = useStreamingCache();
   const library = useLibraryStore();
   return useMemo(() => {
@@ -344,15 +345,19 @@ export function useAvailabilityNow() {
     const fileAllowed = (id: string) => {
       const known = (library?.index.loaded ? library.index.recording(id) : undefined)
         ?? manager?.savedTrack(id) ?? cache?.savedTrack(id);
-      if (!known) return !cache?.isBlocked(id);
-      return !isTrackBlocked(known, viewer) && !explicitBlocked(known, viewer);
+      if (known) return !isTrackBlocked(known, viewer) && !explicitBlocked(known, viewer);
+      // A direct stream may have metadata only in the queue. Use its credits and
+      // explicit flag, but keep the cache's confirmed song block over a stale row.
+      if (cache?.isBlocked(id)) return false;
+      const queued = tracks?.recording(id);
+      return !queued || (!artistBlocked(queued, viewer) && !explicitBlocked(queued, viewer));
     };
     const onDevice = (id: string) => (downloaded(id) || !!cache?.has(id)) && fileAllowed(id);
     return {
       offline, viewer, downloaded, fileAllowed,
       canPlay: (track: PlayableTrack) => canPlay(track, { offline, onDevice, viewer }),
     };
-  }, [cache, library, manager, offline, viewer]);
+  }, [cache, library, manager, offline, tracks, viewer]);
 }
 
 /**

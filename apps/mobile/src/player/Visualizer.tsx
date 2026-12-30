@@ -77,21 +77,24 @@ export const Visualizer = memo(function Visualizer({ dim, backdrop = false, mode
   const token = account?.status === 'signedIn' && !account.server.external ? account.token : null;
   const canTimeline = Boolean(NativeAudio?.setRemoteEnvelope && NativeAudio?.setRemoteSync && serverUrl && token);
   const envelopeKey = remote && playing && Surface && canTimeline && track?.id
-    ? (signal?.fileId ? `file:${signal.fileId}` : `track:${track.id}:${track.album?.id ?? ''}`)
+    ? serverUrl + (signal?.fileId ? `/file:${signal.fileId}` : `/track:${track.id}:${track.album?.id ?? ''}`)
     : null;
   const [failedEnvelopeKey, setFailedEnvelopeKey] = useState<string | null>(null);
   const fallbackFrames = envelopeKey !== null && failedEnvelopeKey === envelopeKey;
 
   // Fetch the track's binary SVIS envelope once and hand it off to native Metal/GLES3.
   useEffect(() => {
+    // Native prioritizes any installed timeline over live frames, even during the next fetch.
+    const clear = () => { NativeAudio?.setRemoteEnvelope?.(null); };
     if (!envelopeKey || !track?.id || !serverUrl || !token) {
-      NativeAudio?.setRemoteEnvelope?.(null);
+      clear();
       return;
     }
     const cached = envelopeCache.get(envelopeKey);
     if (cached) {
       NativeAudio?.setRemoteEnvelope?.(cached);
-      return;
+      setFailedEnvelopeKey(null);
+      return clear;
     }
     const controller = new AbortController();
     const url = visualizerEnvelopeUrl(serverUrl, track.id, { fileId: signal?.fileId, albumId: track.album?.id });
@@ -107,13 +110,14 @@ export const Visualizer = memo(function Visualizer({ dim, backdrop = false, mode
       if (bytes) {
         rememberEnvelope(envelopeKey, bytes);
         NativeAudio?.setRemoteEnvelope?.(bytes);
+        setFailedEnvelopeKey(null);
       } else {
         setFailedEnvelopeKey(envelopeKey);
       }
     }).catch(() => {
       if (!controller.signal.aborted) setFailedEnvelopeKey(envelopeKey);
     });
-    return () => { controller.abort(); };
+    return () => { controller.abort(); clear(); };
   }, [envelopeKey, track?.id, track?.album?.id, signal?.fileId, serverUrl, token]);
 
   // Subscribe to lightweight precision playhead sync beacons when using timeline mode.

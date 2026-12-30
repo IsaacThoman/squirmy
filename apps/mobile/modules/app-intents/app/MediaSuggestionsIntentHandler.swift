@@ -1,7 +1,6 @@
 import Foundation
 import Intents
 internal import SquirmyAppIntents
-import UIKit
 
 /**
  * Handles SiriKit `INPlayMediaIntent` requests in the app process, including taps on Lock Screen
@@ -10,8 +9,6 @@ import UIKit
  */
 @objc(SquirmyMediaIntentHandler)
 final class SquirmyMediaIntentHandler: NSObject, INPlayMediaIntentHandling {
-  private static let identifierPrefix = "squirmy:item:"
-  private static let validKinds: Set<String> = ["album", "artist", "playlist", "track", "liked", "mix"]
   private static let mediaTypes: [String: INMediaItemType] = [
     "track": .song,
     "album": .album,
@@ -20,7 +17,7 @@ final class SquirmyMediaIntentHandler: NSObject, INPlayMediaIntentHandling {
     "liked": .playlist,
     "mix": .playlist,
   ]
-  private static let requestTimeout: TimeInterval = 25
+  private static let requestTimeout: TimeInterval = 9
 
   private struct ParsedItem {
     let id: String
@@ -37,16 +34,12 @@ final class SquirmyMediaIntentHandler: NSObject, INPlayMediaIntentHandling {
   }
 
   private static func parsedItem(from intent: INPlayMediaIntent) -> ParsedItem? {
-    let candidate = intent.mediaContainer ?? intent.mediaItems?.first
-    guard let mediaItem = candidate,
-          let rawId = mediaItem.identifier,
-          rawId.hasPrefix(identifierPrefix) else {
-      return nil
+    for case let mediaItem? in [intent.mediaContainer, intent.mediaItems?.first] {
+      if let item = MediaSuggestionID(mediaItem.identifier) {
+        return ParsedItem(id: item.id, kind: item.kind, title: mediaItem.title ?? "", mediaItem: mediaItem)
+      }
     }
-    let id = String(rawId.dropFirst(identifierPrefix.count))
-    let kind = id == "liked" ? "liked" : String(id.split(separator: ":", maxSplits: 1).first ?? "")
-    guard validKinds.contains(kind) else { return nil }
-    return ParsedItem(id: id, kind: kind, title: mediaItem.title ?? "", mediaItem: mediaItem)
+    return nil
   }
 
   private static func query(for intent: INPlayMediaIntent) -> String? {
@@ -83,7 +76,7 @@ final class SquirmyMediaIntentHandler: NSObject, INPlayMediaIntentHandling {
         return
       }
       let mediaItem = INMediaItem(
-        identifier: Self.identifierPrefix + id,
+        identifier: MediaSuggestionID.prefix + id,
         title: title,
         type: Self.mediaTypes[kind] ?? .music,
         artwork: nil
@@ -108,23 +101,9 @@ final class SquirmyMediaIntentHandler: NSObject, INPlayMediaIntentHandling {
       return
     }
     if let query = Self.query(for: intent) {
-      let shuffle = intent.playShuffled ?? false
-      runBridge("search", ["query": query]) { [weak self] result in
-        guard let self,
-              let items = result?["items"] as? [[String: Any]],
-              let first = items.first,
-              let id = first["id"] as? String,
-              let kind = first["kind"] as? String,
-              let title = first["title"] as? String else {
-          completion(INPlayMediaIntentResponse(code: .failure, userActivity: nil))
-          return
-        }
-        self.runBridge("playSuggestion", [
-          "item": ["id": id, "kind": kind, "title": title],
-          "shuffle": shuffle,
-        ]) { playResult in
-          completion(INPlayMediaIntentResponse(code: playResult != nil ? .success : .failure, userActivity: nil))
-        }
+      // Search and play share one background lease and one SiriKit deadline.
+      runBridge("playSearch", ["query": query, "shuffle": intent.playShuffled ?? false]) { result in
+        completion(INPlayMediaIntentResponse(code: result != nil ? .success : .failure, userActivity: nil))
       }
       return
     }
@@ -142,31 +121,9 @@ final class SquirmyMediaIntentHandler: NSObject, INPlayMediaIntentHandling {
     _ payload: [String: Any],
     completion: @escaping ([String: Any]?) -> Void
   ) {
-    DispatchQueue.main.async {
-      let app = UIApplication.shared
-      var taskId = UIBackgroundTaskIdentifier.invalid
-      var finished = false
-      func finish(_ result: [String: Any]?) {
-        guard !finished else { return }
-        finished = true
-        completion(result)
-        if taskId != .invalid {
-          app.endBackgroundTask(taskId)
-          taskId = .invalid
-        }
-      }
-      taskId = app.beginBackgroundTask(withName: "Squirmy media intent") {
-        finish(nil)
-      }
-      SquirmyReactHost.startIfNeeded()
-      Task { @MainActor in
-        do {
-          let answer = try await SquirmyIntentBridge.shared.request(action, payload, timeout: Self.requestTimeout)
-          finish(answer)
-        } catch {
-          finish(nil)
-        }
-      }
+    Task { @MainActor in
+      let result = try? await IntentRunner.run(action, payload, timeout: Self.requestTimeout)
+      completion(result)
     }
   }
 }

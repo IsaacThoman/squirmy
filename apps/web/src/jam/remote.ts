@@ -9,6 +9,7 @@ import { isPlayable } from '@/lib/catalog'
 import { LibraryFailures, type LibraryTarget } from '@/player/library-context'
 import { PositionClock } from '@/player/player-context'
 import { seedOf } from '@/player/queue-items'
+import { steppedVolume } from '@/player/shortcuts'
 import { STATUS_ERROR_MS, STATUS_UNDO_MS, StatusLine } from '@/player/status'
 import { guestVisualizer, guestVisualizerRequest, guestVisualizerSync } from './visualizer'
 import { exitReason, guestApi, type Exit, type LibraryEditor } from './api'
@@ -397,6 +398,7 @@ export class JamRemote {
     next: () => this.send({ type: 'next' }),
     seek: (positionMs: number) => this.send({ type: 'seek', positionMs: Math.max(0, Math.round(positionMs)) }),
     setVolume: (value: number) => this.send({ type: 'setVolume', value: Math.max(0, Math.min(1, value)) }),
+    stepVolume: (direction: 1 | -1): void => this.controls.setVolume(steppedVolume(this.view.volume, direction)),
     setShuffle: (value: boolean) => this.send({ type: 'setShuffle', value, seed: randomSeed() }),
     cycleRepeat: () => {
       const repeat = this.view.session.repeat

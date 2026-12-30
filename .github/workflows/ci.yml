@@ -379,7 +379,7 @@ jobs:
           save-cache: 'false'
 
       - name: Verify test lane coverage and CI scripts
-        run: node --test scripts/ci-test-lanes.test.mjs scripts/ci-changes.test.mjs scripts/ci-node-modules-key.test.mjs scripts/ci-test-postgres.test.mjs scripts/setup-audio-tools.test.mjs
+        run: node --test scripts/ci-test-lanes.test.mjs scripts/ci-changes.test.mjs scripts/ci-node-modules-key.test.mjs scripts/ci-test-postgres.test.mjs scripts/ci-release-gates.test.mjs scripts/setup-audio-tools.test.mjs
 
       - name: Test mobile and packages
         run: node scripts/ci-test-lanes.mjs client
@@ -547,7 +547,18 @@ jobs:
 
   release:
     name: Release
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Explicit status checks avoid GitHub Actions' implicit transitive `success()`,
+    # which skips `release` when `changes` is intentionally skipped on pushes to `main`.
+    if: >-
+      ${{ !failure() && !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.lint.result == 'success' &&
+      needs.typecheck.result == 'success' &&
+      needs.build.result == 'success' &&
+      needs.docs.result == 'success' &&
+      needs.test.result == 'success' &&
+      needs.image.result == 'success' }}
     needs:
       - lint
       - typecheck
@@ -577,8 +588,14 @@ jobs:
         with:
           install: 'false'
 
+      # semantic-release and all configured plugins live in root devDependencies with no install scripts.
       - name: Install release dependencies
-        run: npm clean-install --ignore-scripts
+        run: |
+          set -euo pipefail
+          if ! (npm clean-install --include=dev --workspaces=false --ignore-scripts --no-audit --no-fund && test -x node_modules/.bin/semantic-release); then
+            echo "::warning::Root-only release install failed; falling back to full locked install."
+            npm clean-install --ignore-scripts
+          fi
 
       - name: Release
         id: release
@@ -589,7 +606,13 @@ jobs:
 
   docker:
     name: Docker
-    if: needs.release.outputs.version != ''
+    if: >-
+      ${{ !failure() && !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.release.result == 'success' &&
+      needs.image.result == 'success' &&
+      needs.release.outputs.version != '' }}
     needs: [release, image]
     runs-on: ubuntu-24.04
     permissions:
@@ -637,7 +660,12 @@ jobs:
 
   desktop-release:
     name: Client (${{ matrix.platform }} ${{ matrix.arch }})
-    if: needs.release.outputs.version != ''
+    if: >-
+      ${{ !failure() && !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.release.result == 'success' &&
+      needs.release.outputs.version != '' }}
     needs: release
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.platform == 'Windows' && 60 || 360 }}
@@ -1035,7 +1063,12 @@ jobs:
 
   server:
     name: Server
-    if: needs.release.outputs.version != ''
+    if: >-
+      ${{ !failure() && !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.release.result == 'success' &&
+      needs.release.outputs.version != '' }}
     needs: release
     permissions:
       contents: write
@@ -1049,7 +1082,12 @@ jobs:
 
   testflight:
     name: TestFlight (${{ matrix.name }})
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.release.outputs.version != ''
+    if: >-
+      ${{ !failure() && !cancelled() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.release.result == 'success' &&
+      needs.release.outputs.version != '' }}
     needs: release
     runs-on: xcode-27
     timeout-minutes: 60
@@ -1131,7 +1169,11 @@ jobs:
           set -euo pipefail
           start=$SECONDS
           npx expo prebuild --platform ios --clean
-          echo "TestFlight prebuild timing (${{ matrix.name }}): prebuild=$((SECONDS - start))s pods_cache_hit=${{ steps.pods_cache.outputs.cache-hit || 'false' }}"
+          prebuild_sec=$((SECONDS - start))
+          pods_cache_hit="${{ steps.pods_cache.outputs.cache-hit == 'true' && 'true' || 'false' }}"
+          timing_line="TestFlight prebuild timing (${{ matrix.name }}): prebuild=${prebuild_sec}s pods_cache_hit=${pods_cache_hit}"
+          echo "$timing_line"
+          echo "::notice::${timing_line}"
 
       # Save immediately after successful prebuild (before signing secrets enter the job),
       # using iOS as single writer to avoid duplicate saves across the matrix.

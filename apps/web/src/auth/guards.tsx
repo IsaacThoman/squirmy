@@ -1,7 +1,9 @@
 import { useDesktop } from '@/desktop/context'
+import { DesktopLibraryCommands } from '@/desktop/DesktopPlayback'
+import { isDesktopRuntime } from '@/lib/desktop'
 import { ShieldOff } from 'lucide-react'
 import { Suspense, useEffect, type ReactNode } from 'react'
-import { Link, Navigate, Outlet, useLocation, useSearchParams } from 'react-router'
+import { Link, matchPath, Navigate, Outlet, useLocation, useSearchParams } from 'react-router'
 import { errorMessage } from '@/api/errors'
 import { SplashView, UnreachableView } from '@/components/auth/AuthShell'
 import { Page } from '@/components/layout/Page'
@@ -74,6 +76,8 @@ export function SignedInOnly({ pending }: { pending: ReactNode }) {
   const external = useExternalSession()
   const location = useLocation()
   if (!user) {
+    // Pairing offers its own sign-in links, but shares the live player once signed in.
+    if (matchPath('/pair', location.pathname)) return <Outlet />
     const next = location.pathname + location.search
     return <Navigate to={next === '/' ? '/login' : `/login?next=${encodeURIComponent(next)}`} replace />
   }
@@ -86,7 +90,10 @@ export function SignedInOnly({ pending }: { pending: ReactNode }) {
         <Suspense fallback={<SplashView />}>
           <PlayerProvider>
             <OnDemandProvider>
-              <LibraryProvider><Outlet /></LibraryProvider>
+              <LibraryProvider>
+                {isDesktopRuntime() && <DesktopLibraryCommands />}
+                <Outlet />
+              </LibraryProvider>
             </OnDemandProvider>
           </PlayerProvider>
         </Suspense>

@@ -48,6 +48,7 @@ export type MediaSuggestionItem = IntentItem & {
 export type IntentRequest = {
   id: string;
   action: string;
+  expiresAt: number;
   payload: Record<string, unknown>;
 };
 
@@ -69,6 +70,7 @@ type AppIntentsModule = {
   clearMediaSuggestions?(): Promise<void>;
   clearMusicMemory?(): Promise<void>;
   setDownloadActivity(state: DownloadActivityState | null): Promise<void>;
+  addListener(event: 'onCancel', listener: (event: { id: string }) => void): EventSubscription;
   addListener(event: 'onRequest', listener: (request: IntentRequest) => void): EventSubscription;
 };
 

@@ -54,25 +54,25 @@ export function sleepTimerChoiceId(timer: SleepTimer | undefined): string | null
 /**
  * Milliseconds until the sleep timer stops playback, at server time `now`. For the end of the
  * song or the queue, from `positionMs` (the session's position by default; the engine's on the
- * device that plays) and the lengths of what is left; null when that is not known (a length
- * the server has not learned yet, repeat one, nothing current) or no timer is set.
+ * device that plays) and the lengths of the remaining playable entries. Returns null for an
+ * unknown duration, repeat one with more songs waiting, no playable current song or no timer.
  */
 export function sleepRemainingMs(session: SleepView, now: number, positionMs = positionAt(session, now)): number | null {
   const timer = session.sleepTimer
   if (!timer) return null
   if (timer.kind === 'time') return Math.max(0, timer.endsAt - now)
   const { current } = session
-  if (!current || current.durationMs <= 0 || current.state === 'failed') return null
+  if (!current || current.durationMs <= 0 || current.state === 'failed' || current.blocked) return null
   const left = Math.max(0, current.durationMs - positionMs)
   const rate = session.rate ?? 1
   if (timer.kind === 'track') return left / rate
-  if (session.repeat === 'one') return null
   let total = left
   for (const list of [session.manual, session.queue]) {
     for (let i = 0; i < list.length; i += 1) {
       const entry = list[i]!
-      if (entry.state === 'failed') continue
-      if (entry.durationMs <= 0) return null
+      if (entry.state === 'failed' || entry.blocked) continue
+      // A queue timer wins over repeat one on the last playable entry.
+      if (session.repeat === 'one' || entry.durationMs <= 0) return null
       total += entry.durationMs
     }
   }
