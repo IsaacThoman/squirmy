@@ -15,7 +15,7 @@
 import type { AudioTier, ProviderOffer, ProviderRecordingQuery } from '@squirmy/contracts'
 import { and, eq, gt, inArray, lt, sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
-import { db } from '../../database/client.js'
+import { db, type Executor } from '../../database/client.js'
 import { withSessionLock } from '../../database/locks.js'
 import { acquisitionMisses, acquisitionOffers, acquisitionProviders } from '../../database/schema.js'
 import { enqueue, enqueueMany } from '../../jobs/index.js'
@@ -69,24 +69,30 @@ export function usableOffers(offers: readonly ProviderOffer[], now = Date.now())
  * a `must_resolve` provider. Recordings a `must_resolve` provider has not answered for yet
  * are queued for resolving.
  */
-export async function coveredRecordings(providers: readonly ActiveProvider[], allIds: readonly string[]): Promise<Set<string>> {
+export async function coveredRecordings(
+  providers: readonly ActiveProvider[],
+  allIds: readonly string[],
+  { executor = db, schedule = true }: { executor?: Executor; schedule?: boolean } = {},
+): Promise<Set<string>> {
   // A covered holding needs no answer from anyone: its provider listed it. No miss counts
   // against it and nothing is resolved for it (holdings.ts).
-  const listed = await listedHoldings(allIds, providers.filter((provider) => provider.collection).map((provider) => provider.id))
+  const listed = await listedHoldings(allIds, providers.filter((provider) => provider.collection).map((provider) => provider.id), executor)
   const held = new Set(listed.filter((row) => !row.waiting).map((row) => row.id))
   const ids = held.size === 0 ? allIds : allIds.filter((id) => !held.has(id))
   if (ids.length === 0) return held
   const mustResolve = providers.filter((provider) => provider.coverage === 'must_resolve')
   const now = Date.now()
-  const [misses, offers] = await Promise.all([
-    currentMisses(ids),
-    mustResolve.length === 0 ? [] : db.select({ providerId: acquisitionOffers.providerId, id: acquisitionOffers.recordingId }).from(acquisitionOffers).where(and(
-      sql`${acquisitionOffers.recordingId} = any(${uuidArray(ids)})`,
-      inArray(acquisitionOffers.providerId, mustResolve.map((provider) => provider.id)),
-      gt(acquisitionOffers.resolvedAt, new Date(now - OFFER_TTL_MS)),
-      sql`exists (select 1 from jsonb_array_elements(${acquisitionOffers.offers}) offer where offer->>'spatial' is null)`,
-    )),
-  ])
+  const fetchOffers = () => (mustResolve.length === 0
+    ? Promise.resolve([])
+    : executor.select({ providerId: acquisitionOffers.providerId, id: acquisitionOffers.recordingId }).from(acquisitionOffers).where(and(
+        sql`${acquisitionOffers.recordingId} = any(${uuidArray(ids)})`,
+        inArray(acquisitionOffers.providerId, mustResolve.map((provider) => provider.id)),
+        gt(acquisitionOffers.resolvedAt, new Date(now - OFFER_TTL_MS)),
+        sql`exists (select 1 from jsonb_array_elements(${acquisitionOffers.offers}) offer where offer->>'spatial' is null)`,
+      )))
+  const [misses, offers] = executor === db
+    ? await Promise.all([currentMisses(ids, executor), fetchOffers()])
+    : [await currentMisses(ids, executor), await fetchOffers()]
   const missed = new Set(misses.map((row) => `${row.providerId}:${row.id}`))
   // During backoff, skip only the provider that listed the file. Others may still cover it.
   const waiting = new Set(listed.filter((row) => row.waiting).map((row) => `${row.providerId}:${row.id}`))
@@ -100,7 +106,7 @@ export async function coveredRecordings(providers: readonly ActiveProvider[], al
       if (provider.coverage === 'assume_available' || offered.has(key)) covered.add(id)
       else unresolved.push(id)
     }
-    if (unresolved.length > 0) scheduleResolve(provider.id, unresolved)
+    if (schedule && unresolved.length > 0) scheduleResolve(provider.id, unresolved)
   }
   return covered
 }

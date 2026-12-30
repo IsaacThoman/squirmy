@@ -10,6 +10,8 @@ Use the Squirmy Android app to stream your server's music, download tracks for o
 
 Install the app, then enter the same server address you use in a browser—such as `music.example.com`, or your LAN address like `http://192.168.1.20:4747` on a home network. Sign in, or choose **Create an account** if sign-ups are open.
 
+During sign-in, **Back** hides the keyboard first. Press **Back** again to leave the current step. From the sign-in screen, **Back** returns to the server address. If you chose **Add account**, pressing **Back** there reopens your previous account.
+
 ## Finding and playing music
 
 - **Home** displays your mixes and recent listening.

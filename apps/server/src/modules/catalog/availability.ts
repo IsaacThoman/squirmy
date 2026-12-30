@@ -25,7 +25,7 @@
  */
 import { INCOMING_FOLDER, type AlbumAvailability, type TrackAvailability } from '@squirmy/contracts'
 import { sql, type SQL } from 'drizzle-orm'
-import { db } from '../../database/client.js'
+import { db, type Executor } from '../../database/client.js'
 import { mediaFiles } from '../../database/schema.js'
 import { albumCoveredWithoutTracks, onDemandRecordings } from '../acquisition/coverage.js'
 import { collectionProviderIds, holdingCovers, remoteRecordings } from '../acquisition/holdings.js'
@@ -212,17 +212,25 @@ export function canonicalReleaseText(album: string): string {
 }
 
 /** Availability of each existing recording id. Ids must already be redirect-resolved. */
-export async function trackAvailability(recordingIds: readonly string[]): Promise<Map<string, TrackAvailability>> {
+export async function trackAvailability(
+  recordingIds: readonly string[],
+  options?: { executor?: Executor; schedule?: boolean },
+): Promise<Map<string, TrackAvailability>> {
+  const executor = options?.executor ?? db
   const ids = [...new Set(recordingIds)]
   if (ids.length === 0) return new Map()
-  const owned = await db.execute<{ id: string }>(sql`
+  const owned = await executor.execute<{ id: string }>(sql`
     select distinct recording_id as id from media_files
     where recording_id = any(${uuidArray(ids)}) and missing_since is null`)
   const ownedIds = new Set(owned.map((row) => row.id))
   const unowned = ids.filter((id) => !ownedIds.has(id))
-  const remote = unowned.length > 0 ? await remoteRecordings(unowned) : new Set<string>()
+  const remote = unowned.length > 0
+    ? await (options?.executor ? remoteRecordings(unowned, executor) : remoteRecordings(unowned))
+    : new Set<string>()
   const rest = unowned.filter((id) => !remote.has(id))
-  const onDemand = rest.length > 0 ? await onDemandRecordings(rest) : new Set<string>()
+  const onDemand = rest.length > 0
+    ? await (options ? onDemandRecordings(rest, options) : onDemandRecordings(rest))
+    : new Set<string>()
   return new Map(ids.map((id) => [id, ownedIds.has(id) ? 'server' : remote.has(id) ? 'remote' : onDemand.has(id) ? 'on_demand' : 'none']))
 }
 

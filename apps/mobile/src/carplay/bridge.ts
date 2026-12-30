@@ -8,6 +8,7 @@ export type CarPlaySelection = { templateId: string; itemId: string; requestId: 
 export type MediaIntent = {
   id: string; expiresAt: number; query?: string; mediaType?: string; mediaId?: string;
   resolve: boolean; shuffle?: boolean; resume?: boolean;
+  placement?: 'next' | 'last'; repeatMode?: 'off' | 'one' | 'all'; libraryOnly?: boolean;
 };
 export type MediaMatch = { id: string; type: string; title: string };
 

@@ -1,15 +1,14 @@
 import AVFoundation
 import AVKit
 import ExpoModulesCore
-import ImageIO
-import MediaPlayer
 import UIKit
 
 struct NowPlayingItem: Record {
+  @Field var entryId: String = ""
   @Field var title: String = ""
   @Field var artist: String?
   @Field var album: String?
-  @Field var artworkUrl: URL?
+  @Field var artworkUrl: String?
   @Field var durationMs: Double = 0
 }
 
@@ -52,13 +51,6 @@ private final class RoutePickerDelegate: NSObject, AVRoutePickerViewDelegate {
 }
 #endif
 
-/** The heart on the lock screen: whether the current track can be saved, and whether it is. */
-struct Favorite {
-  var available = false
-  var active = false
-  var label = ""
-}
-
 /**
  * Shows what is playing on the lock screen and in Control Center, and forwards their
  * buttons to JavaScript as `onRemoteCommand` events instead of acting on a player, so the
@@ -67,46 +59,33 @@ struct Favorite {
  * (headphones unplugged), which the player could only guess at from its own state.
  */
 public class NowPlayingModule: Module {
-  private var carPlayConnected = false
-  private var idlePlayTarget: Any?
-  private var idleToggleTarget: Any?
-  private var targets: [(command: MPRemoteCommand, target: Any)] = []
-  private var artworkUrl: URL?
-  private var artworkLoadingUrl: URL?
-  private var artwork: MPMediaItemArtwork?
-  private var artworkTask: URLSessionDataTask?
-  private var currentItemKey: String?
-  // External artwork URLs may contain a Subsonic API key. Keep them out of the shared disk cache.
-  // Created lazily so cold launch does not allocate a URLSession until artwork is fetched.
-  private var _artworkSession: URLSession?
-  private var artworkSession: URLSession {
-    if let session = _artworkSession { return session }
-    let config = URLSessionConfiguration.ephemeral
-    config.timeoutIntervalForRequest = 12
-    config.timeoutIntervalForResource = 15
-    let session = URLSession(configuration: config)
-    _artworkSession = session
-    return session
+  private let info = NowPlayingInfo()
+  private lazy var commands = RemoteCommands { [weak self] event, payload in
+    self?.sendEvent(event, payload)
   }
-  private var artworkRequestId = 0
-  private var lastClockElapsed: Double?
-  private var lastClockRate: Double?
-  private var lastClockAt: CFAbsoluteTime = 0
   private var observers: [NSObjectProtocol] = []
-  private var favorite = Favorite()
   /** The system output picker, kept invisible in the view on top, whose button `showRoutePicker` presses. */
   private weak var routePicker: AVRoutePickerView?
   #if os(tvOS)
   private let routePickerDelegate = RoutePickerDelegate()
   #endif
-  private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+  private let background = LoadingBackgroundTask()
+
+  public override func didStartListening(event: String) {
+    commands.listening(event, true)
+  }
+
+  public override func didStopListening(event: String) {
+    commands.listening(event, false)
+  }
 
   public func definition() -> ModuleDefinition {
     Name("SquirmyNowPlaying")
 
-    Events("onRemoteCommand", "onInterruption", "onRouteChange")
+    Events("onRemoteCommand", "onIdlePlay", "onBackgroundTimeExpired", "onInterruption", "onRouteChange")
 
-    OnCreate {
+    OnCreate { [weak self] in
+      guard let self else { return }
       let center = NotificationCenter.default
       // Observe with `object: nil` instead of calling `AVAudioSession.sharedInstance()` here:
       // touching AVAudioSession synchronously during module registration stalls cold launch on CoreAudio XPC.
@@ -120,22 +99,8 @@ public class NowPlayingModule: Module {
         // The native audio engine's clock (modules/audio-engine), whenever it changes other than
         // by playing on: the lock screen's elapsed time is right without waiting for JavaScript.
         center.addObserver(forName: Notification.Name("SquirmyAudioClockDidChange"), object: nil, queue: .main) { [weak self] note in
-          guard let self,
-                let elapsed = note.userInfo?["elapsed"] as? Double, let rate = note.userInfo?["rate"] as? Double,
-                var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else {
-            return
-          }
-          let now = CFAbsoluteTimeGetCurrent()
-          if let lastRate = self.lastClockRate, let lastElapsed = self.lastClockElapsed, lastRate == rate {
-            let projected = lastElapsed + lastRate * max(0, now - self.lastClockAt)
-            if abs(projected - elapsed) < 0.25 { return }
-          }
-          self.lastClockElapsed = elapsed
-          self.lastClockRate = rate
-          self.lastClockAt = now
-          info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
-          info[MPNowPlayingInfoPropertyPlaybackRate] = rate
-          MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+          guard let elapsed = note.userInfo?["elapsed"] as? Double, let rate = note.userInfo?["rate"] as? Double else { return }
+          self?.info.setPlayback(elapsed: elapsed, rate: rate)
         },
       ]
     }
@@ -177,101 +142,32 @@ public class NowPlayingModule: Module {
     }.runOnQueue(.main)
 
     AsyncFunction("setItem") { (item: NowPlayingItem) in
-      self.enableCommands()
-      let itemKey = "\(item.title)\u{0}\(item.artist ?? "")\u{0}\(item.album ?? "")\u{0}\(item.durationMs)"
-      let sameItem = self.currentItemKey == itemKey
-      self.currentItemKey = itemKey
-      var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-      if sameItem {
-        // Keep the scrubber moving smoothly on metadata refreshes for the same song.
-        self.projectElapsed(into: &info)
-      } else {
-        // Never leak the previous song's elapsed time onto a newly started song.
-        self.lastClockRate = nil
-        self.lastClockElapsed = nil
-        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = 0.0
-      }
-      info[MPMediaItemPropertyTitle] = item.title
-      info[MPMediaItemPropertyArtist] = item.artist
-      info[MPMediaItemPropertyAlbumTitle] = item.album
-      info[MPMediaItemPropertyPlaybackDuration] = item.durationMs / 1000
-      info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.audio.rawValue
-      info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
-      info[MPMediaItemPropertyArtwork] = item.artworkUrl == self.artworkUrl ? self.artwork : nil
-      MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-      if let url = item.artworkUrl {
-        if url != self.artworkUrl || (self.artwork == nil && self.artworkLoadingUrl != url) {
-          self.loadArtwork(url)
-        }
-      } else {
-        self.artworkTask?.cancel()
-        self.artworkTask = nil
-        self.artworkLoadingUrl = nil
-        self.artworkRequestId += 1
-        self.artworkUrl = nil
-        self.artwork = nil
-      }
+      self.commands.setShowingItem(true)
+      self.info.setItem(entryId: item.entryId, title: item.title, artist: item.artist, album: item.album,
+                        durationMs: item.durationMs, artworkUrl: item.artworkUrl)
     }.runOnQueue(.main)
 
     AsyncFunction("setPlayback") { (playing: Bool, positionMs: Double, rate: Double?) in
-      let center = MPNowPlayingInfoCenter.default()
-      let elapsed = positionMs / 1000
       let speed = rate.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 1.0
-      let playbackRate = playing ? speed : 0.0
-      let now = CFAbsoluteTimeGetCurrent()
-      // Skip duplicate XPC writes when the native audio clock already pushed the same rate/position.
-      if center.nowPlayingInfo != nil, let lastRate = self.lastClockRate, let lastElapsed = self.lastClockElapsed, lastRate == playbackRate {
-        let projected = lastElapsed + lastRate * max(0, now - self.lastClockAt)
-        if abs(projected - elapsed) < 0.25 { return }
-      }
-      var info = center.nowPlayingInfo ?? [:]
-      info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
-      info[MPNowPlayingInfoPropertyPlaybackRate] = playbackRate
-      self.lastClockElapsed = elapsed
-      self.lastClockRate = playbackRate
-      self.lastClockAt = now
-      center.nowPlayingInfo = info
+      self.info.setPlayback(elapsed: positionMs / 1000, rate: playing ? speed : 0)
     }.runOnQueue(.main)
 
-    AsyncFunction("setQueuePosition") { (index: Int?, count: Int?) in
-      let center = MPNowPlayingInfoCenter.default()
-      guard var info = center.nowPlayingInfo else { return }
-      if (info[MPNowPlayingInfoPropertyPlaybackQueueIndex] as? Int) == index,
-         (info[MPNowPlayingInfoPropertyPlaybackQueueCount] as? Int) == count {
-        return
-      }
-      self.projectElapsed(into: &info)
-      info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = index
-      info[MPNowPlayingInfoPropertyPlaybackQueueCount] = count
-      center.nowPlayingInfo = info
+    AsyncFunction("setQueue") { (index: Int?, count: Int?, shuffle: Bool, repeatMode: String) in
+      self.commands.setModes(shuffle: shuffle, repeatMode: repeatMode)
+      self.info.setQueuePosition(index, count)
     }.runOnQueue(.main)
 
     AsyncFunction("setCarPlayConnected") { (connected: Bool) in
-      self.carPlayConnected = connected
-      self.updateIdlePlay()
+      self.commands.setCarPlayConnected(connected)
     }.runOnQueue(.main)
 
-    // Only the command's state: rewriting the now playing info here would set the elapsed
-    // time back to what it was when the track was last shown.
     AsyncFunction("setFavorite") { (available: Bool, active: Bool, label: String) in
-      if self.favorite.available == available && self.favorite.active == active && self.favorite.label == label { return }
-      self.favorite = Favorite(available: available, active: active, label: label)
-      self.applyFavorite()
+      self.commands.setFavorite(Favorite(available: available, active: active, label: label))
     }.runOnQueue(.main)
 
-    // Background running time while a song that should play makes no sound yet: iOS suspends a
-    // backgrounded app that plays nothing, and suspended it could neither start the song nor
-    // try again when it is stuck. About 30 seconds, which covers the engine's retries.
-    AsyncFunction("holdBackgroundTime") { (hold: Bool) in
-      if hold {
-        guard self.backgroundTask == .invalid else {
-          return
-        }
-        self.backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Squirmy loading") { [weak self] in
-          self?.endBackgroundTime()
-        }
-      } else {
-        self.endBackgroundTime()
+    AsyncFunction("holdBackgroundTime") { [weak self] (entryId: String?) in
+      self?.background.hold(entryId) { [weak self] expired in
+        self?.sendEvent("onBackgroundTimeExpired", ["entryId": expired])
       }
     }.runOnQueue(.main)
 
@@ -310,16 +206,14 @@ public class NowPlayingModule: Module {
     }.runOnQueue(.main)
 
     OnDestroy {
-      self._artworkSession?.invalidateAndCancel()
-      self._artworkSession = nil
       self.observers.forEach { NotificationCenter.default.removeObserver($0) }
       self.observers.removeAll()
       DispatchQueue.main.async {
-        self.carPlayConnected = false
+        self.commands.setCarPlayConnected(false)
         self.clear()
         self.routePicker?.removeFromSuperview()
         self.routePicker = nil
-        self.endBackgroundTime()
+        self.background.end()
       }
     }
   }
@@ -443,207 +337,8 @@ public class NowPlayingModule: Module {
     sendEvent("onRouteChange", ["reason": reason == .oldDeviceUnavailable ? "oldDeviceUnavailable" : "other"])
   }
 
-  private func endBackgroundTime() {
-    guard backgroundTask != .invalid else {
-      return
-    }
-    UIApplication.shared.endBackgroundTask(backgroundTask)
-    backgroundTask = .invalid
-  }
-
   private func clear() {
-    for (command, target) in targets {
-      command.removeTarget(target)
-      command.isEnabled = false
-    }
-    targets.removeAll()
-    favorite = Favorite()
-    applyFavorite()
-    artworkTask?.cancel()
-    artworkTask = nil
-    artworkLoadingUrl = nil
-    artworkRequestId += 1
-    artworkUrl = nil
-    artwork = nil
-    currentItemKey = nil
-    lastClockRate = nil
-    lastClockElapsed = nil
-    MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-    updateIdlePlay()
-  }
-
-  private func updateIdlePlay() {
-    let center = MPRemoteCommandCenter.shared()
-    let play = center.playCommand
-    if carPlayConnected && targets.isEmpty {
-      if idlePlayTarget == nil {
-        idlePlayTarget = play.addTarget { [weak self] _ in
-          guard let self else { return .commandFailed }
-          self.sendEvent("onRemoteCommand", ["command": "play"])
-          return .success
-        }
-        play.isEnabled = true
-      }
-      #if !os(tvOS)
-      if idleToggleTarget == nil {
-        let toggle = center.togglePlayPauseCommand
-        idleToggleTarget = toggle.addTarget { [weak self] _ in
-          guard let self else { return .commandFailed }
-          self.sendEvent("onRemoteCommand", ["command": "togglePlayPause"])
-          return .success
-        }
-        toggle.isEnabled = true
-      }
-      #endif
-    } else {
-      if let target = idlePlayTarget {
-        play.removeTarget(target)
-        idlePlayTarget = nil
-        play.isEnabled = !targets.isEmpty
-      }
-      #if !os(tvOS)
-      if let target = idleToggleTarget {
-        let toggle = center.togglePlayPauseCommand
-        toggle.removeTarget(target)
-        idleToggleTarget = nil
-        toggle.isEnabled = !targets.isEmpty
-      }
-      #endif
-    }
-  }
-
-  private func enableCommands() {
-    guard targets.isEmpty else {
-      return
-    }
-    let center = MPRemoteCommandCenter.shared()
-    forward(center.playCommand, as: "play")
-    updateIdlePlay()
-    forward(center.pauseCommand, as: "pause")
-    #if os(tvOS)
-    // The foreground app handles the Siri Remote press. System playback controls use Play and Pause.
-    center.togglePlayPauseCommand.isEnabled = false
-    #else
-    forward(center.togglePlayPauseCommand, as: "togglePlayPause")
-    #endif
-    forward(center.nextTrackCommand, as: "next")
-    forward(center.previousTrackCommand, as: "previous")
-    forward(center.changePlaybackPositionCommand, as: "seek") { event in
-      (event as? MPChangePlaybackPositionCommandEvent).map { ["positionMs": $0.positionTime * 1000] }
-    }
-    // The like command is the one iOS draws as a star beside the transport controls, filled
-    // while active, as Apple Music's favorite. Squirmy's single heart is the library save, so
-    // the star is that heart; the app works out which way a tap goes from what it shows.
-    forward(center.likeCommand, as: "favorite")
-    applyFavorite()
-    // Next and previous take the place of the skip buttons.
-    center.skipForwardCommand.isEnabled = false
-    center.skipBackwardCommand.isEnabled = false
-    // Squirmy has no dislike or bookmark; left enabled, iOS could offer them in their place.
-    center.dislikeCommand.isEnabled = false
-    center.bookmarkCommand.isEnabled = false
-  }
-
-  /** Hidden for a track that can't be saved, and while nothing is shown. */
-  private func applyFavorite() {
-    let like = MPRemoteCommandCenter.shared().likeCommand
-    like.isEnabled = favorite.available && !targets.isEmpty
-    like.isActive = favorite.active
-    like.localizedTitle = favorite.label
-    like.localizedShortTitle = favorite.label
-  }
-
-  private func forward(
-    _ command: MPRemoteCommand,
-    as name: String,
-    details: @escaping (MPRemoteCommandEvent) -> [String: Any]? = { _ in [:] }
-  ) {
-    command.isEnabled = true
-    let target = command.addTarget { [weak self] event in
-      guard let self, let payload = details(event) else {
-        return .commandFailed
-      }
-      self.sendEvent("onRemoteCommand", payload.merging(["command": name]) { _, new in new })
-      return .success
-    }
-    targets.append((command, target))
-  }
-
-  /// Projects the last known elapsed time forward to `now` before writing `nowPlayingInfo` back,
-  /// so iOS does not re-anchor the Lock Screen, Control Center or CarPlay scrubber to a stale value.
-  private func projectElapsed(into info: inout [String: Any], at now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) {
-    guard let lastElapsed = lastClockElapsed, let lastRate = lastClockRate else { return }
-    var projected = max(0, lastElapsed + lastRate * max(0, now - lastClockAt))
-    if let duration = info[MPMediaItemPropertyPlaybackDuration] as? Double, duration.isFinite, duration > 0 {
-      projected = min(duration, projected)
-    }
-    info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = projected
-    info[MPNowPlayingInfoPropertyPlaybackRate] = lastRate
-    lastClockElapsed = projected
-    lastClockAt = now
-  }
-
-  private static let maxArtworkBytes = 10 * 1024 * 1024
-  private static let maxArtworkPixels = 600
-
-  private static func decodeArtwork(_ source: CGImageSource?) -> UIImage? {
-    guard let source else { return nil }
-    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-      kCGImageSourceCreateThumbnailFromImageAlways: true,
-      kCGImageSourceCreateThumbnailWithTransform: true,
-      kCGImageSourceThumbnailMaxPixelSize: maxArtworkPixels,
-      kCGImageSourceShouldCacheImmediately: true,
-    ] as CFDictionary) else {
-      return nil
-    }
-    return UIImage(cgImage: cgImage)
-  }
-
-  private func loadArtwork(_ url: URL) {
-    artworkTask?.cancel()
-    artworkTask = nil
-    artworkRequestId += 1
-    let requestId = artworkRequestId
-    artworkUrl = url
-    artworkLoadingUrl = url
-    artwork = nil
-    let apply: @MainActor (UIImage?) -> Void = { [weak self] image in
-      guard let self, self.artworkRequestId == requestId, self.artworkUrl == url else {
-        return
-      }
-      self.artworkTask = nil
-      self.artworkLoadingUrl = nil
-      guard let image else {
-        self.artworkUrl = nil
-        return
-      }
-      let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-      self.artwork = artwork
-      guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else {
-        return
-      }
-      self.projectElapsed(into: &info)
-      info[MPMediaItemPropertyArtwork] = artwork
-      MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-    }
-    if url.isFileURL {
-      DispatchQueue.global(qos: .utility).async {
-        let image = Self.decodeArtwork(CGImageSourceCreateWithURL(url as CFURL, nil))
-        DispatchQueue.main.async { apply(image) }
-      }
-      return
-    }
-    let task = artworkSession.dataTask(with: url) { data, response, _ in
-      guard let status = (response as? HTTPURLResponse)?.statusCode,
-            (200..<300).contains(status),
-            let data, data.count <= Self.maxArtworkBytes else {
-        DispatchQueue.main.async { apply(nil) }
-        return
-      }
-      let image = Self.decodeArtwork(CGImageSourceCreateWithData(data as CFData, nil))
-      DispatchQueue.main.async { apply(image) }
-    }
-    artworkTask = task
-    task.resume()
+    commands.setShowingItem(false)
+    info.clear()
   }
 }

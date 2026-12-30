@@ -22,7 +22,7 @@ import type { ProviderOffer } from '@squirmy/contracts'
 import { sql, type SQL } from 'drizzle-orm'
 import { db, type Executor } from '../../database/client.js'
 import { uuidArray } from '../catalog/sql.js'
-import { activeProviders } from './providers.js'
+import { activeProviders, isCollectionProvider } from './providers.js'
 
 /** How long a holding is left alone after a fetch of it failed for a reason that is not an outage. */
 export const HOLDING_RETRY_MS = 10 * 60_000
@@ -40,9 +40,12 @@ export type CoveredHolding = {
 }
 
 /** Ids of the active providers whose holdings count as part of the collection, in priority order. */
-export async function collectionProviderIds(): Promise<string[]> {
-  return (await activeProviders()).filter((provider) => provider.collection).map((provider) => provider.id)
+export async function collectionProviderIds(executor: Executor = db): Promise<string[]> {
+  return (await activeProviders(executor)).filter((provider) => provider.collection).map((provider) => provider.id)
 }
+
+/** SQL condition: the holding's failure backoff (if any) has expired. */
+const holdingReady = (alias: string) => sql`(${sql.raw(alias)}.retry_after is null or ${sql.raw(alias)}.retry_after <= now())`
 
 /**
  * SQL condition: the recording id expression has a covered holding at one of the providers.
@@ -54,7 +57,7 @@ export function holdingCovers(recording: string, providerIds: readonly string[])
     select 1 from media_files held join acquisition_holdings holding on holding.file_id = held.id
     where held.recording_id = ${sql.raw(recording)} and held.remote
       and holding.provider_id = any(${uuidArray(providerIds)})
-      and (holding.retry_after is null or holding.retry_after <= now()))`
+      and ${holdingReady('holding')})`
 }
 
 /**
@@ -67,7 +70,7 @@ export async function coveredHoldings(
 ): Promise<Map<string, CoveredHolding>> {
   const ids = [...new Set(recordingIds)]
   if (ids.length === 0) return new Map()
-  const providerIds = await collectionProviderIds()
+  const providerIds = await collectionProviderIds(executor)
   if (providerIds.length === 0) return new Map()
   const rows = await executor.execute<CoveredHolding>(sql`
     select distinct on (f.recording_id)
@@ -76,21 +79,53 @@ export async function coveredHoldings(
     from media_files f join acquisition_holdings h on h.file_id = f.id
     where f.recording_id = any(${uuidArray(ids)}) and f.remote
       and h.provider_id = any(${uuidArray(providerIds)})
-      and (h.retry_after is null or h.retry_after <= now())
+      and ${holdingReady('h')}
     order by f.recording_id, (f.album_id is not distinct from ${albumId}::uuid) desc,
       array_position(${uuidArray(providerIds)}, h.provider_id), f.id`)
   return new Map(rows.map((row) => [row.recordingId, row]))
 }
 
+/**
+ * Revalidates a specific holding against live transactional state without touching the
+ * provider cache or opening another pool connection: the holding and its remote file still
+ * match the provider and recording, no backoff is active, and the provider is still active
+ * with `include_in_collection` on.
+ */
+export async function isHoldingCovered(
+  executor: Executor,
+  target: { fileId: string; providerId: string; recordingId: string },
+): Promise<boolean> {
+  const [provider] = await executor.execute<{
+    enabled: boolean
+    includeInCollection: boolean
+    capabilities: Record<string, unknown> | null
+  }>(sql`
+    select p.enabled, p.include_in_collection as "includeInCollection", p.capabilities
+    from acquisition_holdings h
+    join media_files f on f.id = h.file_id
+    join acquisition_providers p on p.id = h.provider_id
+    where h.file_id = ${target.fileId}
+      and h.provider_id = ${target.providerId}
+      and f.recording_id = ${target.recordingId}
+      and f.remote
+      and f.source = ${holdingSource(target.providerId)}
+      and p.enabled
+      and p.include_in_collection
+      and p.capabilities is not null
+      and ${holdingReady('h')}
+    limit 1`)
+  return provider !== undefined && isCollectionProvider(provider)
+}
+
 /** Of the given recordings (ids already redirect-resolved), those with a covered holding. */
-export async function remoteRecordings(recordingIds: readonly string[]): Promise<Set<string>> {
-  return new Set((await coveredHoldings(recordingIds)).keys())
+export async function remoteRecordings(recordingIds: readonly string[], executor: Executor = db): Promise<Set<string>> {
+  return new Set((await coveredHoldings(recordingIds, { executor })).keys())
 }
 
 /** A listing answers a speculative resolve even while a failed fetch is waiting for retry. */
-export async function listedHoldings(recordingIds: readonly string[], providerIds: readonly string[]) {
+export async function listedHoldings(recordingIds: readonly string[], providerIds: readonly string[], executor: Executor = db) {
   if (!recordingIds.length || !providerIds.length) return []
-  return db.execute<{ id: string; providerId: string; waiting: boolean }>(sql`
+  return executor.execute<{ id: string; providerId: string; waiting: boolean }>(sql`
     select f.recording_id as id, h.provider_id as "providerId",
       h.retry_after is not null and h.retry_after > now() as waiting
     from media_files f join acquisition_holdings h on h.file_id = f.id

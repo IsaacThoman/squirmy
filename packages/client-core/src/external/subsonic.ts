@@ -193,7 +193,7 @@ export function createSubsonic(options: ExternalOptions): ExternalBackend {
       return pageOf(sections(value.album.map(meta.album)).find(part => part.key === query.section)?.items ?? [], query)
     },
     album: (id, _query, opts) => getAlbum(id, opts),
-    track: async id => meta.track(await meta.song(id, true)),
+    track: async (id, _query, opts) => meta.track(await meta.song(id, true, opts)),
     trackSummaries: ({ tracks }) => meta.summaries(tracks.map(track => track.id)),
     lyrics: lyrics(options, api, meta),
     async sonic(trackId) {

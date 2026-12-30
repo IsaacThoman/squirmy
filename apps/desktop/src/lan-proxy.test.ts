@@ -20,6 +20,15 @@ async function startUpstreamServer(): Promise<{ server: http.Server; port: numbe
       res.end(Buffer.from('fLaC'))
       return
     }
+    if (req.url === '/stream?start=20000') {
+      res.writeHead(200, {
+        'Content-Type': 'audio/mp4',
+        'X-Squirmy-Start-Frame': '880640',
+        'Access-Control-Expose-Headers': 'X-Squirmy-Start-Frame, X-Private',
+      })
+      res.end()
+      return
+    }
     if (req.url === '/drop-midstream') {
       res.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Length': '100' })
       res.write('partial')
@@ -159,6 +168,13 @@ describe('LanProxyManager', () => {
     expect(streamResponse.headers.get('access-control-allow-origin')).toBe(DESKTOP_ORIGIN)
     expect(streamResponse.headers.get('access-control-allow-credentials')).toBeNull()
     expect(await streamResponse.text()).toBe('fLaC')
+
+    // The renderer needs the actual first frame to place a partial fMP4 stream on the timeline.
+    const seek = await fetch(`${proxyOrigin}/stream?start=20000`, { headers: { Origin: DESKTOP_ORIGIN } })
+    expect(seek.headers.get('x-squirmy-start-frame')).toBe('880640')
+    const exposed = seek.headers.get('access-control-expose-headers')?.toLowerCase().split(/,\s*/)
+    expect(exposed).toContain('x-squirmy-start-frame')
+    expect(exposed).not.toContain('x-private')
 
     // Request body streaming works for uploads.
     const uploadResponse = await fetch(`${proxyOrigin}/upload`, {

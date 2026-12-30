@@ -76,6 +76,17 @@ function fixture(handle: Handler = () => undefined, credentials = auth) {
 }
 
 describe('Jellyfin accounts', () => {
+  it('carries cancellation through track, favorites and playlist reads', async () => {
+    const { catalog, userdata, calls, id } = fixture()
+    const signal = new AbortController().signal
+    const lists = await userdata.playlists!({}, { signal })
+    await userdata.playlist!(lists.items[0]!.id, { signal })
+    await catalog.track!(id('track', song.Id), {}, { signal })
+    const first = await userdata.likes!('track', { limit: 1 }, { signal })
+    if (first.nextCursor) await userdata.likes!('track', { cursor: first.nextCursor }, { signal })
+    for (const call of calls) expect(call.init.signal).toBe(signal)
+  })
+
   it('discovers only music libraries and keeps credentials out of URLs and account records', async () => {
     const { input, calls } = fixture()
     const result = await loginJellyfin(input)
@@ -303,6 +314,55 @@ describe('Jellyfin library', () => {
     expect(page.nextCursor).toBeTruthy()
     expect(calls.filter(c => c.url.searchParams.get('isPlayed'))).toHaveLength(3)
     expect(calls.filter(c => c.url.searchParams.get('ids'))).toHaveLength(1)
+  })
+
+  function repeatedSongs() {
+    const order = ['A', 'B', 'A', 'C', 'A']
+    const { id, userdata, calls } = fixture(({ path, init }) => {
+      if (path === '/Playlists/list/Items') {
+        return { data: { Items: order.map(Id => ({ ...song, Id, PlaylistItemId: Id })) } }
+      }
+      if (path === '/Playlists/list') {
+        if (init.method === 'POST') order.splice(0, order.length, ...JSON.parse(init.body!).Ids)
+        return { data: { OpenAccess: false, ItemIds: order } }
+      }
+    })
+    const key = id('playlist', playlist.Id)
+    const readIds = async () => (await userdata.playlist!(key)).items.map(item => item.itemId)
+    return { key, userdata, calls, order, readIds }
+  }
+
+  it('keeps the last copy when removals of the first two copies were queued by their original IDs', async () => {
+    const { key, userdata, order, readIds } = repeatedSongs()
+    const [first, b, middle, c, last] = await readIds()
+    await userdata.removePlaylistItem!(key, first!)
+    await userdata.removePlaylistItem!(key, middle!)
+    expect(order).toEqual(['B', 'C', 'A'])
+    expect(await readIds()).toEqual([b, c, last])
+  })
+
+  it('can undo a move across copies with the same PlaylistItemId and refuses stale removals after a remote change', async () => {
+    const { key, userdata, calls, order, readIds } = repeatedSongs()
+    const [first, b, middle, c, last] = await readIds()
+    const saved = await userdata.movePlaylistItem!(key, { itemId: first!, toIndex: 4, anchor: { itemId: last!, side: 'after' } })
+    expect(saved.items.map(item => item.itemId)).toEqual([b, middle, c, last, first])
+    await userdata.movePlaylistItem!(key, {
+      itemId: first!, toIndex: 0, anchor: { itemId: b!, side: 'before' }, expectedSource: { previousId: last },
+    })
+    expect(order).toEqual(['A', 'B', 'A', 'C', 'A'])
+    order.shift()
+    await expect(userdata.removePlaylistItem!(key, middle!)).rejects.toMatchObject({ code: 'playlist_changed' })
+    expect(calls.filter(call => call.init.method === 'POST')).toHaveLength(2)
+  })
+
+  it('follows genuine Jellyfin entry IDs when two copies trade places remotely', async () => {
+    const rows = [song, other, song].map((row, index) => ({ ...row, PlaylistItemId: String(index) }))
+    const { id, userdata } = fixture(({ path }) => path === '/Playlists/list/Items' ? { data: { Items: rows } } : undefined)
+    const key = id('playlist', playlist.Id)
+    const before = await userdata.playlist!(key)
+    rows.reverse()
+    const after = await userdata.playlist!(key)
+    expect(after.items.map(item => item.itemId)).toEqual(before.items.map(item => item.itemId).reverse())
   })
 
   it('changes a single occurrence of a repeated playlist song and leaves visibility alone', async () => {

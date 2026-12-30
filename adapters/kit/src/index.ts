@@ -312,8 +312,18 @@ export async function deliver(
 }
 
 /** Tells the server a job failed; `reason: "busy"` asks it to send the job again later. */
-export async function reportFailure(job: Pick<ProviderJob, 'delivery'>, error: string, reason?: string) {
-  await post(job.delivery.completeUrl, job.delivery.token, JSON.stringify({ status: 'failed', error, ...(reason ? { reason } : {}) }))
+export async function reportFailure(
+  job: Pick<ProviderJob, 'delivery'>,
+  error: string,
+  reason?: string,
+  options: { signal?: AbortSignal } = {},
+) {
+  await post(
+    job.delivery.completeUrl,
+    job.delivery.token,
+    JSON.stringify({ status: 'failed', error, ...(reason ? { reason } : {}) }),
+    options.signal,
+  )
 }
 
 /** Creates a provider HTTP server. It does not listen until `listen` is called. */
@@ -364,7 +374,12 @@ export function createProviderServer(options: ProviderOptions): ProviderServer {
       job.status = 'failed'
       job.error = error instanceof Error ? error.message : String(error)
       job.reason = error instanceof ProviderBusyError ? 'busy' : null
-      if (!closing.signal.aborted) await reportFailure(job, job.error, job.reason ?? undefined).catch(onError)
+      if (!closing.signal.aborted) {
+        await reportFailure(job, job.error, job.reason ?? undefined, { signal: closing.signal })
+          .catch((reportError: unknown) => {
+            if (!closing.signal.aborted) onError(reportError)
+          })
+      }
     } finally {
       await fetched?.cleanup?.().catch(onError)
       if (!isActive(job)) {

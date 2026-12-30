@@ -4,7 +4,7 @@
   ],
   "apple": {
     "modules": [
-      "AppIntentsModule"
+      "AppIntentsModule", "PhoneSceneModule"
     ],
     "podspecPath": "SquirmyAppIntents.podspec"
   }

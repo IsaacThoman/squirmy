@@ -8,6 +8,8 @@ version = '1.0.0'
 
 android {
   namespace 'com.squirmy.audio'
+  // The Media3 session creates a notification channel during the crossfade test.
+  testOptions.unitTests.includeAndroidResources = true
 }
 
 dependencies {
@@ -17,4 +19,6 @@ dependencies {
   implementation "androidx.media3:media3-session:$media3"
   implementation "androidx.media3:media3-database:$media3"
   testImplementation "junit:junit:4.13.2"
+  testImplementation "org.mockito:mockito-core:5.20.0"
+  testImplementation "org.robolectric:robolectric:4.16.1"
 }

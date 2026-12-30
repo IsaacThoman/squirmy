@@ -70,8 +70,14 @@ describe('SleepTimerChip', () => {
     expect(screen.getByRole('button', { name: 'Sleep timer, 58 minutes 59 seconds left' })).toBeInTheDocument()
   })
 
-  it('says what it waits for when the time left is not known', () => {
+  it('counts down the last playable song even with repeat one on', () => {
     renderWithApp(<SleepTimerChip player={player({ repeat: 'one', sleepTimer: { kind: 'queue' } })} />)
+    expect(screen.getByRole('button', { name: 'Sleep timer, 3 minutes 20 seconds left' })).toHaveTextContent('3:20')
+  })
+
+  it('names the album when repeat one leaves another playable song waiting', () => {
+    const next = { track: song, entry: { id: 'entry-2', trackId: song.id, albumId: song.album?.id ?? null, durationMs: 200_000, state: 'ready' as const } }
+    renderWithApp(<SleepTimerChip player={player({ queue: [next], repeat: 'one', sleepTimer: { kind: 'queue' } })} />)
     expect(screen.getByRole('button', { name: 'Sleep timer, end of album' })).toHaveTextContent('End of album')
   })
 })

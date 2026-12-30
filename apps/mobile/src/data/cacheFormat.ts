@@ -22,6 +22,8 @@ export type SavedQueries = { lists: string[]; pages: { hash: string; json: strin
 /** Turns a query's data into JSON. `dataSerialiser` makes one that remembers what it did. */
 export type DataSerialiser = (data: unknown) => string | undefined;
 
+type QuerySerialiser = (data: unknown, hash: string) => string | undefined;
+
 const plainJson: DataSerialiser = data => JSON.stringify(data);
 
 /**
@@ -51,10 +53,10 @@ const dataMark = '\u0000squirmy-data\u0000';
 const dataMarkJson = JSON.stringify(dataMark);
 
 /** One saved query: its key and state as JSON, with its data from `serialise`. */
-function queryJson(query: Omit<DehydratedQuery, 'dehydratedAt'>, serialise: DataSerialiser): string | undefined {
+function queryJson(query: Omit<DehydratedQuery, 'dehydratedAt'>, serialise: QuerySerialiser): string | undefined {
   const { data, ...state } = query.state;
   if (data === undefined) return JSON.stringify(query);
-  const dataJson = serialise(data);
+  const dataJson = serialise(data, query.queryHash);
   if (dataJson === undefined) return JSON.stringify(query);
   const json = JSON.stringify({ ...query, state: { data: dataMark, ...state } });
   // A function, so `$` in the data is not read as a replacement pattern.
@@ -67,7 +69,7 @@ function queryJson(query: Omit<DehydratedQuery, 'dehydratedAt'>, serialise: Data
  * read when its page opens. Each query is serialised on its own, so it can be measured, and read
  * back without one large `JSON.parse` holding the JS thread.
  */
-export function serialiseQueries(state: DehydratedState, limits: SaveLimits = saveLimits, serialise: DataSerialiser = plainJson): SavedQueries {
+export function serialiseQueries(state: DehydratedState, limits: SaveLimits = saveLimits, serialise: QuerySerialiser = plainJson): SavedQueries {
   const lists: string[] = [];
   const pages: SavedQueries['pages'] = [];
   for (const query of state.queries) {

@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
+import { useQueryClient } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { recentSearchesStorageKey } from '@squirmy/client-core';
-import type { User } from '@squirmy/contracts';
+import { queryKeys, type User } from '@squirmy/contracts';
 import { getCarPlayState, publishCarPlayState } from '../carplay/state';
+import { restoreCache, restorePages, saveCache } from '../data/cache';
+import { installPlayedOrdering, markPlayedOptimistically } from '../data/played';
 import { recentSearchesJson, saveRecentSearches } from '../data/recentSearches';
 import { track } from '../library-store/testRows';
 import { accountKey, type AccountChoice } from './accounts';
@@ -26,7 +29,11 @@ const keyB = accountKey(serverB.url, userB.id);
 
 const mocks = vi.hoisted(() => ({
   clearMusicMemory: vi.fn(async () => undefined),
+  clearMediaSuggestions: vi.fn(async () => undefined),
   clearCache: vi.fn(),
+  removeFile: vi.fn(),
+  removeAccountDownloads: vi.fn(async () => undefined),
+  removeStreamingCache: vi.fn(async () => undefined),
   logout: vi.fn(async () => undefined),
   deleteAccount: vi.fn(async () => undefined),
   unauthorized: [] as Array<() => void>,
@@ -36,7 +43,7 @@ const mocks = vi.hoisted(() => ({
   createUnvalidated: vi.fn(),
   accounts: [] as AccountChoice[],
   tokens: new Map<string, string | null>(),
-  initial: null as { server: Server | null; token: string | null; user: typeof userA | null } | null,
+  initial: null as { server: Server | null; token: string | null; user: typeof userA | null; currentKey?: string } | null,
 }));
 
 vi.mock('react-native', () => ({
@@ -46,7 +53,9 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('expo-constants', () => ({ default: {} }));
 vi.mock('../../modules/passkeys', () => ({ getPasskey: vi.fn() }));
-vi.mock('../../modules/app-intents', () => ({ default: { clearMusicMemory: mocks.clearMusicMemory } }));
+vi.mock('../../modules/app-intents', () => ({
+  default: { clearMusicMemory: mocks.clearMusicMemory, clearMediaSuggestions: mocks.clearMediaSuggestions },
+}));
 vi.mock('../../modules/audio-engine', () => ({ default: { clearCache: mocks.clearCache } }));
 vi.mock('../inlineFeedback', () => ({ announce: vi.fn() }));
 vi.mock('../data/handoff', () => ({ clearHandoffs: vi.fn() }));
@@ -54,6 +63,9 @@ vi.mock('../data/prefetchQueue', () => ({ clearPrefetchQueue: vi.fn() }));
 vi.mock('expo-sqlite/localStorage/install', () => ({}));
 vi.mock('expo-sqlite/kv-store', () => ({ default: {} }));
 vi.mock('../library-store/database', () => ({ removeLibrary: vi.fn() }));
+vi.mock('../downloads/database', () => ({ removeAccountDownloads: mocks.removeAccountDownloads }));
+vi.mock('../downloads/files', () => ({ downloadFiles: () => ({ remove: mocks.removeFile }) }));
+vi.mock('../streamingCache/database', () => ({ removeStreamingCache: mocks.removeStreamingCache }));
 vi.mock('../data/cache', () => ({
   cacheMaxAgeMs: 60_000,
   detailMemoryMs: 60_000,
@@ -61,7 +73,7 @@ vi.mock('../data/cache', () => ({
   restoreCache: vi.fn(async () => undefined),
   restorePages: vi.fn(async () => undefined),
   removeCache: vi.fn(),
-  saveCache: () => ({ flush: vi.fn(), stop: vi.fn() }),
+  saveCache: vi.fn(() => ({ flush: vi.fn(), stop: vi.fn() })),
 }));
 vi.mock('@squirmy/client-core', async original => {
   const makeClient = ({ onUnauthorized }: { onUnauthorized?: () => void }) => {
@@ -99,7 +111,11 @@ vi.mock('./storage', () => ({
     subscribe: () => () => undefined,
     getSnapshot: () => mocks.accounts,
     follow: vi.fn(),
-    load: async () => mocks.initial!,
+    load: async ({ onCurrent }: { onCurrent?: (key: string) => void }) => {
+      const { currentKey, ...stored } = mocks.initial!;
+      if (currentKey) onCurrent?.(currentKey);
+      return stored;
+    },
     account: (key: string) => mocks.accounts.find(a => a.key === key),
     token: (key: string) => mocks.tokens.get(key) ?? null,
     signOut: (key: string) => { mocks.tokens.set(key, null); },
@@ -121,7 +137,10 @@ beforeEach(() => {
     removeItem: (key: string) => { storage.delete(key); },
   });
   mocks.clearMusicMemory.mockClear();
+  mocks.clearMediaSuggestions.mockClear();
   mocks.clearCache.mockClear();
+  mocks.removeAccountDownloads.mockClear();
+  mocks.removeStreamingCache.mockClear();
   mocks.logout.mockClear();
   mocks.unauthorized = [];
   mocks.loginExternal.mockReset();
@@ -129,6 +148,8 @@ beforeEach(() => {
   mocks.createValidated.mockClear();
   mocks.createUnvalidated.mockClear();
   mocks.deleteAccount.mockClear();
+  vi.mocked(restorePages).mockClear();
+  vi.mocked(saveCache).mockClear();
   mocks.accounts = [
     { id: 'acc-a', key: keyA, server: serverA, user: userA, usedAt: 2, current: true, signedIn: true },
     { id: 'acc-b', key: keyB, server: serverB, user: userB, usedAt: 1, current: false, signedIn: true },
@@ -142,6 +163,47 @@ afterEach(() => {
 });
 
 describe('AccountProvider', () => {
+  it.each(['before', 'after'])('discards lists loaded %s Keychain reports a missing token', async timing => {
+    mocks.initial = { currentKey: keyA, server: serverA, token: null, user: null };
+    mocks.tokens.delete(keyA);
+    const read = Promise.withResolvers<void>();
+    vi.mocked(restoreCache).mockImplementationOnce(async (client, key) => {
+      if (timing === 'after') await read.promise;
+      client.setQueryData(['home'], { profile: key });
+    });
+    const view = renderHook(() => ({ account: useAccount(), client: useQueryClient() }), { wrapper: AccountProvider });
+    try {
+      if (timing === 'after') {
+        await act(async () => {});
+        expect(view.result.current.account.state.status).toBe('restoring');
+        await act(async () => read.resolve());
+      }
+      await waitFor(() => expect(view.result.current.account.state.status).toBe('signIn'));
+      act(() => view.result.current.account.addAccount());
+      await act(async () => { await view.result.current.account.switchTo(keyB); });
+      expect(view.result.current.account.state).toMatchObject({ status: 'signedIn', user: userB });
+      expect(view.result.current.client.getQueryData(['home'])).toBeUndefined();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('keeps the lists read alongside a valid Keychain token without loading them twice', async () => {
+    mocks.initial = { currentKey: keyA, server: serverA, token: 'token-a', user: userA };
+    vi.mocked(restoreCache).mockClear().mockImplementationOnce(async (client, key) => {
+      client.setQueryData(['home'], { profile: key });
+    });
+    const view = renderHook(() => ({ account: useAccount(), client: useQueryClient() }), { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.account.state.status).toBe('signedIn'));
+      expect(restoreCache).toHaveBeenCalledOnce();
+      expect(view.result.current.client.getQueryData(['home'])).toEqual({ profile: keyA });
+    } finally {
+      view.result.current.client.clear();
+      view.unmount();
+    }
+  });
+
   it.each(['plex', 'jellyfin', 'emby', 'subsonic'] as const)('shortens stalled %s reads only in CarPlay and preserves edits', async kind => {
     const server: Server = { ...serverA, protocol: kind, external: {
       kind, serverId: 'srv', userId: 'listener', username: 'alice', deviceId: 'd1', extensions: ['formPost'],
@@ -189,7 +251,10 @@ describe('AccountProvider', () => {
     }
   });
 
-  it.each(['cancel', 'back', 'success'])('isolates an Add Account sheet through %s', async outcome => {
+  it.each(['cancel', 'back', 'change server', 'success', 'reauthentication'])('isolates an Add Account sheet through %s', async outcome => {
+    const sameProfile = outcome === 'reauthentication';
+    const user = sameProfile ? userA : userB;
+    const token = sameProfile ? 'renewed-token-a' : 'token-b';
     const close = vi.fn();
     const result = Promise.withResolvers<{ user: User; token: string }>();
     mocks.login.mockReturnValueOnce(result.promise);
@@ -201,22 +266,22 @@ describe('AccountProvider', () => {
     const view = renderHook(useAccount, { wrapper: ({ children }) => <AccountProvider><Sheet>{children}</Sheet></AccountProvider> });
     try {
       await waitFor(() => expect(view.result.current?.state.status).toBe('connect'));
-      act(() => view.result.current.connect(serverB));
+      act(() => view.result.current.connect(sameProfile ? serverA : serverB));
       expect(parent!.state).toMatchObject({ status: 'signedIn', token: 'token-a' });
-      const attempt = view.result.current.signIn('bob', 'secret');
+      const attempt = view.result.current.signIn(user.username, 'secret');
       await waitFor(() => expect(mocks.login).toHaveBeenCalled());
       if (outcome === 'cancel') act(() => view.result.current.cancelAdd?.());
-      if (outcome === 'back') act(() => {
-        view.result.current.cancelLogin();
-        view.result.current.addAccount();
-      });
+      if (outcome === 'back') act(() => view.result.current.cancelLogin());
+      if (outcome === 'change server') act(() => view.result.current.addAccount());
       await act(async () => {
-        result.resolve({ user: userB, token: 'token-b' });
+        result.resolve({ user, token });
         await attempt;
       });
       expect(close).toHaveBeenCalledTimes(outcome === 'cancel' ? 1 : 0);
-      expect(parent!.state).toMatchObject({ status: 'signedIn', token: outcome === 'success' ? 'token-b' : 'token-a' });
-      expect(mocks.clearMusicMemory).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 0);
+      const completed = outcome === 'success' || sameProfile;
+      expect(parent!.state).toMatchObject({ status: 'signedIn', token: completed ? token : 'token-a' });
+      expect(mocks.clearMusicMemory).toHaveBeenCalledTimes(completed ? 1 : 0);
+      expect(mocks.clearMediaSuggestions).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 0);
     } finally {
       view.unmount();
     }
@@ -257,6 +322,8 @@ describe('AccountProvider', () => {
       const request = { currentPassword: 'secret' };
       mocks.deleteAccount.mockRejectedValueOnce(new Error('refused'));
       await act(async () => { await expect(view.result.current.deleteAccount(request)).rejects.toThrow('refused'); });
+      expect(mocks.removeAccountDownloads).not.toHaveBeenCalled();
+      expect(mocks.removeStreamingCache).not.toHaveBeenCalled();
       expect(recentSearchesJson(keyA)).toContain('Song a');
       expect(localStorage.getItem(recentSearchesStorageKey(keyA))).toContain('Song a');
 
@@ -334,6 +401,12 @@ describe('AccountProvider', () => {
       expect(fetch).toHaveBeenCalledWith(serverA.url + '/Sessions/Logout', expect.objectContaining({ method: 'POST' }));
       await view.result.current.signIn('alice', 'password');
       expect(mocks.loginExternal.mock.calls[0]![1].deviceId).not.toBe(mocks.loginExternal.mock.calls[1]![1].deviceId);
+
+      fetch.mockClear();
+      const late = view.result.current.signIn('alice', 'password');
+      act(() => view.result.current.addAccount());
+      expect(await late).toBeUndefined();
+      expect(fetch).toHaveBeenCalledWith(serverA.url + '/Sessions/Logout', expect.objectContaining({ method: 'POST' }));
     } finally {
       view.unmount();
     }
@@ -371,6 +444,24 @@ describe('AccountProvider', () => {
     }
   });
 
+  it('clears donated Siri media when switching directly between signed-in accounts', async () => {
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('signedIn'));
+      await act(async () => { await view.result.current.switchTo(keyA); });
+      expect(mocks.clearMediaSuggestions).not.toHaveBeenCalled();
+
+      await act(async () => { await view.result.current.switchTo(keyB); });
+      expect(view.result.current.state).toMatchObject({ status: 'signedIn', user: { id: userB.id } });
+      expect(mocks.clearMediaSuggestions).toHaveBeenCalledTimes(1);
+
+      act(() => view.result.current.forget(keyA));
+      expect(mocks.clearMediaSuggestions).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('clears Siri MusicMemory on sign-out, account switch, deletion and removal, and clears native cache on account removal', async () => {
     const view = renderHook(useAccount, { wrapper: AccountProvider });
     try {
@@ -394,12 +485,36 @@ describe('AccountProvider', () => {
     }
   });
 
-  it('clears native playback cache and Siri MusicMemory when deleting the active account', async () => {
+  it.each(['signedIn', 'pending'])('removes only the deleted account’s cache after its final writes (%s)', async status => {
+    if (status === 'pending') mocks.initial!.user = { ...userA, role: 'pending' };
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe(status));
+      const stop = vi.fn();
+      await act(async () => { await view.result.current.deleteAccount({ currentPassword: 'secret' }, stop); });
+      expect(stop).toHaveBeenCalledBefore(mocks.removeAccountDownloads);
+      expect(stop).toHaveBeenCalledBefore(mocks.removeStreamingCache);
+      expect(mocks.removeAccountDownloads).toHaveBeenCalledExactlyOnceWith(keyA, mocks.removeFile);
+      expect(mocks.removeStreamingCache).toHaveBeenCalledExactlyOnceWith(keyA);
+      expect(mocks.clearCache).toHaveBeenCalledWith(`${keyA}:`);
+      expect(mocks.clearMusicMemory).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('keeps the new account open when deletion of the previous account finishes late', async () => {
+    const done = Promise.withResolvers<undefined>();
+    mocks.deleteAccount.mockReturnValueOnce(done.promise);
     const view = renderHook(useAccount, { wrapper: AccountProvider });
     try {
       await waitFor(() => expect(view.result.current.state.status).toBe('signedIn'));
-      await act(async () => { await view.result.current.deleteAccount({ currentPassword: 'secret' }); });
-      expect(mocks.clearCache).toHaveBeenCalledWith(`${keyA}:`);
+      const deleting = view.result.current.deleteAccount({ currentPassword: 'secret' });
+      await act(async () => { await view.result.current.switchTo(keyB); });
+      await act(async () => { done.resolve(undefined); await deleting; });
+      expect(mocks.removeAccountDownloads).toHaveBeenCalledExactlyOnceWith(keyA, mocks.removeFile);
+      expect(mocks.removeStreamingCache).toHaveBeenCalledExactlyOnceWith(keyA);
+      expect(view.result.current.state).toMatchObject({ status: 'signedIn', token: 'token-b' });
       expect(mocks.clearMusicMemory).toHaveBeenCalledTimes(1);
     } finally {
       view.unmount();
@@ -421,6 +536,53 @@ describe('AccountProvider', () => {
       const res = await view.result.current.signIn('alice', 'secret');
       expect(res).toEqual({ twoFactor: 'tok-123' });
     } finally {
+      view.unmount();
+    }
+  });
+
+  it('resumes saving and reading offline pages after signing back into the same profile', async () => {
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('signedIn'));
+      const savers = vi.mocked(saveCache).mock.results;
+      expect(savers).toHaveLength(1);
+      expect(restorePages).toHaveBeenCalledExactlyOnceWith(expect.anything(), keyA);
+
+      // A queued list read resolves immediately, so React can batch both actions into one render.
+      await act(async () => { await view.result.current.activate(serverA, 'renewed-token-a', userA); });
+      expect(view.result.current.state).toMatchObject({ status: 'signedIn', token: 'renewed-token-a', user: userA });
+      expect(savers[0]!.value.flush).toHaveBeenCalledTimes(1);
+      expect(savers[0]!.value.stop).toHaveBeenCalled();
+      expect(savers).toHaveLength(2);
+      expect(saveCache).toHaveBeenLastCalledWith(expect.anything(), keyA);
+      expect(restorePages).toHaveBeenCalledTimes(2);
+      expect(restorePages).toHaveBeenLastCalledWith(expect.anything(), keyA);
+
+      act(() => view.result.current.signOut());
+      expect(savers[1]!.value.flush).toHaveBeenCalledTimes(1);
+      expect(savers[1]!.value.stop).toHaveBeenCalled();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('keeps pending plays from the old account out of the next account’s Home', async () => {
+    const view = renderHook(() => ({ account: useAccount(), client: useQueryClient() }), { wrapper: AccountProvider });
+    const { client } = view.result.current;
+    try {
+      await waitFor(() => expect(view.result.current.account.state.status).toBe('signedIn'));
+      installPlayedOrdering(client);
+      const settle = markPlayedOptimistically(client, { type: 'liked', id: null, title: 'Liked Songs' })!;
+      await act(async () => { await view.result.current.account.switchTo(keyB); });
+      expect(view.result.current.account.state).toMatchObject({ status: 'signedIn', user: userB });
+
+      const home = { sections: [] };
+      await client.fetchQuery({ queryKey: queryKeys.home(), queryFn: async () => home });
+      expect(client.getQueryData(queryKeys.home())).toEqual(home);
+      settle(false);
+      expect(client.getQueryState(queryKeys.home())?.isInvalidated).toBe(false);
+    } finally {
+      client.clear();
       view.unmount();
     }
   });

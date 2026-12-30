@@ -3,8 +3,10 @@ import Storage from 'expo-sqlite/kv-store';
 import { AppState } from 'react-native';
 import { getCarPlayState, subscribeCarPlay } from '../carplay/state';
 import { libraryStoreOf } from '../library-store/registry';
+import { confirmedTrackData } from './changes';
 import { firstPagesOnly, isDetailKey, keptPages, type SavedPage } from './cacheBudget';
 import { dataSerialiser, decodeSaved, encodeSaved, hydrateSaved, saveLimits, serialiseQueries, withSavedParts, type SavedQueries } from './cacheFormat';
+import { confirmedState } from './confirmed';
 
 /** How long a saved library stays usable; list queries keep their data at least this long. */
 export const cacheMaxAgeMs = 7 * 24 * 3600_000;
@@ -43,7 +45,7 @@ const shouldDehydrateQuery = (query: Query) => query.state.status === 'success' 
 type SavedPages = {
   buster: string;
   index: Map<string, SavedPage>;
-  /** When the data last written of each page arrived, so a save writes only pages whose data changed. */
+  /** The fetch time of each saved page, cleared on the next data write even if it keeps that time. */
   written: Map<string, number>;
 };
 
@@ -57,12 +59,22 @@ let removals = 0;
 let stopOnDemand: (() => void) | null = null;
 /** Serializes cache persistence batches so saves, forgets and removals do not contend with reads. */
 let writeQueue: Promise<void> = Promise.resolve();
+/** A switch back can read its own queued lists without holding the splash screen for disk writes. */
+type QueuedLists = { buster: string; value: string | null };
+const queuedLists = new Map<string, QueuedLists>();
 /** Max kv-store writes/deletes in flight together per chunk. */
 const ioBatchSize = 8;
 
-function enqueueWrite(task: () => Promise<void>): Promise<void> {
+function enqueueWrite(task: () => Promise<void>, lists?: QueuedLists): Promise<void> {
   const next = writeQueue.then(task, task);
   writeQueue = next.catch(() => undefined);
+  if (lists) {
+    queuedLists.set(lists.buster, lists);
+    void writeQueue.then(() => {
+      // A newer flush or removal may already have replaced this one.
+      if (queuedLists.get(lists.buster) === lists) queuedLists.delete(lists.buster);
+    });
+  }
   return next;
 }
 
@@ -70,10 +82,11 @@ function enqueueWrite(task: () => Promise<void>): Promise<void> {
 async function readLists(buster: string): Promise<string[]> {
   const key = listsKey(buster);
   // The async API of the store behind `localStorage`: the read runs off the JS thread.
-  const value = await Storage.getItemAsync(key);
+  const queued = queuedLists.get(buster);
+  const value = queued ? queued.value : await Storage.getItemAsync(key);
   if (!value) return [];
   const lines = decodeSaved(value, buster, Date.now(), cacheMaxAgeMs);
-  if (!lines) void Storage.removeItemAsync(key).catch(() => undefined);
+  if (!lines && !queued) void Storage.removeItemAsync(key).catch(() => undefined);
   return lines ?? [];
 }
 
@@ -81,9 +94,12 @@ async function readLists(buster: string): Promise<string[]> {
  * Fills `queryClient` with the saved lists when they belong to `buster`: what the first
  * screen shows. Never rejects, since the splash screen waits for it.
  */
-export async function restoreCache(queryClient: QueryClient, buster: string): Promise<void> {
+export async function restoreCache(queryClient: QueryClient, buster: string, cancelled?: () => boolean): Promise<void> {
   try {
-    for (const line of await readLists(buster)) hydrateSaved(queryClient, line);
+    const lists = await readLists(buster);
+    // Back can abandon a login and open another account while SQLite is reading.
+    if (cancelled?.()) return;
+    for (const line of lists) hydrateSaved(queryClient, line);
   } catch {
     // Nothing saved can be read: the screens load as they do on a first launch.
   }
@@ -91,6 +107,8 @@ export async function restoreCache(queryClient: QueryClient, buster: string): Pr
 
 /** The saved page index for `buster`, or an empty one when there is none (or it is another account's). */
 async function readIndex(buster: string): Promise<Map<string, SavedPage>> {
+  // Switching straight back can race the previous session's final flush.
+  await writeQueue;
   const value = await Storage.getItemAsync(indexKey(buster));
   const index = new Map<string, SavedPage>();
   if (!value) return index;
@@ -126,6 +144,12 @@ export function restorePages(queryClient: QueryClient, buster: string): Promise<
       else if (query.state.dataUpdatedAt === 0) addSavedParts(query, pages);
     }
     stopOnDemand = queryClient.getQueryCache().subscribe(event => {
+      // A heart or availability patch keeps the original fetch time. A successful data
+      // write still dirties that one page, even when its timestamp hasn't changed.
+      if (event.type === 'updated' && event.action.type === 'success') {
+        pages.written.delete(event.query.queryHash);
+        return;
+      }
       if (event.type !== 'added' || !pages.index.has(event.query.queryHash)) return;
       if (event.query.state.data === undefined) readPage(queryClient, pages, event.query.queryHash);
       // Made with the library store's page, which has no time: the saved answer adds what the store does not keep.
@@ -206,7 +230,8 @@ export function saveCache(queryClient: QueryClient, buster: string): CacheSaver 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   // Remembers each query's JSON while its data stays the same object: a save serialises what changed.
-  const serialise = dataSerialiser();
+  const json = dataSerialiser();
+  const serialise = (data: unknown, hash: string) => json(confirmedTrackData(queryClient.getQueryCache().get(hash), data));
   // Skips rewriting the lists blob when only detail pages changed since the last write.
   let lastListsWrite: { payload: string; timestamp: number } | undefined;
   /** `withPages` false leaves the saved pages: their index is not read yet. */
@@ -229,7 +254,8 @@ export function saveCache(queryClient: QueryClient, buster: string): CacheSaver 
       }
       return true;
     };
-    const { lists, pages } = serialiseQueries(firstPagesOnly(dehydrate(queryClient, { shouldDehydrateQuery: saving })), saveLimits, serialise);
+    const state = confirmedState(queryClient, dehydrate(queryClient, { shouldDehydrateQuery: saving }));
+    const { lists, pages } = serialiseQueries(firstPagesOnly(state), saveLimits, serialise);
     const listsPayload = lists.join('\n');
     const listsChanged = listsPayload !== lastListsWrite?.payload || timestamp - lastListsWrite.timestamp >= cacheMaxAgeMs;
     const writingLists = listsChanged ? { payload: listsPayload, timestamp } : undefined;
@@ -246,8 +272,8 @@ export function saveCache(queryClient: QueryClient, buster: string): CacheSaver 
           throw error;
         }
       }
-      if (account && plan) await commitPageWrite(account, plan);
-    });
+      if (plan) await commitPageWrite(buster, plan);
+    }, encodedLists ? { buster, value: encodedLists } : undefined);
   };
   const save = () => {
     clearTimeout(timer);
@@ -296,8 +322,10 @@ function emptiedPages(queryClient: QueryClient): Set<string> {
 }
 
 type PageWritePlan = {
-  changed: { hash: string; json: string }[];
-  dropped: string[];
+  changed: readonly { hash: string; json: string }[];
+  dropped: readonly string[];
+  /** Snapshot before later saves or drops change the same account's in-memory index. */
+  index: string;
 };
 
 function serializeIndex(account: SavedPages): string {
@@ -326,13 +354,15 @@ function planPageWrite(account: SavedPages, pages: SavedQueries['pages'], emptie
   for (const hash of dropped) account.written.delete(hash);
   account.index = new Map(kept.map(page => [page.hash, page]));
   if (!indexChanged) return null;
-  return { changed, dropped };
+  return { changed, dropped, index: serializeIndex(account) };
 }
 
-async function commitPageWrite(account: SavedPages, plan: PageWritePlan): Promise<void> {
-  if (plan.changed.length) await setAll(plan.changed.map(page => [pageKey(account.buster, page.hash), page.json]));
-  if (plan.dropped.length) await removeAll(plan.dropped.map(hash => pageKey(account.buster, hash)));
-  if (saved === account) await Storage.setItemAsync(indexKey(account.buster), serializeIndex(account));
+// A switch detaches the reader immediately. Queued writes still own their account's pages
+// and index, and an explicit account removal is ordered after them on the same queue.
+async function commitPageWrite(buster: string, plan: PageWritePlan): Promise<void> {
+  if (plan.changed.length) await setAll(plan.changed.map(page => [pageKey(buster, page.hash), page.json]));
+  if (plan.dropped.length) await removeAll(plan.dropped.map(hash => pageKey(buster, hash)));
+  await Storage.setItemAsync(indexKey(buster), plan.index);
 }
 
 /**
@@ -360,11 +390,8 @@ function dropSavedHashes(account: SavedPages, gone: readonly string[]): void {
     account.index.delete(hash);
     account.written.delete(hash);
   }
-  const keys = gone.map(hash => pageKey(account.buster, hash));
-  void enqueueWrite(async () => {
-    await removeAll(keys);
-    if (saved === account) await Storage.setItemAsync(indexKey(account.buster), serializeIndex(account));
-  }).catch(() => undefined);
+  const plan = { changed: [], dropped: gone, index: serializeIndex(account) };
+  void enqueueWrite(() => commitPageWrite(account.buster, plan)).catch(() => undefined);
 }
 
 /**
@@ -399,6 +426,12 @@ export function forgetSavedPages(matches: (queryKey: readonly unknown[]) => bool
   dropSavedHashes(account, gone);
 }
 
+/** A switch releases the shared client before React renders the next account. */
+export function cacheLifetime(): () => boolean {
+  const generation = removals;
+  return () => generation === removals;
+}
+
 /** Pages still being read are dropped: the queries are about to be cleared for another account. */
 export function stopRestoring(): void {
   removals += 1;
@@ -414,5 +447,5 @@ export function removeCache(buster: string): void {
     await removeAll([listsKey(buster), oldPagesKey(buster), indexKey(buster)]);
     const keys = await Storage.getAllKeysAsync();
     await removeAll(keys.filter(key => key.startsWith(pagePrefix(buster))));
-  }).catch(() => undefined);
+  }, { buster, value: null }).catch(() => undefined);
 }
