@@ -69,6 +69,7 @@ export_options_path="$signing_dir/ExportOptions.plist"
 plistbuddy="${PLISTBUDDY:-/usr/libexec/PlistBuddy}"
 
 archive_log="$signing_dir/archive.log"
+export_log="$signing_dir/export.log"
 profile_folder="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 started="$signing_dir/started"
 touch "$started"
@@ -78,6 +79,9 @@ archive_sec=0
 profile_fetch_sec=""
 archive_retry_sec=""
 export_sec=""
+export_retry_sec=""
+export_status=0
+export_tee_status=0
 
 log_timing() {
   local status=$1 total_sec=$((SECONDS - script_start))
@@ -91,9 +95,90 @@ log_timing() {
   if [[ -n "$export_sec" ]]; then
     line="$line export=${export_sec}s"
   fi
+  if [[ -n "$export_retry_sec" ]]; then
+    line="$line export_retry=${export_retry_sec}s"
+  fi
   line="$line total=${total_sec}s"
   echo "$line"
   echo "::notice::$line"
+}
+
+export_archive() {
+  local pipe_status=()
+  rm -f "$export_log"
+  if xcodebuild \
+    -exportArchive \
+    -archivePath "$archive_path" \
+    -exportOptionsPlist "$export_options_path" \
+    "${authentication[@]}" 2>&1 | tee "$export_log"; then
+    pipe_status=("${PIPESTATUS[@]}")
+  else
+    pipe_status=("${PIPESTATUS[@]}")
+  fi
+  export_status="${pipe_status[0]:-1}"
+  export_tee_status="${pipe_status[1]:-1}"
+  [[ "$export_status" -eq 0 && "$export_tee_status" -eq 0 ]]
+}
+
+# Fail-closed check for a transient iOS pre-upload provisioning drop during -exportArchive.
+# Retries are allowed only when the captured export log is small, NUL-free, complete, and
+# contains nothing beyond at most one standard IDEDistribution log-bundle announcement,
+# one lost network connection, one EXPORT FAILED banner, and one paired missing iOS App
+# Store provisioning profile diagnostic (in any stdout/stderr order).
+can_retry_transient_ios_export_failure() {
+  local line bundle_notice_count=0 network_lost_count=0 export_failed_count=0
+  local missing_count=0 couldnt_find_count=0 missing_id="" couldnt_find_id=""
+  local ws_re bundle_re no_profiles_re couldnt_find_re
+
+  [[ "$platform" == "iOS" ]] || return 1
+  [[ "$export_status" -ge 1 && "$export_status" -le 125 && "$export_tee_status" -eq 0 ]] || return 1
+  [[ -d "$archive_path" && -f "$archive_path/Info.plist" ]] || return 1
+  (( SECONDS - script_start < 2400 )) || return 1
+  [[ -f "$export_log" && -r "$export_log" && -s "$export_log" ]] || return 1
+  # Reject NUL bytes and logs >= 8192 bytes before line-by-line inspection.
+  if LC_ALL=C IFS= read -r -n 8192 -d '' line < "$export_log"; then
+    return 1
+  fi
+
+  ws_re='^[[:space:]]*$'
+  bundle_re='^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?([+-][0-9]{4})? xcodebuild\[[0-9]+:[0-9a-fA-Fx]+\] \[MT\] IDEDistribution: -\[IDEDistributionLogging _createLoggingBundleAtPath:\]: Created bundle at path ("[^"[:cntrl:]]+\.xcdistributionlogs"|'\''[^'\''[:cntrl:]]+\.xcdistributionlogs'\'')\.$'
+  no_profiles_re="^error: exportArchive No profiles for '([A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+)' were found$"
+  couldnt_find_re="^  Xcode couldn't find any iOS App Store provisioning profiles matching '([A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+)'\.$"
+
+  while true; do
+    if IFS= read -r line; then
+      :
+    elif [[ -n "$line" ]]; then
+      # Unterminated trailing line indicates a truncated log; fail closed.
+      return 1
+    else
+      break
+    fi
+
+    line="${line%$'\r'}"
+    if [[ "$line" =~ $ws_re ]]; then
+      continue
+    elif [[ "$line" == "error: exportArchive The network connection was lost." ]]; then
+      network_lost_count=$((network_lost_count + 1))
+    elif [[ "$line" == "** EXPORT FAILED **" ]]; then
+      export_failed_count=$((export_failed_count + 1))
+    elif [[ "$line" =~ $no_profiles_re ]]; then
+      missing_count=$((missing_count + 1))
+      missing_id="${BASH_REMATCH[1]}"
+    elif [[ "$line" =~ $couldnt_find_re ]]; then
+      couldnt_find_count=$((couldnt_find_count + 1))
+      couldnt_find_id="${BASH_REMATCH[1]}"
+    elif [[ "$line" =~ $bundle_re ]]; then
+      bundle_notice_count=$((bundle_notice_count + 1))
+    else
+      return 1
+    fi
+  done < "$export_log"
+
+  [[ "$bundle_notice_count" -le 1 ]] || return 1
+  [[ "$network_lost_count" -eq 1 ]] || return 1
+  [[ "$export_failed_count" -eq 1 ]] || return 1
+  [[ "$missing_count" -eq 1 && "$couldnt_find_count" -eq 1 && "$missing_id" == "$couldnt_find_id" ]]
 }
 
 archive() {
@@ -164,15 +249,24 @@ describe_profiles
 "$plistbuddy" -c 'Add :manageAppVersionAndBuildNumber bool false' "$export_options_path"
 
 export_start=$SECONDS
-if ! xcodebuild \
-  -exportArchive \
-  -archivePath "$archive_path" \
-  -exportOptionsPlist "$export_options_path" \
-  "${authentication[@]}"; then
+if ! export_archive; then
   export_sec=$((SECONDS - export_start))
   describe_profiles
-  log_timing export-failed
-  exit 1
+  if ! can_retry_transient_ios_export_failure; then
+    log_timing export-failed
+    exit 1
+  fi
+  echo "Export failed during pre-upload iOS provisioning after a lost network connection; retrying export once with the existing archive."
+  sleep 15
+  export_retry_start=$SECONDS
+  if ! export_archive; then
+    export_retry_sec=$((SECONDS - export_retry_start))
+    describe_profiles
+    log_timing export-retry-failed
+    exit 1
+  fi
+  export_retry_sec=$((SECONDS - export_retry_start))
+else
+  export_sec=$((SECONDS - export_start))
 fi
-export_sec=$((SECONDS - export_start))
 log_timing success

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { JamCommandRequest } from './jam.js'
 import { PlaybackDescriptor } from './playback.js'
 import { CommandEnvelope, JamCommand, QueueEntry, QueueEntryRef, ServerEvent, SessionCommand, SessionHelloAck, SessionState, SignalReport, VisualizerSync } from './session.js'
 
@@ -38,9 +39,14 @@ describe('signal path', () => {
     expect(legacy.signal).toBeUndefined()
     expect(legacy.supportsIfPlayback).toBeUndefined()
     expect(SessionHelloAck.parse({ ...hello, supportsIfPlayback: true }).supportsPlaybackRevision).toBeUndefined()
+    expect(legacy.supportsLastPlaybackCommandId).toBeUndefined()
     expect(legacy.supportsSleepTimerRevision).toBeUndefined()
+    expect(legacy.supportsPausedCommand).toBeUndefined()
     expect(legacy.restartedFromAnchorAt).toBeUndefined()
-    const guards = { supportsIfPlayback: true, supportsPlaybackRevision: true, supportsSleepTimerRevision: true }
+    const guards = {
+      supportsIfPlayback: true, supportsPlaybackRevision: true, supportsLastPlaybackCommandId: true, supportsSleepTimerRevision: true,
+      supportsPausedCommand: true,
+    }
     const updated = { ...hello, signal: { ...report, deviceId: 'tv' }, ...guards, restartedFromAnchorAt: 0 }
     expect(SessionHelloAck.parse(updated)).toMatchObject({ signal: { deviceId: 'tv' }, ...guards, restartedFromAnchorAt: 0 })
   })
@@ -82,10 +88,18 @@ describe('sleep timer revision contract', () => {
 
   it('validates optional playbackRevision on SessionState and ifPlayback.revision on CommandEnvelope', () => {
     expect(SessionState.parse(baseState).playbackRevision).toBeUndefined()
-    expect(SessionState.parse({ ...baseState, playbackRevision: 'play-1' }).playbackRevision).toBe('play-1')
-    expect(SessionState.parse({ ...baseState, playbackRevision: 'p'.repeat(64) }).playbackRevision).toBe('p'.repeat(64))
+    expect(SessionState.parse(baseState).lastPlaybackCommandId).toBeUndefined()
+    expect(SessionState.parse({ ...baseState, playbackRevision: 'play-1', lastPlaybackCommandId: 'cmd-1' })).toMatchObject({
+      playbackRevision: 'play-1', lastPlaybackCommandId: 'cmd-1',
+    })
+    expect(SessionState.parse({ ...baseState, playbackRevision: 'p'.repeat(64), lastPlaybackCommandId: 'c'.repeat(64) })).toMatchObject({
+      playbackRevision: 'p'.repeat(64), lastPlaybackCommandId: 'c'.repeat(64),
+    })
     expect(SessionState.safeParse({ ...baseState, playbackRevision: '' }).success).toBe(false)
     expect(SessionState.safeParse({ ...baseState, playbackRevision: 'p'.repeat(65) }).success).toBe(false)
+    for (const lastPlaybackCommandId of ['', 'c'.repeat(65), null]) {
+      expect(SessionState.safeParse({ ...baseState, lastPlaybackCommandId }).success).toBe(false)
+    }
 
     const base = { commandId: 'cmd-1', command: { type: 'pause' as const }, ifPlayback: { activeDeviceId: null, entryId: null } }
     expect(CommandEnvelope.parse(base).ifPlayback?.revision).toBeUndefined()
@@ -118,6 +132,69 @@ describe('sleep timer deadlines', () => {
     for (const endsAt of [NaN, Infinity, -1, null, 'soon']) {
       expect(SessionCommand.safeParse({ ...request, timer: { ...timer, endsAt } }).success).toBe(false)
     }
+  })
+})
+
+describe('paused command replay contract', () => {
+  const track = { trackId: id, durationMs: 180_000 }
+  const guard = { activeDeviceId: 'watch', entryId: 'e1', trackId: id, playing: false, revision: 'rev-1' }
+
+  it('accepts paused: true only on allowed playback commands with full ifPlayback guards', () => {
+    const allowed = [
+      { command: { type: 'next' as const }, ifPlayback: guard },
+      { command: { type: 'previous' as const, restart: false }, ifPlayback: guard },
+      { command: { type: 'playTracks' as const, tracks: [track], seed: 1, playHere: true as const }, ifPlayback: { activeDeviceId: null, entryId: null, playing: false, revision: null } },
+      { command: { type: 'playQueueEntry' as const, entryId: 'e2', playHere: true as const }, ifPlayback: { ...guard, activeDeviceId: null } },
+      { command: { type: 'seek' as const, positionMs: 15_000 }, ifPlayback: { ...guard, playing: true } },
+      { command: { type: 'trackEnded' as const, entryId: 'e1' }, ifPlayback: guard },
+    ]
+    for (const item of allowed) {
+      const parsed = CommandEnvelope.parse({ commandId: 'cmd-1', paused: true, ...item })
+      expect(parsed.paused).toBe(true)
+    }
+
+    // Non-literal values are rejected.
+    for (const paused of [false, null, 'true', 1]) {
+      expect(CommandEnvelope.safeParse({ commandId: 'cmd-1', command: { type: 'next' }, ifPlayback: guard, paused }).success).toBe(false)
+    }
+
+    // Missing or incomplete ifPlayback is rejected.
+    expect(CommandEnvelope.safeParse({ commandId: 'cmd-1', command: { type: 'next' }, paused: true }).success).toBe(false)
+    expect(CommandEnvelope.safeParse({ commandId: 'cmd-1', command: { type: 'next' }, paused: true, ifPlayback: { activeDeviceId: null, entryId: 'e1', trackId: id, revision: 'rev-1' } }).success).toBe(false)
+    expect(CommandEnvelope.safeParse({ commandId: 'cmd-1', command: { type: 'next' }, paused: true, ifPlayback: { activeDeviceId: null, entryId: 'e1', trackId: id, playing: false } }).success).toBe(false)
+    expect(CommandEnvelope.safeParse({ commandId: 'cmd-1', command: { type: 'next' }, paused: true, ifPlayback: { activeDeviceId: null, entryId: 'e1', playing: false, revision: 'rev-1' } }).success).toBe(false)
+    // trackEnded must match the guarded entryId.
+    expect(CommandEnvelope.safeParse({
+      commandId: 'cmd-1', command: { type: 'trackEnded', entryId: 'e2' }, paused: true, ifPlayback: guard,
+    }).success).toBe(false)
+  })
+
+  it('rejects paused: true on unsupported commands and never exposes it on guest jam requests', () => {
+    const unsupported = [
+      { type: 'play' as const },
+      { type: 'pause' as const },
+      { type: 'transfer' as const, deviceId: 'watch', play: false },
+      { type: 'continueFrom' as const, tracks: [track], index: 0, seed: 1, context: { type: 'album' as const, id, title: 'A' } },
+      { type: 'setRate' as const, rate: 1.5 },
+      { type: 'setShuffle' as const, value: true, seed: 1 },
+      { type: 'setRepeat' as const, value: 'all' as const },
+      { type: 'setAutoplay' as const, value: false },
+      { type: 'enqueue' as const, tracks: [track], placement: 'next' as const },
+      { type: 'removeFromQueue' as const, entryId: 'e1' },
+      { type: 'moveInQueue' as const, entryId: 'e1', toIndex: 0 },
+      { type: 'clearQueue' as const },
+      { type: 'clearHistory' as const },
+      { type: 'undo' as const, commandId: 'prev' },
+      { type: 'setVolume' as const, deviceId: 'watch', value: 0.5 },
+      { type: 'setSleepTimer' as const, timer: null },
+    ]
+    for (const command of unsupported) {
+      expect(CommandEnvelope.safeParse({ commandId: 'cmd-1', command, ifPlayback: guard, paused: true }).success).toBe(false)
+    }
+
+    // Guests cannot ask for paused replay.
+    const guest = JamCommandRequest.parse({ commandId: 'g-1', command: { type: 'next' }, paused: true } as unknown)
+    expect('paused' in guest).toBe(false)
   })
 })
 

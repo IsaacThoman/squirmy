@@ -32,7 +32,7 @@ import { signalReport } from '../signal.js'
 import { clearRepeating, clearTimer, setRepeating, setTimer } from '../timers.js'
 import { withoutJam } from './jam.js'
 import { applyQueueOps } from './queue-ops.js'
-import { createInitialSession, joinSession, peekNextEntry, positionAt, PREVIOUS_RESTART_MS, reduceParsedSession, type Session, splitSession } from './core.js'
+import { createInitialSession, joinSession, peekNextEntry, positionAt, PREVIOUS_RESTART_MS, reduceParsedSession, type Session, splitSession, withoutSleepTimer } from './core.js'
 import { sleepFade } from './sleep.js'
 import type { SessionTransport } from './transport.js'
 import { isValidSessionQueueOps, parseSessionCommand } from './validate.js'
@@ -393,6 +393,8 @@ export class SessionClient {
   private engineRate: number | null = null
   /** Moves the gain along a sleep timer's fade; see `followFade`. */
   private fadeTimer: unknown = null
+  /** Timed sleep timer already consumed offline; suppressed locally until replaced or back online. */
+  private offlineExpiredTimer: { endsAt: number; durationMs: number } | null = null
   /** The fade last given to an engine with `setFade`; null when it has to be given again. */
   private fade: number | null = null
   private move: Move | null = null
@@ -598,6 +600,7 @@ export class SessionClient {
     // belong to the previous run, even across a StrictMode cleanup and remount.
     this.discardCommands(pending => !pending.restored)
     if (this.stopped) this.stopped.holdEngine = true
+    // Keep the expired timer marker so rebasing on remount cannot revive it.
     this.local = this.rebase()
     if (!this.stopped && this.isActive() && this.local.playing) {
       this.stopped = { at: this.serverNow(), holdEngine: true }
@@ -692,6 +695,7 @@ export class SessionClient {
       return commandId
     }
     if (this.stopped && PLAYBACK_COMMANDS.has(parsed.type) && parsed.type !== 'seek') this.stopped.holdEngine = false
+    if (parsed.type === 'setSleepTimer') this.offlineExpiredTimer = null
     const beforeCount = this.pending.length
     const pending = this.enqueue(parsed, commandId)
     if (this.connection !== 'online' && (parsed.type === 'playTracks' || parsed.type === 'playQueueEntry') && parsed.playHere) {
@@ -1044,6 +1048,11 @@ export class SessionClient {
       }
     }
     this.local = this.restored?.seek ? this.rebase() : session
+    if (this.player && !this.local.playing && this.local.activeDeviceId === this.device.id
+      && this.local.sleepTimer?.kind === 'time' && Number.isFinite(saved.savedAt) && saved.savedAt >= this.local.sleepTimer.endsAt) {
+      this.offlineExpiredTimer = { endsAt: this.local.sleepTimer.endsAt, durationMs: this.local.sleepTimer.durationMs }
+      this.local = this.withoutExpiredOfflineTimer(this.local)
+    }
   }
 
   private connect(): void {
@@ -1088,6 +1097,7 @@ export class SessionClient {
     const previous = this.server?.session
     this.adopt(reply)
     this.connection = 'online'
+    this.offlineExpiredTimer = null
 
     // The server says which session this device is in. When it is not the one held here,
     // what waits to be sent was made for the other one.
@@ -1248,6 +1258,7 @@ export class SessionClient {
    */
   private onMoved(reply: SessionHelloAck): void {
     this.localFile = null
+    this.offlineExpiredTimer = null
     this.adopt(reply)
     this.discardCommands(pending => pending.ackVersion === null && !!pending.pausedEntry)
     this.pending = this.pending.filter(pending => pending.ackVersion === null)
@@ -1656,6 +1667,14 @@ export class SessionClient {
       && (selected || current.id === entry.id) && (pending.command.type === 'pause' || current.trackId === entry.trackId)
   }
 
+  private withoutExpiredOfflineTimer(session: Session): Session {
+    const expired = this.offlineExpiredTimer
+    if (!expired || this.connection === 'online') return session
+    const timer = session.sleepTimer
+    if (timer?.kind !== 'time' || timer.endsAt !== expired.endsAt || timer.durationMs !== expired.durationMs) return session
+    return withoutSleepTimer(session)
+  }
+
   private rebase(stoppedAt = this.stopped?.at): Session {
     let session = this.withLocalFile(this.server?.session ?? createInitialSession())
     if (stoppedAt !== undefined && this.player && session.activeDeviceId === this.device.id && session.playing) {
@@ -1663,7 +1682,7 @@ export class SessionClient {
     }
     for (const pending of this.pending) session = this.withLocalFile(this.replay(session, pending))
     this.rebaseNeeded = false
-    return session
+    return this.withoutExpiredOfflineTimer(session)
   }
 
   private replay(session: Session, pending: Pending): Session {
@@ -1708,9 +1727,16 @@ export class SessionClient {
         discarded = this.discardCommands(item => !!item.pausedEntry && item.command.type === 'seek')
       }
     }
-    this.local = appended && !this.rebaseNeeded && !first?.pausedEntry
+    const next = appended && !this.rebaseNeeded && !first?.pausedEntry
       ? this.replay(this.local, appended)
       : this.rebase()
+    const wasPlayingHere = previous.playing && previous.activeDeviceId === this.device.id
+    if (this.connection !== 'online' && !wasPlayingHere && next.playing
+      && Boolean(this.player) && next.activeDeviceId === this.device.id
+      && next.sleepTimer?.kind === 'time' && this.serverNow() >= next.sleepTimer.endsAt) {
+      this.offlineExpiredTimer = { endsAt: next.sleepTimer.endsAt, durationMs: next.sleepTimer.durationMs }
+    }
+    this.local = this.withoutExpiredOfflineTimer(next)
     const file = this.localFile
     const current = this.local.current
     if (file && (!this.isActive() || current?.id !== file.entry.id || current.trackId !== file.entry.trackId
@@ -2356,6 +2382,7 @@ export class SessionClient {
       if (!this.isActive() || !current || current.state !== 'ready') return
       this.applyGain(current)
       if (this.connection !== 'online' && playing && sleepTimer?.kind === 'time' && this.serverNow() >= sleepTimer.endsAt + SLEEP_OFFLINE_GRACE_MS) {
+        this.offlineExpiredTimer = { endsAt: sleepTimer.endsAt, durationMs: sleepTimer.durationMs }
         this.dispatch({ type: 'pause' })
       }
     }, FADE_TICK_MS)

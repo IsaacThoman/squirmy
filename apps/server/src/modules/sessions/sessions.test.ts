@@ -1812,7 +1812,9 @@ describe('sessions', () => {
       expect(afterExpired.state.sleepTimerClearedBy).toEqual({ commandId: 'evicted-expired-replay' })
       const revAfterExpired = afterExpired.state.sleepTimerRevision!
 
-      await phoneBack.send({ type: 'play' })
+      // The new Peer starts its counter over. This is a new Play, not a retry of playAlbum.
+      expect(await phoneBack.send({ type: 'play' }, 'resume-after-expired-replay')).toMatchObject({ ok: true })
+      expect((await getSnapshot(user.id)).state.playing).toBe(true)
       for (let i = 0; i < 105; i += 1) {
         let reply: CommandAck | undefined
         await runCommand(user.id, webBack.deviceId, {
@@ -1905,7 +1907,9 @@ describe('sessions', () => {
       const web = await device('play-rev-web')
       const initialHello = await phone.hello()
       expect(initialHello.supportsPlaybackRevision).toBe(true)
+      expect(initialHello.supportsLastPlaybackCommandId).toBe(true)
       expect(initialHello.snapshot.state.playbackRevision).toBeUndefined()
+      expect(initialHello.snapshot.state.lastPlaybackCommandId).toBeUndefined()
 
       // Malformed guard values are rejected by schema validation.
       expect(await phone.socket.emitWithAck('session:command', {
@@ -2613,6 +2617,173 @@ describe('sessions', () => {
       const after = (await getSnapshot(user.id)).state
       expect(after.positionMs).toBe(paused.positionMs)
       expect(after.playbackRevision).not.toBe(rev)
+    })
+
+    it.each(['next', 'transfer'] as const)('recognizes a lost %s reply after restart and command history eviction', async type => {
+      stoppedClock()
+      const phone = await device('play-retry-phone')
+      await phone.send(playAlbum())
+      if (type === 'transfer') await phone.send({ type: 'pause' })
+      const { activeDeviceId, current, playbackRevision } = (await getSnapshot(user.id)).state
+      const command: SessionCommand = type === 'next' ? { type } : { type, deviceId: phone.deviceId, play: true }
+      const request = {
+        commandId: 'lost-playback-reply',
+        command,
+        ifPlayback: { activeDeviceId, entryId: current!.id, revision: playbackRevision },
+      }
+      expect(await phone.socket.emitWithAck('session:command', request)).toMatchObject({ ok: true })
+      // The last 100 commands survive restart. None of these edits changes playback.
+      for (let i = 0; i < 105; i++) {
+        await runCommand(user.id, phone.deviceId, {
+          commandId: `repeat-${i}`, command: { type: 'setRepeat', value: i % 2 ? 'off' : 'all' },
+        }, reply => expect(reply.ok).toBe(true))
+      }
+      phone.socket.disconnect()
+      await eventually(async () => (await get('/me/devices')).json().items, items => expect(items).toHaveLength(0))
+      await sessionsModule.stop!()
+      const [row] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+      expect((row!.state as { commandIds: string[] }).commandIds).not.toContain(request.commandId)
+
+      const back = await device(phone.deviceId)
+      const before = await getSnapshot(user.id)
+      expect(before.state.lastPlaybackCommandId).toBe(request.commandId)
+      const ack = { ok: true, version: before.version }
+      expect.soft(await back.socket.emitWithAck('session:command', request)).toEqual(ack)
+      expect.soft(await back.send(command, request.commandId)).toEqual(ack)
+      expect(await getSnapshot(user.id)).toEqual(before)
+
+      // Once another controller seeks, the old receipt no longer overrides a stale guard.
+      const web = await device('play-retry-web')
+      expect(await web.send({ type: 'seek', positionMs: 23_000 })).toMatchObject({ ok: true })
+      expect(await back.socket.emitWithAck('session:command', request)).toEqual({ ok: false, error: 'output_changed' })
+      expect((await getSnapshot(user.id)).state.positionMs).toBe(23_000)
+    })
+
+    it('tracks lastPlaybackCommandId for owner playback commands, preserves across unrelated edits, undo, and grace, and clears on guest, server, or scope changes', async () => {
+      const clock = stoppedClock()
+      const timers = manualTimers()
+      const phone = await open('play-cmd-phone')
+      const web = await device('play-cmd-web')
+
+      const initial = await phone.hello()
+      expect(initial.supportsLastPlaybackCommandId).toBe(true)
+      expect(initial.snapshot.state.lastPlaybackCommandId).toBeUndefined()
+
+      // Owner playback command sets lastPlaybackCommandId; non-transfer clears lastTransferCommandId.
+      await phone.send(playAlbum(), 'cmd-play-album')
+      expect((await getSnapshot(user.id)).state).toMatchObject({ lastPlaybackCommandId: 'cmd-play-album' })
+      expect((await getSnapshot(user.id)).state.lastTransferCommandId).toBeUndefined()
+
+      await phone.send({ type: 'next' }, 'cmd-next-1')
+      const afterNext = (await getSnapshot(user.id)).state
+      const nextRev = afterNext.playbackRevision!
+      expect(afterNext.lastPlaybackCommandId).toBe('cmd-next-1')
+
+      // Unrelated edits (volume, repeat, queue), dedupe retry, clock freeze/restart, and grace expiry preserve it.
+      await web.send({ type: 'setVolume', deviceId: phone.deviceId, value: 0.4 })
+      await web.send({ type: 'setRepeat', value: 'all' })
+      await web.send({ type: 'enqueue', tracks: [seeds()[0]!], placement: 'last' })
+      expect(await phone.send({ type: 'next' }, 'cmd-next-1')).toEqual({ ok: true, version: (await getSnapshot(user.id)).version })
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playbackRevision: nextRev,
+        lastPlaybackCommandId: 'cmd-next-1',
+      })
+
+      clock.advance(5)
+      phone.socket.disconnect()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.stalled).toBe(true))
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playbackRevision: nextRev,
+        lastPlaybackCommandId: 'cmd-next-1',
+      })
+
+      const phoneBack = await open(phone.deviceId)
+      const restarted = await phoneBack.hello()
+      expect(restarted.supportsLastPlaybackCommandId).toBe(true)
+      expect(restarted.restartedFromAnchorAt).toBeDefined()
+      expect(restarted.snapshot.state).toMatchObject({
+        playbackRevision: nextRev,
+        lastPlaybackCommandId: 'cmd-next-1',
+      })
+
+      // Self-transfer sets BOTH lastTransferCommandId and lastPlaybackCommandId; grace deviceLost preserves both.
+      clock.advance(1_000)
+      phoneBack.socket.disconnect()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.stalled).toBe(true))
+      clock.advance(30_000)
+      timers.fireAll()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.activeDeviceId).toBeNull())
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playbackRevision: nextRev,
+        lastPlaybackCommandId: 'cmd-next-1',
+      })
+
+      const reclaimer = await device(phone.deviceId)
+      await reclaimer.send({ type: 'transfer', deviceId: phone.deviceId, play: true }, 'cmd-reclaim')
+      const reclaimRev = (await getSnapshot(user.id)).state.playbackRevision!
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playbackRevision: reclaimRev,
+        lastTransferCommandId: 'cmd-reclaim',
+        lastPlaybackCommandId: 'cmd-reclaim',
+      })
+
+      // Natural sleep timer expiry preserves lastPlaybackCommandId.
+      await reclaimer.send({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: 5_000 } })
+      clock.advance(5_000)
+      timers.fireAll()
+      await eventually(() => getSnapshot(user.id), ({ state }) => expect(state.playing).toBe(false))
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playbackRevision: reclaimRev,
+        lastTransferCommandId: 'cmd-reclaim',
+        lastPlaybackCommandId: 'cmd-reclaim',
+      })
+
+      // Any intervening owner controller playback change overwrites lastPlaybackCommandId and clears lastTransferCommandId.
+      const beforeWebSeek = (await getSnapshot(user.id)).state
+      await web.send({ type: 'seek', positionMs: beforeWebSeek.positionMs }, 'cmd-web-seek')
+      expect((await getSnapshot(user.id)).state).toMatchObject({ lastPlaybackCommandId: 'cmd-web-seek' })
+      expect((await getSnapshot(user.id)).state.lastTransferCommandId).toBeUndefined()
+      expect((await getSnapshot(user.id)).state.playbackRevision).not.toBe(reclaimRev)
+
+      // Server-origin controlPlayback clears lastPlaybackCommandId.
+      await controlPlayback(user.id, { type: 'play' })
+      expect((await getSnapshot(user.id)).state.lastPlaybackCommandId).toBeUndefined()
+
+      // Guest jam playback command clears lastPlaybackCommandId.
+      await reclaimer.send({ type: 'seek', positionMs: 1_000 }, 'cmd-before-guest')
+      expect((await getSnapshot(user.id)).state.lastPlaybackCommandId).toBe('cmd-before-guest')
+      expect(await reclaimer.socket.emitWithAck('session:jam', { action: 'start' })).toMatchObject({ ok: true })
+      const joined = await remotes.join({ token: remotes.tokenForHost(user.id) })
+      const guest = remotes.guestFor(joined.guestToken)
+      expect(await guestCommand(guest, { commandId: 'guest-seek-1', command: { type: 'seek', positionMs: 2_000 } })).toMatchObject({ ok: true })
+      expect((await getSnapshot(user.id)).state.lastPlaybackCommandId).toBeUndefined()
+      expect(await reclaimer.socket.emitWithAck('session:jam', { action: 'end' })).toMatchObject({ ok: true })
+
+      // Detach clears lastPlaybackCommandId in both the forked own scope and the left-behind shared scope.
+      await reclaimer.send({ type: 'seek', positionMs: 3_000 }, 'cmd-before-detach')
+      expect((await getSnapshot(user.id)).state.lastPlaybackCommandId).toBe('cmd-before-detach')
+      const detached = await reclaimer.socket.emitWithAck('session:detach', {})
+      if (!detached.ok) throw new Error(`detach refused: ${detached.error}`)
+      expect(detached.snapshot.state.lastPlaybackCommandId).toBeUndefined()
+      expect((await getSnapshot(user.id)).state.lastPlaybackCommandId).toBeUndefined()
+
+      // Attach with bringQueue clears lastPlaybackCommandId on the shared session.
+      await reclaimer.send({ type: 'seek', positionMs: 4_000 }, 'cmd-own-seek')
+      const attached = await reclaimer.socket.emitWithAck('session:attach', { bringQueue: true })
+      if (!attached.ok) throw new Error(`attach refused: ${attached.error}`)
+      expect(attached.snapshot.state.lastPlaybackCommandId).toBeUndefined()
+      expect((await getSnapshot(user.id)).state.lastPlaybackCommandId).toBeUndefined()
+
+      // Queue undo does not change playback, so it preserves lastPlaybackCommandId.
+      await reclaimer.send({ type: 'playTracks', tracks: seeds().slice(0, 2), seed: 1 }, 'cmd-before-undo')
+      const beforeUndoRev = (await getSnapshot(user.id)).state.playbackRevision!
+      const enqueue = await reclaimer.send({ type: 'enqueue', tracks: [seeds()[2]!], placement: 'next' }, 'cmd-enq-undo')
+      expect(enqueue).toMatchObject({ ok: true })
+      expect(await reclaimer.send({ type: 'undo', commandId: 'cmd-enq-undo' }, 'cmd-undo-1')).toMatchObject({ ok: true })
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playbackRevision: beforeUndoRev,
+        lastPlaybackCommandId: 'cmd-before-undo',
+      })
     })
   })
 
@@ -4102,6 +4273,319 @@ describe('sessions', () => {
       const afterFree = await getSnapshot(user.id)
       const restoredAtLimit = afterFree.queue.manual.find((entry) => entry.id === targetEntry.id)
       expect(restoredAtLimit).toMatchObject({ id: targetEntry.id, trackId: trackB!.trackId, blocked: true })
+    })
+  })
+
+  describe('atomic paused command replay', () => {
+    const guardOf = (state: SessionState) => ({
+      activeDeviceId: state.activeDeviceId,
+      entryId: state.current?.id ?? null,
+      ...(state.current ? { trackId: state.current.trackId } : {}),
+      playing: state.playing,
+      revision: state.playbackRevision ?? null,
+    })
+
+    const sendPaused = (peer: Peer, commandId: string, command: SessionCommand, ifPlayback: ReturnType<typeof guardOf>) =>
+      peer.socket.emitWithAck('session:command', { commandId, command, paused: true, ifPlayback })
+
+    async function withPlayStarts(run: (started: string[]) => Promise<void>) {
+      const started: string[] = []
+      const unsubscribe = onPlayStart((uid, play) => {
+        if (uid === user.id) started.push(play.recordingId)
+      })
+      try {
+        await run(started)
+      } finally {
+        unsubscribe()
+      }
+    }
+
+    async function setupReleased(prefix: string) {
+      const timers = manualTimers()
+      const clock = stoppedClock()
+      const a = await open(`${prefix}-a`)
+      expect((await a.hello()).supportsPausedCommand).toBe(true)
+      const b = await device(`${prefix}-b`, { canPlay: false })
+      await a.send(playAlbum(0), `${prefix}-init`)
+      await b.state(1)
+      clock.advance(5_000)
+      a.socket.disconnect()
+      await b.state(2)
+      timers.fireAll()
+      const released = await b.state(3)
+      const a2 = await open(`${prefix}-a`)
+      expect((await a2.hello()).supportsPausedCommand).toBe(true)
+      await eventually(() => b.lastDevices()?.map((item) => item.id), (ids) => expect(ids).toEqual([`${prefix}-b`, `${prefix}-a`]))
+      return { a: a2, b, released, clock, timers }
+    }
+
+    it('applies released-output selections atomically paused without claiming output', async () => {
+      await withPlayStarts(async (started) => {
+        const { a, b, released } = await setupReleased('paused-rel')
+        started.length = 0
+        const devicesBefore = b.events('devices').length
+        const statesBefore = b.states().length
+
+        const steps: [string, SessionCommand, Record<string, unknown>][] = [
+          ['rel-next', { type: 'next' }, { positionMs: 0, current: { id: 'paused-rel-init.1', trackId: album.tracks[1]!.recordingId } }],
+          ['rel-seek', { type: 'seek', positionMs: 22_000 }, { positionMs: 22_000, current: { id: 'paused-rel-init.1' } }],
+          ['rel-prev', { type: 'previous', restart: false }, { positionMs: 0, current: { id: 'paused-rel-init.0' } }],
+          ['rel-jump', { type: 'playQueueEntry', entryId: 'paused-rel-init.2', playHere: true }, { positionMs: 0, current: { id: 'paused-rel-init.2' } }],
+          ['rel-tracks', { ...playAlbum(1), playHere: true }, { positionMs: 0, current: { id: 'rel-tracks.1', trackId: album.tracks[1]!.recordingId } }],
+        ]
+        let state = released
+        let version = 3
+        for (const [id, command, expected] of steps) {
+          expect(await sendPaused(a, id, command, guardOf(state))).toEqual({ ok: true, version: ++version })
+          const next = await b.state(version)
+          expect(next).toMatchObject({ activeDeviceId: null, playing: false, stalled: false, lastPlaybackCommandId: id, ...expected })
+          expect(next.playbackRevision).not.toBe(state.playbackRevision)
+          state = next
+        }
+        const emitted = b.states().slice(statesBefore)
+        expect(emitted.map((u) => u.version)).toEqual([4, 5, 6, 7, 8])
+        expect(emitted.every((u) => !u.state.playing && u.state.activeDeviceId === null)).toBe(true)
+        expect(b.events('devices')).toHaveLength(devicesBefore)
+        expect(started).toEqual([])
+      })
+    })
+
+    it('keeps trackEnded active-device check and supports transfer(play:false) + paused trackEnded through terminal stop', async () => {
+      await withPlayStarts(async (started) => {
+        const { a, b, released } = await setupReleased('paused-end')
+        started.length = 0
+
+        expect(await sendPaused(a, 'end-unclaimed', { type: 'trackEnded', entryId: 'paused-end-init.0' }, guardOf(released)))
+          .toEqual({ ok: false, error: 'not_active_device' })
+
+        const statesBefore = b.states().length
+        expect(await a.socket.emitWithAck('session:command', {
+          commandId: 'end-claim', command: { type: 'transfer', deviceId: a.deviceId, play: false }, ifPlayback: guardOf(released),
+        })).toEqual({ ok: true, version: 4 })
+        const claimed = await b.state(4)
+        expect(claimed).toMatchObject({ activeDeviceId: a.deviceId, playing: false, current: { id: 'paused-end-init.0' } })
+
+        // Queue advance stays paused.
+        expect(await sendPaused(a, 'end-1', { type: 'trackEnded', entryId: 'paused-end-init.0' }, guardOf(claimed))).toEqual({ ok: true, version: 5 })
+        expect(await b.state(5)).toMatchObject({
+          activeDeviceId: a.deviceId, playing: false, positionMs: 0, current: { id: 'paused-end-init.1' }, lastPlaybackCommandId: 'end-1',
+        })
+
+        // Terminal end-of-queue lands paused at durationMs.
+        await a.send({ type: 'setAutoplay', value: false }, 'end-auto-off')
+        expect(await sendPaused(a, 'end-jump-last', { type: 'playQueueEntry', entryId: 'paused-end-init.2' }, guardOf(await b.state(6))))
+          .toEqual({ ok: true, version: 7 })
+        const atLast = await b.state(7)
+        expect(await sendPaused(a, 'end-terminal', { type: 'trackEnded', entryId: 'paused-end-init.2' }, guardOf(atLast)))
+          .toEqual({ ok: true, version: 8 })
+        expect(await b.state(8)).toMatchObject({
+          activeDeviceId: a.deviceId, playing: false, positionMs: album.tracks[2]!.durationMs, current: { id: 'paused-end-init.2' },
+        })
+        expect(b.states().slice(statesBefore).every((u) => !u.state.playing)).toBe(true)
+        expect(started).toEqual([])
+      })
+    })
+
+    it('never broadcasts playing=true for the next song on within-grace restart without hello.playing followed by paused trackEnded', async () => {
+      await withPlayStarts(async (started) => {
+        const timers = manualTimers()
+        const clock = stoppedClock()
+        const a = await device('paused-grace-a')
+        const b = await device('paused-grace-b', { canPlay: false })
+        await a.send(playAlbum(0), 'grace-init')
+        await b.state(1)
+        started.length = 0
+
+        clock.advance(4_000)
+        a.socket.disconnect()
+        await b.state(2) // stopClock
+        expect(timers.pending()).toBe(1)
+
+        // Reconnect within grace without hello.playing (cold restart), then send paused trackEnded.
+        clock.advance(3_000)
+        const a2 = await open('paused-grace-a')
+        const hello = await a2.hello()
+        expect(hello.supportsPausedCommand).toBe(true)
+        const restarted = await b.state(3)
+        expect(restarted).toMatchObject({ activeDeviceId: a2.deviceId, playing: true, stalled: false, current: { id: 'grace-init.0' } })
+
+        expect(await sendPaused(a2, 'grace-end', { type: 'trackEnded', entryId: 'grace-init.0' }, guardOf(restarted)))
+          .toEqual({ ok: true, version: 4 })
+        const next = await b.state(4)
+        expect(next).toMatchObject({
+          activeDeviceId: a2.deviceId, playing: false, positionMs: 0, current: { id: 'grace-init.1' }, lastPlaybackCommandId: 'grace-end',
+        })
+        expect(b.states().some((u) => u.state.current?.id === 'grace-init.1' && u.state.playing)).toBe(false)
+        expect(started).toEqual([])
+      })
+    })
+
+    it('pauses owned active playback atomically on seek, previous restart, and next with exact pause position', async () => {
+      await withPlayStarts(async (started) => {
+        const clock = stoppedClock()
+        const a = await device('paused-own-a')
+        const b = await device('paused-own-b', { canPlay: false })
+        await a.send(playAlbum(0), 'own-init')
+        const s1 = await b.state(1)
+        clock.advance(7_000)
+
+        expect(await sendPaused(a, 'own-seek', { type: 'seek', positionMs: 42_000 }, guardOf(s1))).toEqual({ ok: true, version: 2 })
+        expect(await b.state(2)).toMatchObject({ activeDeviceId: a.deviceId, playing: false, positionMs: 42_000, lastPlaybackCommandId: 'own-seek' })
+
+        await a.send({ type: 'play' }, 'own-play-1')
+        const s3 = await b.state(3)
+        clock.advance(5_000)
+        expect(await sendPaused(a, 'own-prev', { type: 'previous', restart: true }, guardOf(s3))).toEqual({ ok: true, version: 4 })
+        expect(await b.state(4)).toMatchObject({ activeDeviceId: a.deviceId, playing: false, positionMs: 0, lastPlaybackCommandId: 'own-prev' })
+
+        await a.send({ type: 'play' }, 'own-play-2')
+        const s5 = await b.state(5)
+        clock.advance(3_000)
+        expect(await sendPaused(a, 'own-next', { type: 'next' }, guardOf(s5))).toEqual({ ok: true, version: 6 })
+        expect(await b.state(6)).toMatchObject({
+          activeDeviceId: a.deviceId, playing: false, positionMs: 0, current: { id: 'own-init.1' }, lastPlaybackCommandId: 'own-next',
+        })
+        expect(b.states().map((u) => u.version)).toEqual([1, 2, 3, 4, 5, 6])
+        expect(started).toEqual([album.tracks[0]!.recordingId])
+      })
+    })
+
+    it('rejects guard mismatches, non-canPlay controllers, live/away takeovers, and invalid/failed commands without pausing', async () => {
+      const timers = manualTimers()
+      const a = await device('paused-guard-a')
+      const b = await device('paused-guard-b')
+      const remote = await device('paused-guard-remote', { canPlay: false })
+      await a.send(playAlbum(0), 'grd-init')
+      const playing = await b.state(1)
+
+      // Stale revision and other live output (even with playHere) are refused without pausing.
+      expect(await sendPaused(a, 'grd-bad-rev', { type: 'next' }, { ...guardOf(playing), revision: 'stale' })).toEqual({ ok: false, error: 'output_changed' })
+      expect(await sendPaused(b, 'grd-live', { type: 'playTracks', tracks: seeds(), seed: 2, playHere: true }, guardOf(playing)))
+        .toEqual({ ok: false, error: 'output_changed' })
+
+      // Another away output during grace cannot be redirected or paused.
+      a.socket.disconnect()
+      const away = await b.state(2)
+      expect(await sendPaused(b, 'grd-away', { type: 'next' }, guardOf(away))).toEqual({ ok: false, error: 'output_changed' })
+      expect((await getSnapshot(user.id)).state).toMatchObject({ activeDeviceId: 'paused-guard-a', playing: true, current: { id: 'grd-init.0' } })
+
+      // Released output rejects canPlay: false controller.
+      timers.fireAll()
+      const released = await b.state(3)
+      expect(await sendPaused(remote, 'grd-no-canplay', { type: 'next' }, guardOf(released))).toEqual({ ok: false, error: 'cannot_play' })
+
+      // Invalid/failed commands on owned playing output must not pause unexpectedly.
+      await b.send({ type: 'play' }, 'grd-b-play')
+      const bPlaying = await b.state(4)
+      expect(await b.socket.emitWithAck('session:command', {
+        commandId: 'grd-invalid', command: { type: 'play' }, paused: true, ifPlayback: guardOf(bPlaying),
+      } as unknown as Parameters<ClientToServerEvents['session:command']>[0])).toEqual({ ok: false, error: 'invalid_command' })
+      expect(await sendPaused(b, 'grd-unplayable', { type: 'playTracks', tracks: [{ trackId: newId(), durationMs: 1 }], seed: 1 }, guardOf(bPlaying)))
+        .toEqual({ ok: false, error: 'nothing_playable' })
+      expect((await getSnapshot(user.id)).state).toMatchObject({ activeDeviceId: b.deviceId, playing: true, current: { id: 'grd-init.0' } })
+    })
+
+    it('handles no-ops cleanly on paused vs playing sessions', async () => {
+      const clock = stoppedClock()
+      const a = await device('paused-noop-a')
+      const b = await device('paused-noop-b', { canPlay: false })
+      await a.send(playAlbum(0), 'noop-init')
+      await a.send({ type: 'pause' }, 'noop-pause')
+      const s2 = await b.state(2)
+
+      expect(await sendPaused(a, 'noop-missing', { type: 'playQueueEntry', entryId: 'missing' }, guardOf(s2))).toEqual({ ok: true, version: 2 })
+      expect(await sendPaused(a, 'noop-prev', { type: 'previous', restart: false }, guardOf(s2))).toEqual({ ok: true, version: 2 })
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        playing: false, playbackRevision: s2.playbackRevision, lastPlaybackCommandId: 'noop-pause',
+      })
+      expect(b.states().map((u) => u.version)).toEqual([1, 2])
+
+      await a.send({ type: 'play' }, 'noop-play')
+      const s3 = await b.state(3)
+      clock.advance(6_000)
+      expect(await sendPaused(a, 'noop-playing', { type: 'playQueueEntry', entryId: 'missing' }, guardOf(s3))).toEqual({ ok: true, version: 4 })
+      const s4 = await b.state(4)
+      expect(s4).toMatchObject({ activeDeviceId: a.deviceId, playing: false, positionMs: 6_000, lastPlaybackCommandId: 'noop-playing' })
+      expect(s4.playbackRevision).not.toBe(s3.playbackRevision)
+    })
+
+    it('handles track substitution and preparing on-demand entries while remaining paused', async () => {
+      const a = await device('paused-prep-a')
+      const b = await device('paused-prep-b', { canPlay: false })
+      const remoteTrack = await createAlbum({ tracks: [{ title: 'Remote Paused', durationMs: 150_000 }] })
+      const remoteId = remoteTrack.tracks[0]!.recordingId
+      onDemand.add(remoteId)
+
+      const empty = (await getSnapshot(user.id)).state
+      expect(await sendPaused(a, 'prep-play', {
+        type: 'playTracks',
+        tracks: [{ trackId: newId(), durationMs: 1 }, { trackId: remoteId, albumId: remoteTrack.albumId, durationMs: 1 }],
+        startIndex: 0,
+        startedFrom: 'collection',
+        seed: 1,
+      }, guardOf(empty))).toEqual({ ok: true, version: 1 })
+      expect(await b.state(1)).toMatchObject({
+        activeDeviceId: null, playing: false, stalled: true, positionMs: 0, current: { id: 'prep-play.0', trackId: remoteId, state: 'preparing' },
+      })
+      await eventually(() => vi.mocked(requestRecording).mock.calls.length, (count) => expect(count).toBe(1))
+
+      await markRecordingReady(remoteId)
+      expect(await b.state(2)).toMatchObject({
+        activeDeviceId: null, playing: false, stalled: false, positionMs: 0, current: { id: 'prep-play.0', trackId: remoteId, state: 'ready' },
+      })
+    })
+
+    it('deduplicates paused replay retries after history eviction and server restart via lastPlaybackCommandId', async () => {
+      const a = await device('paused-retry-a')
+      await a.send(playAlbum(0), 'retry-init')
+      await a.send({ type: 'pause' }, 'retry-pause')
+      const guard = guardOf((await getSnapshot(user.id)).state)
+
+      expect(await sendPaused(a, 'retry-next', { type: 'next' }, guard)).toEqual({ ok: true, version: 3 })
+      for (let i = 0; i < 105; i += 1) {
+        await runCommand(user.id, a.deviceId, {
+          commandId: `repeat-${i}`, command: { type: 'setRepeat', value: i % 2 ? 'off' : 'all' },
+        }, (reply) => expect(reply.ok).toBe(true))
+      }
+      await sessionsModule.stop!()
+      const [row] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+      expect((row!.state as { commandIds: string[] }).commandIds).not.toContain('retry-next')
+
+      const a2 = await device('paused-retry-a')
+      const reloaded = await getSnapshot(user.id)
+      expect(reloaded.state).toMatchObject({ playing: false, current: { id: 'retry-init.1' }, lastPlaybackCommandId: 'retry-next' })
+      expect(await sendPaused(a2, 'retry-next', { type: 'next' }, guard)).toEqual({ ok: true, version: reloaded.version })
+      expect((await getSnapshot(user.id)).state.current?.id).toBe('retry-init.1')
+
+      // Newer playback edit replaces the receipt, so the evicted stale command is now refused.
+      await a2.send({ type: 'seek', positionMs: 5_000 }, 'newer-seek')
+      expect(await sendPaused(a2, 'retry-next', { type: 'next' }, guard)).toEqual({ ok: false, error: 'output_changed' })
+    })
+
+    it('works for a reattached jam host without waking guests into playing=true and keeps guests unchanged', async () => {
+      const timers = manualTimers()
+      const host = await device('paused-jam-host')
+      await host.send(playAlbum(0), 'jam-init')
+      expect((await host.socket.emitWithAck('session:jam', { action: 'start' })).ok).toBe(true)
+      const joined = await remotes.join({ token: remotes.tokenForHost(user.id), name: 'Guest' })
+      const guest = remotes.guestFor(joined.guestToken)
+
+      host.socket.disconnect()
+      await eventually(() => getSnapshot(user.id), (snap) => expect(snap.state.stalled).toBe(true))
+      timers.fireAll()
+      await eventually(() => getSnapshot(user.id), (snap) => expect(snap.state.activeDeviceId).toBeNull())
+
+      const host2 = await open('paused-jam-host')
+      const hello = await host2.hello()
+      expect(hello.snapshot.state).toMatchObject({ activeDeviceId: 'paused-jam-host', playing: false, current: { id: 'jam-init.0' } })
+
+      const waiting = remotes.poll(guest, { version: remotes.versionFor(guest.record) }, new AbortController().signal)
+      expect(await sendPaused(host2, 'jam-paused-next', { type: 'next' }, guardOf(hello.snapshot.state)))
+        .toEqual({ ok: true, version: hello.snapshot.version + 1 })
+      expect((await waiting).state).toMatchObject({ playing: false, current: { id: 'jam-init.1' } })
+
+      expect(await guestCommand(guest, { commandId: 'guest-live-next', command: { type: 'next' } })).toMatchObject({ ok: true })
+      expect((await getSnapshot(user.id)).state).toMatchObject({ playing: true, current: { id: 'jam-init.2' } })
     })
   })
 })

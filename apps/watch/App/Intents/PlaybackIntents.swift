@@ -147,7 +147,7 @@ extension AppModel {
     let id = item.itemId ?? ""
     switch kind {
     case .liked:
-      let songs = try await intentFetch(.likedTracks(limit: 200)).items
+      let songs = try await likedSongsForIntent(on: session)
       guard !songs.isEmpty else { throw SquirmyIntentError.server("You haven’t hearted any songs yet.") }
       try playTracksForIntent(songs, context: .liked, shuffle: shuffle, on: session)
     case .album:

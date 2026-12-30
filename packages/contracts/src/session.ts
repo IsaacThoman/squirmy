@@ -246,6 +246,8 @@ export const SessionState = z.object({
   playbackRevision: PlaybackRevision.optional(),
   /** A transfer to the issuing device that established this playback revision. */
   lastTransferCommandId: z.string().min(1).max(64).optional(),
+  /** The owner controller command that established this playback revision. Absent for guest, server-origin, or scope-transition edits. */
+  lastPlaybackCommandId: z.string().min(1).max(64).optional(),
   /** Present while the session hosts a jam. See "Listen together". */
   jam: JamInfo.optional(),
 })
@@ -819,8 +821,12 @@ export const SessionHelloAck = z.object({
   supportsIfPlayback: z.boolean().optional(),
   /** The server also checks ifPlayback.revision and identifies transfers to the sending device. */
   supportsPlaybackRevision: z.boolean().optional(),
+  /** The server records SessionState.lastPlaybackCommandId for owner controller playback edits. */
+  supportsLastPlaybackCommandId: z.boolean().optional(),
   /** The server tracks SessionState.sleepTimerRevision and enforces CommandEnvelope.ifSleepTimerRevision. */
   supportsSleepTimerRevision: z.boolean().optional(),
+  /** The server supports atomic paused replay via CommandEnvelope.paused. */
+  supportsPausedCommand: z.boolean().optional(),
   /** When this hello restarted a frozen clock, its anchor time before the output went away. */
   restartedFromAnchorAt: z.number().optional(),
   /**
@@ -875,6 +881,10 @@ export type JamAck = z.infer<typeof JamAck>
 export const JamLink = z.object({ url: z.url(), qrCodeDataUrl: z.string() })
 export type JamLink = z.infer<typeof JamLink>
 
+const PAUSED_REPLAY_COMMANDS = new Set<SessionCommand['type']>([
+  'next', 'previous', 'playTracks', 'playQueueEntry', 'seek', 'trackEnded',
+])
+
 /**
  * `commandId` is unique per user. Clients re-send unacknowledged commands after a
  * reconnect, so the server remembers recent command ids per session and acks a duplicate
@@ -903,6 +913,14 @@ export const CommandEnvelope = z.object({
    * Checked inside the user's serial turn after deduplication and `ifPlayback`.
    */
   ifSleepTimerRevision: SleepTimerRevision.nullable().optional(),
+  /**
+   * Apply the command atomically paused without claiming a released output or broadcasting an
+   * intermediate playing state. Allowed only for `next`, `previous`, `playTracks`, `playQueueEntry`,
+   * `seek` and `trackEnded` from a `canPlay` device while the output belongs to it or is released,
+   * and requires a revision-guarded `ifPlayback` (`playing`, `revision`, and `trackId` when `entryId`
+   * is non-null; `entryId` must match `command.entryId` for `trackEnded`).
+   */
+  paused: z.literal(true).optional(),
 }).refine(({ command, ifPlayback, ifSleepTimerRevision }) => {
   if (command.type !== 'setSleepTimer' || command.timer?.kind !== 'time' || command.timer.endsAt === undefined) return true
   // A deadline can expire in transit and immediately pause playback. Require
@@ -911,6 +929,14 @@ export const CommandEnvelope = z.object({
     && ifPlayback.revision !== undefined && (ifPlayback.entryId === null || ifPlayback.trackId !== undefined)
     && ifPlayback.anchorAt !== undefined && ifPlayback.positionMs !== undefined
 }, 'Replaying a sleep deadline requires timer and playback revisions, the clock and the current recording')
+  .refine(({ command, ifPlayback, paused }) => {
+    if (!paused) return true
+    if (!PAUSED_REPLAY_COMMANDS.has(command.type)) return false
+    if (!ifPlayback || ifPlayback.playing === undefined || ifPlayback.revision === undefined) return false
+    if (ifPlayback.entryId !== null && ifPlayback.trackId === undefined) return false
+    if (command.type === 'trackEnded' && ifPlayback.entryId !== command.entryId) return false
+    return true
+  }, 'Paused replay requires a supported playback command and a revision-guarded ifPlayback')
 export type CommandEnvelope = z.infer<typeof CommandEnvelope>
 
 /**
