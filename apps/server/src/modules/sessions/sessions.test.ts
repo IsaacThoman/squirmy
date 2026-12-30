@@ -609,23 +609,25 @@ describe('sessions', () => {
   it.each(['timer', 'seek'] as const)('distinguishes a same-millisecond %s on a legacy session without a playback revision', async edit => {
     manualTimers()
     const clock = stoppedClock()
-    const original = await device('legacy-clock-phone')
-    await original.send(playAlbum())
-    await original.state(1)
-    original.socket.disconnect()
+    const phone = await device('legacy-clock-phone')
+    await phone.send(playAlbum())
+    await phone.state(1)
+    // Keep the phone connected while reloading the legacy row. Only the disconnect below should freeze playback.
     await sessionsModule.stop!()
     const [row] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
     const raw = row!.state as { state: Record<string, unknown> }
     const { playbackRevision: _dropped, ...state } = raw.state
     await db.update(playbackSessions).set({ state: { ...raw, state } }).where(eq(playbackSessions.userId, user.id))
 
-    const phone = await open(original.deviceId)
-    const started = (await phone.hello()).snapshot.state
+    const started = (await getSnapshot(user.id)).state
+    expect(started).toMatchObject({ activeDeviceId: phone.deviceId, playing: true, stalled: false })
     expect(started.playbackRevision).toBeUndefined()
     const web = await device('legacy-clock-web')
     clock.advance(500)
     phone.socket.disconnect()
-    await eventually(() => getSnapshot(user.id), snapshot => expect(snapshot.state.stalled).toBe(true))
+    await eventually(() => getSnapshot(user.id), snapshot => expect(snapshot.state).toMatchObject({
+      stalled: true, positionMs: started.positionMs + 500, anchorAt: clock.now(),
+    }))
     await web.send(edit === 'timer' ? { type: 'setSleepTimer', timer: { kind: 'time', durationMs: 300_000 } } : { type: 'seek', positionMs: 3_456 })
     clock.advance(1_000)
     const hello = await (await open(phone.deviceId)).hello()
