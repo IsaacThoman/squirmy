@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, realpath, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, realpath, rm, stat, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { FETCHED_FOLDER, INCOMING_FOLDER } from '@squirmy/contracts'
@@ -17,8 +17,34 @@ import { insertRoot } from '../library/roots.js'
 import * as organizeApply from '../organize/apply.js'
 import { refileImport } from './process.js'
 import type { ImportWork } from './service.js'
+import { treeFiles } from './staging.js'
 
 const exists = (file: string) => lstat(file).then(() => true, () => false)
+
+// Run cleanup after the directory listing but before the file is inspected.
+const beforeStat = vi.hoisted(() => new Map<string, () => Promise<void>>())
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>()
+  return {
+    ...fs,
+    async lstat(...args: Parameters<typeof fs.lstat>) {
+      const file = String(args[0])
+      const hook = beforeStat.get(file)
+      if (hook) {
+        beforeStat.delete(file)
+        await hook()
+      }
+      return fs.lstat(...args)
+    },
+  }
+})
+
+function beforeNextStat(file: string, work: () => Promise<void>) {
+  const hook = vi.fn(work)
+  beforeStat.set(file, hook)
+  onTestFinished(() => { beforeStat.delete(file) })
+  return hook
+}
 
 describe('refileImport shutdown cancellation and recovery', () => {
   useTestDatabase()
@@ -323,5 +349,62 @@ describe('refileImport shutdown cancellation and recovery', () => {
 
     const [row] = await db.select().from(imports).where(eq(imports.id, seeded.importId))
     expect((row!.work as ImportWork).refiledAt).toBe(oldRefiledAt)
+  })
+
+  it.each([0, 1])('records a refile when an extra vanishes before lstat with %i other files left', async left => {
+    const seeded = await seedCompletedImport({
+      title: 'Vanishing Extra',
+      tracks: ['Wanted', 'Extra', 'Unmatched'].slice(0, 2 + left),
+      matchedCount: 1,
+    })
+    const [wanted, extra, sibling] = seeded.files
+    const extraDisk = path.join(seeded.rootDir, extra!.relPath)
+    const discard = beforeNextStat(extraDisk, async () => {
+      await unlink(extraDisk)
+      await db.delete(mediaFiles).where(eq(mediaFiles.id, extra!.fileId))
+    })
+
+    await refileImport(seeded.importId)
+
+    expect(discard).toHaveBeenCalledOnce()
+    const [row] = await db.select().from(imports).where(eq(imports.id, seeded.importId))
+    expect((row!.work as ImportWork).refiledAt).toEqual(expect.any(String))
+    expect(row!.stats).toMatchObject({ filesFiled: 1, filesLeftForReview: left })
+    const [filed] = await db.select().from(mediaFiles).where(eq(mediaFiles.id, wanted!.fileId))
+    expect(filed!.relPath.startsWith(`${FETCHED_FOLDER}/`)).toBe(true)
+    expect(await exists(path.join(seeded.rootDir, filed!.relPath))).toBe(true)
+    expect(await exists(extraDisk)).toBe(false)
+    if (sibling) expect(await exists(path.join(seeded.rootDir, sibling.relPath))).toBe(true)
+    expect(await exists(path.join(seeded.rootDir, INCOMING_FOLDER, seeded.importId))).toBe(Boolean(left))
+    const batches = await db.select().from(organizeBatches).where(eq(organizeBatches.rootId, seeded.root.id))
+    expect(batches.map(batch => batch.status)).toEqual(['applied'])
+  })
+
+  it('does not swallow non-ENOENT lstat errors or delete _Incoming when leftover inspection fails', async () => {
+    const seeded = await seedCompletedImport({
+      title: 'Permission Error',
+      tracks: ['Wanted Track', 'Locked Extra'],
+      matchedCount: 1,
+    })
+    const extraDisk = path.join(seeded.rootDir, seeded.files[1]!.relPath)
+    const triggered = beforeNextStat(extraDisk, async () => {
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+    })
+
+    await expect(refileImport(seeded.importId)).rejects.toMatchObject({ code: 'EACCES' })
+
+    expect(triggered).toHaveBeenCalledOnce()
+    const [row] = await db.select().from(imports).where(eq(imports.id, seeded.importId))
+    expect((row!.work as ImportWork).refiledAt).toBeUndefined()
+    expect(await exists(extraDisk)).toBe(true)
+    expect(await exists(path.join(seeded.rootDir, INCOMING_FOLDER, seeded.importId))).toBe(true)
+  })
+
+  it('keeps default treeFiles strict on ENOENT for staging and move paths', async () => {
+    const dir = await realpath(await mkdtemp(path.join(tempDir, 'tree-strict-')))
+    const file = await makeTone(dir, { path: '01 Staged.flac', durationSec: 1, frequency: 440 })
+    const triggered = beforeNextStat(file, () => unlink(file))
+    await expect(treeFiles(dir).next()).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(triggered).toHaveBeenCalledOnce()
   })
 })
