@@ -67,6 +67,8 @@ import { verifyDelivery } from './verify.js'
 export type JobRow = typeof acquisitionJobs.$inferSelect
 /** `attempt` counts the times the provider said it was busy, for the backoff. */
 export type StartJob = { jobId: string; attempt?: number; upcoming?: readonly RecordingTarget[] }
+/** `heard`: an earlier run stopped watching the import once every recording had been announced ready. */
+export type FinishJob = { jobId: string; heard?: boolean }
 
 /** Statuses in which the provider may still deliver files. */
 export const DELIVERING: AcquisitionJobStatus[] = ['resolving', 'queued', 'downloading']
@@ -965,7 +967,7 @@ export async function completeDelivery(jobId: string) {
   }
   // On the database's clock, as the provider's failing streak is (health.ts).
   await transition(jobId, DELIVERING, { status: 'importing', deliveredAt: sql`clock_timestamp()` })
-  await enqueue<StartJob>('acquisition.finish', { jobId }, { singletonKey: jobId })
+  await enqueue<FinishJob>('acquisition.finish', { jobId }, { singletonKey: jobId })
 }
 
 /**
@@ -984,8 +986,14 @@ export async function completeDelivery(jobId: string) {
  * its entries are marked failed, which skips them in future. Its file is deleted with the
  * rest of what was not asked for, so a current entry already playing it stops when the
  * device next reads the stream and is skipped.
+ *
+ * With `leaveOnceReady` it stops when every recording was announced and the import still
+ * waits (for matching, which can take minutes while a metadata service is down): the import
+ * queues the job again when it ends (`deliveryEnded`). Watching on would keep one of the few
+ * places at this queue, and the next delivery could not be announced. That later run is told so
+ * with `heard`, to say why a job failed whose recordings were already announced.
  */
-export async function finishDelivery(jobId: string, signal?: AbortSignal) {
+export async function finishDelivery(jobId: string, signal?: AbortSignal, { leaveOnceReady = false, heard = false } = {}) {
   const announced = new Set<string>()
   const seen = new Set<string>()
   let pollDelay = timing.pollMs
@@ -1023,7 +1031,7 @@ export async function finishDelivery(jobId: string, signal?: AbortSignal) {
       const failure = importError ? { cause: 'error' as const } : { missed: unmatched }
       if (ready.length === 0) {
         // Ready is announced for prefetches too, so nothing may have played it yet.
-        const error = importError ?? (unmatched.some((id) => announced.has(id))
+        const error = importError ?? (unmatched.some((id) => heard || announced.has(id))
           ? 'Identification found the delivery is a different recording after it was reported ready'
           : 'The delivered files are not what was asked for')
         await finishJob(jobId, { status: 'failed', error, ...failure })
@@ -1074,6 +1082,7 @@ export async function finishDelivery(jobId: string, signal?: AbortSignal) {
       || placement.placed.length > 0
       || done.step !== lastStep
       || done.counts?.audioFiles !== lastAudioFiles
+    if (leaveOnceReady && !progressed && job.recordingIds.every((id) => announced.has(id))) return
     lastStep = done.step
     lastAudioFiles = done.counts?.audioFiles
     pollDelay = progressed ? timing.pollMs : Math.min(maxPollMs, pollDelay * 2)
@@ -1175,7 +1184,8 @@ export async function sweepJobs(now = Date.now()) {
         // Nothing came, for no reason anyone gave: unknown, unless the provider is failing.
         await finishJob(job.id, { status: 'failed', error, missed: providerFailure ? job.recordingIds : [], providerFailure, cause: 'error' })
       } else if (status === 'importing') {
-        await enqueue<StartJob>('acquisition.finish', { jobId: job.id }, { singletonKey: job.id })
+        // Behind new deliveries: this one is mostly heard already and waits for its import.
+        await enqueue<FinishJob>('acquisition.finish', { jobId: job.id }, { singletonKey: job.id, priority: -5 })
       } else if (status === 'resolving') {
         if (job.updatedAt.getTime() < now - timing.stuckMs) await enqueue<StartJob>('acquisition.start', { jobId: job.id }, { singletonKey: job.id })
       } else if (job.providerJobId && job.updatedAt.getTime() < now - timing.quietMs) {

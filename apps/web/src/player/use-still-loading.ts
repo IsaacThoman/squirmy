@@ -1,5 +1,6 @@
 import type { QueueEntry } from '@squirmy/contracts'
 import { useEffect, useState } from 'react'
+import { useFetchStatus } from './on-demand-context'
 
 /** A wait shorter than this (a normal track start or brief buffer) shows no spinner, so nothing flickers. */
 export const LOADING_SPINNER_DELAY_MS = 6000
@@ -64,5 +65,13 @@ export function useStillLoading(entry: Pick<QueueEntry, 'id'> | null | undefined
   return useWaitingFor(entry, waiting, STILL_LOADING_MS)
 }
 
-/** "Still loading…", the one word the player has for a fetch that takes long. */
-export const STILL_LOADING_LABEL = 'Still loading…'
+/**
+ * What the player says in place of the artist once `useStillLoading`: how far the fetch is when
+ * the server is fetching the song and said so, else "Still loading…". Null before then.
+ */
+export function useLateLabel(entry: Pick<QueueEntry, 'id' | 'trackId' | 'state'> | null | undefined, waiting: boolean): string | null {
+  const late = useStillLoading(entry, waiting)
+  const fetch = useFetchStatus(entry?.state === 'preparing' ? entry.trackId : undefined)
+  if (!late) return null
+  return fetch === 'waiting' ? 'Waiting for the source…' : fetch === 'getting' ? 'Getting the song…' : 'Still loading…'
+}

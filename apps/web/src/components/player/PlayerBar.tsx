@@ -12,7 +12,7 @@ import { draggedMusic } from '@/lib/drag'
 import { cn } from '@/lib/utils'
 import { useDroppedMusic } from '@/player/use-dropped-music'
 import { playingElsewhere, usePosition, type Player } from '@/player/player-context'
-import { STILL_LOADING_LABEL, useLoadingSpinner, useStillLoading } from '@/player/use-still-loading'
+import { useLateLabel, useLoadingSpinner } from '@/player/use-still-loading'
 import { DevicesPopover } from './Devices'
 import { JamButton } from './ListenTogether'
 import { PlayerStatusLine } from './PlayerStatus'
@@ -132,7 +132,7 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
   const { state, controls } = player
   const item = state.current
   const elsewhere = playingElsewhere(state)
-  const late = useStillLoading(item?.entry, state.waiting)
+  const late = useLateLabel(item?.entry, state.waiting)
   const [section, setSection] = useState<HTMLElement | null>(null)
   const { width, short, inlineChips } = useBarSize(section)
   const stacked = width < ONE_ROW_FITS && !short
@@ -198,9 +198,7 @@ export function PlayerBar({ player, liked, onToggleLike, queueOpen, onToggleQueu
                   : <p title={item.track.title} className="truncate text-sm font-medium">{item.track.title}</p>}
                 {/* A credit too long for the bar shows whole on hover; each artist in it stays a link. */}
                 <p data-credit="" title={late ? undefined : item.track.artistCredit} className="truncate text-xs text-muted-foreground">
-                  {late
-                    ? STILL_LOADING_LABEL
-                    : <ArtistLinks credit={item.track} />}
+                  {late ?? <ArtistLinks credit={item.track} />}
                 </p>
                 <PlayerStatusLine status={state.status} />
               </div>
@@ -314,7 +312,7 @@ export function MiniPlayer({ player, liked, onToggleLike, onOpenNowPlaying }: Pi
   const item = state.current
   const elsewhere = playingElsewhere(state)
   const loading = useLoadingSpinner(item?.entry, state.waiting)
-  const late = useStillLoading(item?.entry, state.waiting)
+  const late = useLateLabel(item?.entry, state.waiting)
   const onWheel = useNowPlayingWheel('up', onOpenNowPlaying)
   const devices = !state.singleDevice && (
     <>
@@ -349,7 +347,7 @@ export function MiniPlayer({ player, liked, onToggleLike, onOpenNowPlaying }: Pi
           <span className="min-w-0">
             <span className="block truncate text-sm font-medium @max-[22.5rem]:text-[13px]">{item.track.title}</span>
             <span id={credit} className="block truncate text-xs text-muted-foreground">
-              {late ? STILL_LOADING_LABEL : item.track.artistCredit}
+              {late ?? item.track.artistCredit}
             </span>
           </span>
         </button>
