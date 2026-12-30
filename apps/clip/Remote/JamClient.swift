@@ -1555,11 +1555,23 @@ final class JamClient: ObservableObject {
     }
   }
 
+  /// Dismissing the remote keeps the guest's invitation available for rejoining.
+  func dismantleRemote() {
+    // The completion handlers can hold this client alive and send to the old
+    // room even after its view and polling task are gone.
+    listPlayback.cancelAll()
+    if playlistPicker != nil { playlistPicker = nil }
+    if trackSheet != nil { trackSheet = nil }
+    if notice != nil { notice = nil }
+    heartStore.clear()
+    trackStore.clear()
+  }
+
   private func finish(_ failure: JamFailure) {
     memory.finish(invitation, removed: failure.code == "jam_removed")
     ended = failure
     leaving = false
-    listPlayback.cancelAll()
+    dismantleRemote()
     activePoll?.cancel()
     activePoll = nil
     for task in commandTasks.values { task.cancel() }
@@ -1578,21 +1590,16 @@ final class JamClient: ObservableObject {
     libraryReadOnlyAt = nil
     pending.removeAll()
     stale.removeAll()
-    trackStore.clear()
     discardPressedAlbum()
     lastSimilar = nil
-    heartStore.clear()
     heartWrites.removeAll()
     taskBag.cancelAll()
-    if playlistPicker != nil { playlistPicker = nil }
-    if trackSheet != nil { trackSheet = nil }
     api.token = nil
     edits.removeAll()
     confirmed = nil
     if live != nil { live = nil }
     if currentSummary != nil { currentSummary = nil }
     participant = nil
-    if notice != nil { notice = nil }
     confirm(nil)
     if lastEdit != nil { lastEdit = nil }
   }

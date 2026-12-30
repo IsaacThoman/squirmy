@@ -214,7 +214,7 @@ private struct RemoteCleanup: UIViewControllerRepresentable {
   func makeUIViewController(context: Context) -> Controller { Controller(client: client) }
   func updateUIViewController(_ controller: Controller, context: Context) { controller.client = client }
   static func dismantleUIViewController(_ controller: Controller, coordinator: Void) {
-    controller.cleanup()
+    controller.client.dismantleRemote()
   }
 
   final class Controller: UIViewController {
@@ -227,14 +227,6 @@ private struct RemoteCleanup: UIViewControllerRepresentable {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    func cleanup() {
-      client.playlistPicker = nil
-      client.trackSheet = nil
-      client.notice = nil
-      client.heartStore.clear()
-      client.trackStore.clear()
-    }
   }
 }
 

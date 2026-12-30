@@ -511,6 +511,55 @@ struct JamClientLifecycleTests {
     }
   }
 
+  @Test("dismantling a guest remote cancels both playback and queue loads without leaving the room")
+  func dismantleCancelsListLoads() async throws {
+    let env = isolatedMemory()
+    defer { env.cleanup(); LifecycleProtocol.reset() }
+    let session = LifecycleProtocol.session { req in
+      if req.path.hasSuffix("/join") { return .json(joinJSON()) }
+      return .hold
+    }
+    defer { session.invalidateAndCancel() }
+
+    weak var weakClient: JamClient?
+    do {
+      let client = JamClient(invite(), memory: env.memory, session: session)
+      weakClient = client
+      let loop = Task { await client.follow() }
+      defer { loop.cancel() }
+      try await eventually { client.connected }
+
+      let tracks = [TrackSummary(id: songA, title: "One", artistCredit: "Band")]
+      let liked = JamSelection(tracks: tracks, context: .liked)
+      client.playRow(liked, at: 0, continuing: false, remaining: JamSongPages(cursor: "second", list: .liked))
+      let songs = JamSelection(tracks: tracks, context: .jamSongs)
+      let pages = JamSongPages(cursor: "second", list: .library(.title))
+      client.loadSelection(.enqueue("songs", .last), load: {
+        try await pages.load(songs, enqueue: true, api: $0)
+      }) { selection in
+        client.send(.enqueue(tracks: selection.seeds, placement: .last), songs: selection.tracks)
+      }
+
+      try await eventually {
+        LifecycleProtocol.held.withLock { list in
+          list.contains { $0.request.path.hasSuffix("/library/liked") }
+            && list.contains { $0.request.path.hasSuffix("/library/tracks") }
+        }
+      }
+      loop.cancel()
+      await loop.value
+      client.dismantleRemote()
+      #expect(env.memory.token(for: client.invitation) != nil)
+    }
+    try await eventually {
+      LifecycleProtocol.cancelledPaths.withLock { paths in
+        paths.contains { $0.hasSuffix("/library/liked") } && paths.contains { $0.hasSuffix("/library/tracks") }
+      }
+    }
+    try await eventually { weakClient == nil }
+    #expect(!LifecycleProtocol.requests.withLock { $0.contains { $0.path.hasSuffix("/command") || $0.path.hasSuffix("/leave") } })
+  }
+
   // MARK: - 4. replay(_:) safety
 
   @Test("replay refuses cleanly when deviceName is nil without mutating the manual queue")
