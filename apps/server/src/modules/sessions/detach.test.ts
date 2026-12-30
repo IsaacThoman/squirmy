@@ -254,6 +254,7 @@ describe('detached sessions', () => {
     const activeMove = ok(await a.detach())
     expect(activeMove.supportsSleepTimerRevision).toBe(true)
     const ownRev1 = activeMove.snapshot.state.sleepTimerRevision!
+    expect(activeMove.snapshot.state.sleepTimerCommandId).toBeUndefined()
     expect(typeof ownRev1).toBe('string')
     expect(ownRev1).not.toBe(sharedRev1)
     await eventually(() => aTab.events<SessionHelloAck>('session:moved'), (moves) => {
@@ -284,6 +285,7 @@ describe('detached sessions', () => {
     const broughtWithTimer = ok(await aBack.attach(true))
     expect(broughtWithTimer.supportsSleepTimerRevision).toBe(true)
     const sharedRev4 = broughtWithTimer.snapshot.state.sleepTimerRevision!
+    expect(broughtWithTimer.snapshot.state.sleepTimerCommandId).toBeUndefined()
     expect(typeof sharedRev4).toBe('string')
     expect(sharedRev4).not.toBe(sharedRev3)
     expect(sharedRev4).not.toBe(ownRev1)

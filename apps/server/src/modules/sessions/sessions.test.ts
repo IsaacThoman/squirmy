@@ -1226,21 +1226,24 @@ describe('sessions', () => {
       const web = await device('timer-rearm-web')
       await phone.send(playAlbum())
       const timer = kind === 'time' ? { kind, durationMs: minutes(15) } : { kind }
-      await phone.send({ type: 'setSleepTimer', timer })
+      await phone.send({ type: 'setSleepTimer', timer }, 'phone-arm')
       const initial = await web.state(2)
+      expect(initial.sleepTimerCommandId).toBe('phone-arm')
       const entryId = initial.current!.id
       const first = initial.sleepTimerRevision!
       expect(first).toBeTruthy()
       if (kind !== 'time') {
         expect(await phone.send({ type: 'setSleepTimer', timer })).toEqual({ ok: true, version: 2 })
         expect((await getSnapshot(user.id)).state.sleepTimerRevision).toBe(first)
+        expect((await getSnapshot(user.id)).state.sleepTimerCommandId).toBe('phone-arm')
       }
 
       await web.send({ type: 'setSleepTimer', timer: null })
       const cleared = (await phone.state(3)).sleepTimerRevision!
       expect(cleared).not.toBe(first)
-      await web.send({ type: 'setSleepTimer', timer })
+      await web.send({ type: 'setSleepTimer', timer }, 'web-arm')
       const rearmed = await phone.state(4)
+      expect(rearmed.sleepTimerCommandId).toBe('web-arm')
       expect(rearmed.sleepTimer).toEqual(initial.sleepTimer)
       expect(rearmed.sleepTimerRevision).not.toBe(first)
       expect(rearmed.sleepTimerRevision).not.toBe(cleared)
@@ -1282,7 +1285,7 @@ describe('sessions', () => {
       const phone = await device('timer-rejoin-phone')
       const web = await device('timer-rejoin-web')
       await phone.send(playAlbum())
-      await phone.send({ type: 'setSleepTimer', timer: { kind: 'track' } })
+      await phone.send({ type: 'setSleepTimer', timer: { kind: 'track' } }, 'before-disconnect')
       const initial = await web.state(2)
       const entryId = initial.current!.id
       const revision = initial.sleepTimerRevision!
@@ -1308,6 +1311,7 @@ describe('sessions', () => {
       expect(helloBack.supportsSleepTimerRevision).toBe(true)
       expect(helloBack.snapshot.version).toBe(versionBeforeDrop + 2)
       expect(helloBack.snapshot.state.sleepTimerRevision).toBe(revision)
+      expect(helloBack.snapshot.state.sleepTimerCommandId).toBe('before-disconnect')
 
       // Matching composed guard succeeds after unrelated edits + stopClock/restartClock.
       const clearCmd = {
@@ -1320,6 +1324,7 @@ describe('sessions', () => {
       expect(clearedAck).toEqual({ ok: true, version: versionBeforeDrop + 3 })
       const revAfterClear = (await getSnapshot(user.id)).state.sleepTimerRevision!
       expect(revAfterClear).not.toBe(revision)
+      expect((await getSnapshot(user.id)).state.sleepTimerCommandId).toBeUndefined()
       expect((await getSnapshot(user.id)).state.sleepTimerClearedBy).toEqual({ commandId: clearCmd.commandId })
 
       // Duplicate retry of a succeeded guarded command returns ok after a competing timer mutation
@@ -1396,10 +1401,15 @@ describe('sessions', () => {
       expect(await guestCommand(guest, { commandId: 'guest-sleep', command: { type: 'setSleepTimer', timer: { kind: 'queue' } } })).toMatchObject({ ok: true })
       const revAfterGuest = (await getSnapshot(user.id)).state.sleepTimerRevision!
       expect(revAfterGuest).toBeTruthy()
+      expect((await getSnapshot(user.id)).state.sleepTimerCommandId).toBeUndefined()
       expect(await host.socket.emitWithAck('session:command', {
         commandId: 'stale-after-guest', command: { type: 'setSleepTimer', timer: null }, ifSleepTimerRevision: revBeforeGuest,
       })).toEqual({ ok: false, error: 'sleep_timer_changed' })
       expect((await getSnapshot(user.id)).state.sleepTimer).toEqual({ kind: 'queue' })
+      await host.send({ type: 'setSleepTimer', timer: { kind: 'track' } }, 'host-arm')
+      expect((await getSnapshot(user.id)).state.sleepTimerCommandId).toBe('host-arm')
+      expect(await guestCommand(guest, { commandId: 'guest-replace', command: { type: 'setSleepTimer', timer: { kind: 'queue' } } })).toMatchObject({ ok: true })
+      expect((await getSnapshot(user.id)).state.sleepTimerCommandId).toBeUndefined()
     })
 
     it('keeps the revision on restart until the timer expires offline', async () => {
@@ -1407,11 +1417,12 @@ describe('sessions', () => {
       const timers = manualTimers()
       const host = await device('timer-persist-host')
       await host.send(playAlbum())
-      await host.send({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: minutes(2) } })
+      await host.send({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: minutes(2) } }, 'before-restart')
       const revPersisted = (await getSnapshot(user.id)).state.sleepTimerRevision!
       await sessionsModule.stop!()
       const reloaded = await getSnapshot(user.id)
       expect(reloaded.state.sleepTimerRevision).toBe(revPersisted)
+      expect(reloaded.state.sleepTimerCommandId).toBe('before-restart')
 
       await sessionsModule.stop!()
       clock.advance(minutes(3))
@@ -1421,6 +1432,7 @@ describe('sessions', () => {
         expect(snapshot.state.sleepTimer).toBeUndefined()
         expect(snapshot.state.sleepTimerRevision).toBeTruthy()
         expect(snapshot.state.sleepTimerRevision).not.toBe(revPersisted)
+        expect(snapshot.state.sleepTimerCommandId).toBeUndefined()
         expect(snapshot.state.sleepTimerClearedBy).toEqual({ expiredRevision: revPersisted })
       })
       await sessionsModule.stop!()
@@ -1605,6 +1617,28 @@ describe('sessions', () => {
         command: { type: 'setSleepTimer', timer: { kind: 'time', durationMs: minutes(10) } },
         ifSleepTimerRevision: leftBehindRev,
       })).toEqual({ ok: false, error: 'sleep_timer_changed' })
+    })
+
+    it('does not extend the countdown when the original set is retried after history eviction', async () => {
+      const clock = stoppedClock()
+      const phone = await device('timer-retry-arm')
+      const command = { type: 'setSleepTimer', timer: { kind: 'time', durationMs: minutes(15) } } as const
+      await phone.send(command, 'delayed-arm')
+      for (let i = 0; i < 105; i++) {
+        await runCommand(user.id, phone.deviceId, {
+          commandId: `repeat-${i}`, command: { type: 'setRepeat', value: i % 2 ? 'all' : 'off' },
+        }, reply => expect(reply.ok).toBe(true))
+      }
+      await sessionsModule.stop!()
+      const [row] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, user.id))
+      expect((row!.state as { commandIds: string[] }).commandIds).not.toContain('delayed-arm')
+      const back = await device('timer-retry-back')
+      const before = await getSnapshot(user.id)
+      clock.advance(minutes(2))
+      expect.soft(await back.send(command, 'delayed-arm')).toEqual({ ok: true, version: before.version })
+      expect(await getSnapshot(user.id)).toEqual(before)
+      await back.send(command, 'fresh-arm')
+      expect((await getSnapshot(user.id)).state.sleepTimer).toEqual({ ...command.timer, endsAt: clock.now() + minutes(15) })
     })
 
     it('recognizes retries of the active host sleep timer receipt even after >100 unrelated edits and restart', async () => {
