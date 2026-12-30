@@ -85,6 +85,13 @@ export class Selection {
     return to
   }
 
+  /** The row the arrows go on from: the one clicked or reached last. Undefined with nothing picked. */
+  position(): number | undefined {
+    const key = this.head ?? this.anchor
+    const index = this.picked.size && key !== null ? this.keys.indexOf(key) : -1
+    return index < 0 ? undefined : index
+  }
+
   selectAll(): void {
     if (this.picked.size === this.keys.length) return
     this.anchor ??= this.keys[0] ?? null

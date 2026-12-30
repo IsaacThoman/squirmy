@@ -49,6 +49,7 @@ export function shortcutGroups(mac: boolean): { title: string; shortcuts: Shortc
       title: 'Song lists',
       shortcuts: [
         { keys: [['Click']], label: 'Select a song' },
+        { keys: [['↑'], ['↓']], label: 'Previous or next song in the list' },
         { keys: [[mod, 'Click']], label: 'Add or remove a song' },
         { keys: [[shift, 'Click'], [shift, '↑'], [shift, '↓']], label: 'Select a range' },
         { keys: [[mod, 'A']], label: 'Select all' },
