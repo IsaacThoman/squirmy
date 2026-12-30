@@ -3,6 +3,7 @@ import { Readable } from 'node:stream'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 import {
   ConnectInfo,
+  ConnectQuery,
   HostBackupEntry,
   HostBackupList,
   HostConfig,
@@ -27,6 +28,7 @@ import { renderSVG } from 'uqr'
 import { z } from 'zod'
 import { getConfig, type Config } from '../../config.js'
 import { AppError, badRequest, forbidden } from '../../lib/errors.js'
+import { isLanAddress, isLoopbackAddress, isShareableAddress, parseAddress } from './connect-address.js'
 
 const DEFAULT_TIMEOUT_MS = 30_000
 const LONG_TIMEOUT_MS = 300_000
@@ -364,10 +366,11 @@ function normalizeUpdateCheck(raw: unknown): HostUpdateCheckResult {
 }
 
 function buildEndpoints(
-  localUrl: string,
+  localUrl: string | undefined,
   lanUrl: string | undefined,
   publicUrl: string | undefined,
   relayActive: boolean,
+  publicDescription = 'Public URL configured for remote access.',
 ): ConnectEndpoint[] {
   const endpoints: ConnectEndpoint[] = []
   const seen = new Set<string>()
@@ -385,15 +388,50 @@ function buildEndpoints(
   push(
     'public',
     'Remote access',
-    relayActive ? 'Reach your server from anywhere through your relay.' : 'Public URL configured for remote access.',
+    relayActive ? 'Reach your server from anywhere through your relay.' : publicDescription,
     publicUrl,
   )
 
   return endpoints
 }
 
+/** Endpoints for a server running directly on its machine, whose interfaces are the network's. */
+function nativeEndpoints(config: Config): Pick<ConnectInfo, 'endpoints' | 'needsAddress'> {
+  const port = config.PORT
+  const localUrl = `http://localhost:${port}`
+  const lanIps = isLoopbackBindHost(config.HOST) ? [] : discoverLanIpv4()
+  const lanUrl = lanIps[0] ? `http://${lanIps[0]}:${port}` : undefined
+  const publicUrl = config.PUBLIC_URL ? trimTrailingSlash(config.PUBLIC_URL) : undefined
+
+  return { endpoints: buildEndpoints(localUrl, lanUrl, publicUrl, false), needsAddress: false }
+}
+
+/**
+ * Endpoints for a server inside a container. Its own interfaces and port say nothing about how
+ * other devices reach it, so the address comes from PUBLIC_URL, else from the one the admin
+ * typed or has open. With neither usable the page asks for one.
+ */
+function containerEndpoints(request: FastifyRequest, address: string | undefined): Pick<ConnectInfo, 'endpoints' | 'needsAddress'> {
+  // The page reports the address it is open at, which a proxy cannot change. Without it (the
+  // desktop client) this is the request's own, under the same TRUST_PROXY rules as other links.
+  const page = parseAddress(address)
+  const own = parseAddress(`${request.protocol}://${request.host}`)
+  const localUrl = [own, page].find(url => url && isLoopbackAddress(url))?.origin
+  const configured = parseAddress(getConfig().PUBLIC_URL)
+  if (configured && isShareableAddress(configured)) {
+    return { endpoints: buildEndpoints(localUrl, undefined, getConfig().PUBLIC_URL, false), needsAddress: false }
+  }
+  const reachable = [page, own].find(url => url && isShareableAddress(url))
+  if (!reachable) return { endpoints: buildEndpoints(localUrl, undefined, undefined, false), needsAddress: true }
+  const lan = isLanAddress(reachable)
+  return {
+    endpoints: buildEndpoints(localUrl, lan ? reachable.origin : undefined, lan ? undefined : reachable.origin, false, 'Use from your phone, tablet, or TV.'),
+    needsAddress: false,
+  }
+}
+
 /** Builds connection endpoints and QR codes for both Docker/standalone and supervised desktop installs. */
-export async function buildConnectInfo(request: FastifyRequest): Promise<ConnectInfo> {
+export async function buildConnectInfo(request: FastifyRequest, address?: string): Promise<ConnectInfo> {
   const config = getConfig()
   const supervised = isSupervised(config)
 
@@ -415,6 +453,7 @@ export async function buildConnectInfo(request: FastifyRequest): Promise<Connect
 
     return ConnectInfo.parse({
       endpoints: buildEndpoints(localUrl, lanUrl, publicUrl, status.relayEnabled),
+      needsAddress: false,
       bonjourEnabled: status.lanDiscovery,
       supervised: true,
       relayEnabled: status.relayEnabled,
@@ -426,14 +465,11 @@ export async function buildConnectInfo(request: FastifyRequest): Promise<Connect
     })
   }
 
-  const port = config.PORT
-  const localUrl = `http://localhost:${port}`
-  const lanIps = isLoopbackBindHost(config.HOST) ? [] : discoverLanIpv4()
-  const lanUrl = lanIps[0] ? `http://${lanIps[0]}:${port}` : undefined
-  const publicUrl = config.PUBLIC_URL ? trimTrailingSlash(config.PUBLIC_URL) : undefined
+  const { endpoints, needsAddress } = config.SQUIRMY_CONTAINER ? containerEndpoints(request, address) : nativeEndpoints(config)
 
   return ConnectInfo.parse({
-    endpoints: buildEndpoints(localUrl, lanUrl, publicUrl, false),
+    endpoints,
+    needsAddress,
     bonjourEnabled: Boolean(config.SQUIRMY_LAN_DISCOVERY),
     supervised: false,
     relayEnabled: false,
@@ -462,7 +498,8 @@ async function streamSupervisorDownload(reply: FastifyReply, routePath: string, 
 
 /** Registers `/admin/connect` and `/admin/host/*` routes inside the admin scope (protected by `requireAdmin`). */
 export function registerHostRoutes(app: FastifyInstance) {
-  app.get('/admin/connect', async (request): Promise<ConnectInfo> => buildConnectInfo(request))
+  app.get('/admin/connect', async (request): Promise<ConnectInfo> =>
+    buildConnectInfo(request, ConnectQuery.parse(request.query).address))
 
   app.get('/admin/host/status', async (request): Promise<HostStatus> => {
     const raw = await supervisorJson('/api/status')

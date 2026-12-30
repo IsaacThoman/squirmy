@@ -77,6 +77,8 @@ const Env = z.object({
   ),
   /** Per-launch control token paired with SQUIRMY_SUPERVISOR_URL. */
   SQUIRMY_SUPERVISOR_TOKEN: z.preprocess((value) => (value === '' ? undefined : value), z.string().min(1).optional()),
+  /** Set by the Docker image: the server's own network addresses are the container's, not the machine's. */
+  SQUIRMY_CONTAINER: z.enum(['true', 'false', '1', '0', '']).optional().transform(value => value === 'true' || value === '1'),
   /** Comma separated paths added as read-only library roots at start, unless a root already has the path. */
   SQUIRMY_LIBRARY_PATHS: z.string().optional(),
   /** Comma separated paths added as managed library roots (organized by the server) at start, unless a root already has the path. */

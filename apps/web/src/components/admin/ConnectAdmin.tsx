@@ -1,7 +1,7 @@
 import { formatBytes } from '@squirmy/client-core'
 import { queryKeys } from '@squirmy/contracts/runtime'
 import type { ConnectEndpoint, ConnectInfo, RelayState } from '@squirmy/contracts'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Copy, Globe, KeyRound, Laptop, QrCode, RefreshCw, RotateCw, Wifi } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
 import { errorMessage } from '@/api/errors'
@@ -44,9 +44,12 @@ function relayBadge(enabled: boolean, state: RelayState | undefined): { label: s
 export function ConnectAdmin() {
   const api = useApi()
   const queryClient = useQueryClient()
+  const [typedAddress, setTypedAddress] = useState<string>()
+  const address = typedAddress ?? window.location.origin
   const connect = useQuery({
-    queryKey: connectKey,
-    queryFn: () => api.admin.connect(),
+    queryKey: [...connectKey, address],
+    queryFn: () => api.admin.connect({ address }),
+    placeholderData: keepPreviousData,
     refetchInterval: query => (query.state.data?.supervised && query.state.data.relayStatus?.state === 'connecting' ? 3000 : false),
   })
 
@@ -90,7 +93,14 @@ export function ConnectAdmin() {
       {data && (
         <div className="flex flex-col gap-7">
           <Panel title="Connect a device" description="Point your camera or Squirmy mobile app at a QR code, or copy the server URL.">
-            {data.endpoints.length === 0 ? (
+            {data.needsAddress && (
+              <AddressForm
+                refused={typedAddress !== undefined && !connect.isPlaceholderData}
+                pending={connect.isPlaceholderData}
+                onSubmit={setTypedAddress}
+              />
+            )}
+            {data.needsAddress && localEndpoints.length === 0 ? null : data.endpoints.length === 0 ? (
               <EmptyState
                 className={cardClass}
                 icon={<QrCode />}
@@ -145,6 +155,50 @@ export function ConnectAdmin() {
         </div>
       )}
     </div>
+  )
+}
+
+/** Asks for the server's address when nothing it knows would work on another device. */
+function AddressForm({ refused, pending, onSubmit }: { refused: boolean; pending: boolean; onSubmit: (address: string) => void }) {
+  const [address, setAddress] = useState('')
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    if (address.trim()) onSubmit(address.trim())
+  }
+
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-4 rounded-xl border bg-card p-5" noValidate>
+      <p className="text-sm text-muted-foreground">
+        Other devices can’t open localhost. Enter this server’s network address, or set{' '}
+        <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">PUBLIC_URL</code> to keep one.
+      </p>
+      <Field
+        label="Server address"
+        htmlFor="connect-address"
+        error={refused ? 'Other devices can’t open that address.' : undefined}
+      >
+        <div className="flex flex-wrap gap-2">
+          <Input
+            id="connect-address"
+            type="url"
+            value={address}
+            onChange={event => setAddress(event.target.value)}
+            placeholder="http://192.168.1.20:4747"
+            autoCapitalize="none"
+            autoComplete="off"
+            spellCheck={false}
+            aria-invalid={refused || undefined}
+            aria-describedby={refused ? 'connect-address-message' : undefined}
+            className="min-w-56 flex-1 font-mono md:text-xs"
+          />
+          <Button type="submit" variant="primary" disabled={!address.trim()} pending={pending}>
+            <QrCode />
+            Show QR code
+          </Button>
+        </div>
+      </Field>
+    </form>
   )
 }
 
