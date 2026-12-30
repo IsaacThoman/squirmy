@@ -63,7 +63,6 @@ describe('scoped API tokens', () => {
   it('authenticates a bearer session whose token starts with sq_ while keeping invalid API keys rejected without session fallback', async () => {
     const syntheticSessionToken = `sq_${'A'.repeat(40)}`
     const randomTokenSpy = vi.spyOn(cryptoLib, 'randomToken').mockReturnValueOnce(syntheticSessionToken)
-    onTestFinished(() => randomTokenSpy.mockRestore())
     let member: Awaited<ReturnType<typeof signIn>>
     try {
       member = await signIn({ username: 'sq-prefix-session' })

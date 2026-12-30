@@ -528,7 +528,7 @@ export async function findAppPasswordByKey(apiKey: string): Promise<(AuthUser & 
 
 const apiTokenPattern = /^sq_[A-Za-z0-9_-]{43}$/
 
-/** Scoped API tokens are `sq_` plus 32 random base64url bytes (46 chars), distinct from 43-char session tokens. */
+/** A 43-character session can also start with `sq_`. Scoped API tokens have 43 characters after the prefix. */
 export function isApiToken(token: string): boolean {
   return apiTokenPattern.test(token)
 }
