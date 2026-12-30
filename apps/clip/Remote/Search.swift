@@ -459,7 +459,7 @@ struct JamSearchPage {
     next = nil
   }
 
-  mutating func received(_ answer: JamResults, at offset: Int) {
+  mutating func received(_ answer: JamResults, at offset: Int, libraryRevision: Int? = nil) {
     begin(at: offset)
     if query.scope == .all { scores = answer.scores }
     let prior = items.prefix(start)
@@ -470,7 +470,14 @@ struct JamSearchPage {
       if let identity = item.searchIdentity, !identities.insert(identity).inserted { return false }
       return true
     }
-    items = Array(prior) + progressiveOrder(page, after: items.dropFirst(start), pending: answer.status == .pending)
+    let previous = items.dropFirst(start)
+    var ranked = progressiveOrder(page, after: previous, pending: answer.status == .pending)
+    // A pending search can outlive a Library change. The heart refresh checks
+    // each ID once per revision, so keep its values when replacing those rows.
+    if let libraryRevision, libraryRevision != revision, !previous.isEmpty {
+      ranked = JamSearchLikes.merging(Array(previous), into: ranked)
+    }
+    items = Array(prior) + ranked
     failure = answer.status == .failed ? (offset > 0 ? .more : .catalog) : nil
     let candidate = offset + query.limit
     next = query.scope != .all && answer.status == .ready && answer.pageCount >= query.limit && candidate <= 450
