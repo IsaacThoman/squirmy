@@ -434,6 +434,35 @@ describe('sessions end to end', () => {
     expect((await getSnapshot(userId)).state).toMatchObject({ activeDeviceId: phone.id, playing: true, current: { id: third.id } })
   })
 
+  it.each(['seek', 'pause'] as const)('preserves a remote %s after an already playing phone receives Play offline', async (action) => {
+    const phone = await device('phone-offline-play')
+    const web = await device('web-offline-play')
+    phone.client.dispatch(playAlbum())
+    await settled()
+    await eventually(() => expect(engineState(phone).state).toBe('playing'))
+    time += 4_000
+    await offline(phone)
+    await eventually(() => expect(web.client.getSnapshot().session.stalled).toBe(true))
+
+    // A headset can send Play again while audio continues on the phone.
+    time += 500
+    phone.client.dispatch({ type: 'play' })
+    web.client.dispatch(action === 'seek' ? { type: 'seek', positionMs: 23_000 } : { type: 'pause' })
+    await eventually(async () => expect((await getSnapshot(userId)).state).toMatchObject(
+      action === 'seek' ? { positionMs: 23_000 } : { playing: false },
+    ))
+    time += 1_500
+    expect(engineState(phone)).toMatchObject({ state: 'playing', positionMs: 6_000 })
+    await online(phone)
+    await eventually(() => expect(phone.client.hasUnackedCommands()).toBe(false))
+    await settled()
+
+    const state = (await getSnapshot(userId)).state
+    expect(state.playing).toBe(action === 'seek')
+    expect(positionAt(state, time)).toBe(action === 'seek' ? 23_000 : 4_000)
+    expect(engineState(phone)).toMatchObject({ state: action === 'seek' ? 'playing' : 'paused', positionMs: positionAt(state, time) })
+  })
+
   it('lets a device advance while offline and applies its commands when it returns', async () => {
     const a = await device('device-a-e2e2')
     const b = await device('device-b-e2e2')
@@ -628,5 +657,108 @@ describe('sessions end to end', () => {
     expect(b.client.getSnapshot().session).toMatchObject({ activeDeviceId: 'device-a-e2e5', playing: true })
     await eventually(() => expect(engineState(b).state).toBe('idle'))
     expect(engineState(a)).toMatchObject({ state: 'playing' })
+  })
+
+  it('keeps listening progress after hearing only the first speed change before disconnecting', async () => {
+    const phone = await device('phone-rate')
+    const web = await device('web-rate')
+    phone.client.dispatch(playAlbum())
+    await settled()
+    await eventually(() => expect(engineState(phone).state).toBe('playing'))
+    time += 2_000
+    web.client.dispatch({ type: 'setRate', rate: 1.25 })
+    await settled()
+    const listeners = [...phone.socket.listeners('session:state')]
+    phone.socket.off('session:state')
+    web.client.dispatch({ type: 'setRate', rate: 1.5 })
+    await eventually(async () => expect((await getSnapshot(userId)).state.rate).toBe(1.5))
+    await sessionsModule.stop!()
+    await offline(phone)
+    await eventually(async () => expect((await getSnapshot(userId)).state.stalled).toBe(true))
+
+    time += 4_000
+    expect(engineState(phone).positionMs).toBe(7_000)
+    for (const listener of listeners) phone.socket.on('session:state', listener)
+    await online(phone)
+    expect((await getSnapshot(userId)).state).toMatchObject({ stalled: false, positionMs: 7_000, rate: 1.5 })
+    expect(engineState(phone)).toMatchObject({ state: 'playing', positionMs: 7_000 })
+  })
+
+  it.each([
+    { name: 'clean reconnect', seek: null, speed: null, duringGrace: false },
+    { name: 'missed seek', seek: 23_000, speed: null, duringGrace: false },
+    { name: 'missed restart at the original anchor', seek: 0, speed: null, duringGrace: false },
+    { name: 'missed seek followed by speed change', seek: 23_000, speed: 1.25, duringGrace: false },
+    { name: 'missed speed change', seek: null, speed: 1.25, duringGrace: false },
+    { name: 'two speed changes while disconnected', seek: null, speed: 1.5, duringGrace: true },
+  ])('resumes the correct position within disconnect grace — $name', async ({ seek, speed, duringGrace }) => {
+    const phone = await device('phone-grace')
+    const web = await device('web-grace')
+    phone.client.dispatch(playAlbum())
+    await settled()
+    await eventually(() => expect(engineState(phone)).toMatchObject({ state: 'playing', positionMs: 0 }))
+
+    // Simulate a downlink failure before the server notices the disconnect.
+    time += 4_000
+    const listeners = [...phone.socket.listeners('session:state')]
+    phone.socket.off('session:state')
+    if (seek !== null) {
+      web.client.dispatch({ type: 'seek', positionMs: seek })
+      await eventually(async () => expect((await getSnapshot(userId)).state).toMatchObject({ positionMs: seek, anchorAt: time }))
+    }
+    if (speed !== null && !duringGrace) {
+      web.client.dispatch({ type: 'setRate', rate: speed })
+      await eventually(async () => expect((await getSnapshot(userId)).state.rate).toBe(speed))
+    }
+    await offline(phone)
+    await eventually(async () => expect((await getSnapshot(userId)).state.stalled).toBe(true))
+
+    time += 1_000
+    if (speed !== null && duringGrace) {
+      for (const rate of [1.25, speed]) {
+        web.client.dispatch({ type: 'setRate', rate })
+        await eventually(async () => expect((await getSnapshot(userId)).state).toMatchObject({ rate, stalled: true }))
+      }
+    }
+    time += 1_000
+    expect(engineState(phone).positionMs).toBe(6_000)
+    for (const listener of listeners) phone.socket.on('session:state', listener)
+    await online(phone)
+    await settled()
+
+    const state = (await getSnapshot(userId)).state
+    expect(state).toMatchObject({ activeDeviceId: phone.id, playing: true, stalled: false, rate: speed ?? 1 })
+    expect(positionAt(state, time)).toBe(seek ?? 6_000)
+    expect(engineState(phone)).toMatchObject({ state: 'playing', positionMs: seek ?? 6_000 })
+  })
+
+  it.each(['speed', 'seek'] as const)('reconciles a remote %s after a buffering player resumes offline', async edit => {
+    const phone = await device('phone-underrun')
+    const web = await device('web-underrun')
+    phone.client.dispatch(playAlbum())
+    await settled()
+    await eventually(() => expect(engineState(phone).state).toBe('playing'))
+    time += 15_000
+    phone.engine.buffer()
+    await eventually(() => expect(web.client.getSnapshot().session).toMatchObject({ stalled: true, positionMs: 15_000 }))
+    await settled()
+    await offline(phone)
+    phone.engine.resume()
+    time += 1_000
+    if (edit === 'seek') {
+      web.client.dispatch({ type: 'seek', positionMs: 15_000 })
+      await eventually(async () => expect((await getSnapshot(userId)).state.anchorAt).toBe(time))
+    }
+    web.client.dispatch({ type: 'setRate', rate: 1.25 })
+    await eventually(async () => expect((await getSnapshot(userId)).state.rate).toBe(1.25))
+    time += 2_000
+    expect(engineState(phone).positionMs).toBe(18_000)
+    await online(phone)
+    await eventually(async () => expect((await getSnapshot(userId)).state.stalled).toBe(false))
+    await settled()
+
+    const expected = edit === 'seek' ? 15_000 : 18_000
+    expect(engineState(phone)).toMatchObject({ state: 'playing', positionMs: expected })
+    expect(positionAt((await getSnapshot(userId)).state, time)).toBe(expected)
   })
 })

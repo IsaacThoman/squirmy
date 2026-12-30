@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { JamCommandRequest } from './jam.js'
 import { PlaybackDescriptor } from './playback.js'
-import { CommandEnvelope, JamCommand, QueueEntry, QueueEntryRef, ServerEvent, SessionCommand, SessionHelloAck, SessionState, SignalReport, VisualizerSync } from './session.js'
+import { CommandEnvelope, JamCommand, QueueEntry, QueueEntryRef, ServerEvent, SessionCommand, SessionHello, SessionHelloAck, SessionState, SignalReport, VisualizerSync } from './session.js'
 
 const id = '00000000-0000-4000-8000-000000000001'
 
@@ -101,6 +101,28 @@ describe('sleep timer revision contract', () => {
       expect(SessionState.safeParse({ ...baseState, lastPlaybackCommandId }).success).toBe(false)
     }
 
+    expect(SessionState.parse(baseState).rateBasePlayback).toBeUndefined()
+    expect(SessionState.parse({ ...baseState, playbackRevision: 'play-2', lastPlaybackCommandId: 'rate-1', rateBasePlayback: { revision: 'play-1' } })).toMatchObject({
+      playbackRevision: 'play-2', lastPlaybackCommandId: 'rate-1', rateBasePlayback: { revision: 'play-1' },
+    })
+    expect(SessionState.parse({
+      ...baseState, playbackRevision: 'play-2', lastPlaybackCommandId: 'rate-1',
+      rateBasePlayback: { revision: 'p'.repeat(64), commandId: 'c'.repeat(64) },
+    })).toMatchObject({
+      rateBasePlayback: { revision: 'p'.repeat(64), commandId: 'c'.repeat(64) },
+    })
+    for (const rateBasePlayback of [
+      null,
+      {},
+      { revision: '' },
+      { revision: 'p'.repeat(65) },
+      { revision: 'play-1', commandId: '' },
+      { revision: 'play-1', commandId: 'c'.repeat(65) },
+      { revision: 'play-1', commandId: null },
+    ]) {
+      expect(SessionState.safeParse({ ...baseState, rateBasePlayback }).success).toBe(false)
+    }
+
     const base = { commandId: 'cmd-1', command: { type: 'pause' as const }, ifPlayback: { activeDeviceId: null, entryId: null } }
     expect(CommandEnvelope.parse(base).ifPlayback?.revision).toBeUndefined()
     expect(CommandEnvelope.parse({ ...base, ifPlayback: { ...base.ifPlayback, revision: null } }).ifPlayback?.revision).toBeNull()
@@ -108,6 +130,21 @@ describe('sleep timer revision contract', () => {
     expect(CommandEnvelope.parse({ ...base, ifPlayback: { ...base.ifPlayback, revision: 'p'.repeat(64) } }).ifPlayback?.revision).toBe('p'.repeat(64))
     expect(CommandEnvelope.safeParse({ ...base, ifPlayback: { ...base.ifPlayback, revision: '' } }).success).toBe(false)
     expect(CommandEnvelope.safeParse({ ...base, ifPlayback: { ...base.ifPlayback, revision: 'p'.repeat(65) } }).success).toBe(false)
+  })
+
+  it('validates the optional playhead revision in a session and a reconnect', () => {
+    expect(SessionState.parse(baseState).playheadRevision).toBeUndefined()
+    expect(SessionState.parse({ ...baseState, playheadRevision: null }).playheadRevision).toBeNull()
+    expect(SessionState.parse({ ...baseState, playheadRevision: 'play-1' }).playheadRevision).toBe('play-1')
+    expect(SessionState.safeParse({ ...baseState, playheadRevision: '' }).success).toBe(false)
+    const helloBase = { device: { id: 'phone-001', name: 'Phone', kind: 'ios' as const }, canPlay: true, detached: false }
+    const playingBase = { entryId: 'e1', positionMs: 5_000, at: 10_000 }
+    expect(SessionHello.parse({ ...helloBase, playing: playingBase }).playing?.revision).toBeUndefined()
+    expect(SessionHello.parse({ ...helloBase, playing: { ...playingBase, revision: null } }).playing?.revision).toBeNull()
+    expect(SessionHello.parse({ ...helloBase, playing: { ...playingBase, revision: 'play-1' } }).playing?.revision).toBe('play-1')
+    expect(SessionHello.parse({ ...helloBase, playing: { ...playingBase, revision: 'p'.repeat(64) } }).playing?.revision).toBe('p'.repeat(64))
+    expect(SessionHello.safeParse({ ...helloBase, playing: { ...playingBase, revision: '' } }).success).toBe(false)
+    expect(SessionHello.safeParse({ ...helloBase, playing: { ...playingBase, revision: 'p'.repeat(65) } }).success).toBe(false)
   })
 })
 
