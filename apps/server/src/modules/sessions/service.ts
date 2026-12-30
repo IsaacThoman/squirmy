@@ -353,6 +353,7 @@ function withRevisions(
   lastTransferCommandId?: string,
   sleepTimerCommandId?: string,
   lastPlaybackCommandId?: string,
+  rateBasePlayback?: Session['rateBasePlayback'],
 ): Session {
   if (
     session.sleepTimerRevision === sleepTimerRevision
@@ -361,6 +362,7 @@ function withRevisions(
     && session.playbackRevision === playbackRevision
     && session.lastTransferCommandId === lastTransferCommandId
     && session.lastPlaybackCommandId === lastPlaybackCommandId
+    && session.rateBasePlayback === rateBasePlayback
   ) return session
   const rest = { ...session }
   if (sleepTimerRevision === undefined) delete rest.sleepTimerRevision
@@ -375,6 +377,8 @@ function withRevisions(
   else rest.lastTransferCommandId = lastTransferCommandId
   if (lastPlaybackCommandId === undefined) delete rest.lastPlaybackCommandId
   else rest.lastPlaybackCommandId = lastPlaybackCommandId
+  if (rateBasePlayback === undefined) delete rest.rateBasePlayback
+  else rest.rateBasePlayback = rateBasePlayback
   return rest
 }
 
@@ -420,6 +424,7 @@ function commit(
     playback?: 'rotate' | 'preserve'
     playbackCommandId?: string
     transferCommandId?: string
+    rateBasePlayback?: Session['rateBasePlayback']
   },
 ): Change | null {
   const previous = record.session
@@ -438,8 +443,9 @@ function commit(
   // Keep proof of a successful playback edit or reclaim only for the revision that it established.
   const lastTransferCommandId = rotatePlayback ? options?.transferCommandId : previous.lastTransferCommandId
   const lastPlaybackCommandId = rotatePlayback ? options?.playbackCommandId : previous.lastPlaybackCommandId
+  const rateBasePlayback = rotatePlayback ? options?.rateBasePlayback : previous.rateBasePlayback
   next = withRevisions(
-    next, sleepTimerRevision, sleepTimerClearedBy, playbackRevision, lastTransferCommandId, sleepTimerCommandId, lastPlaybackCommandId,
+    next, sleepTimerRevision, sleepTimerClearedBy, playbackRevision, lastTransferCommandId, sleepTimerCommandId, lastPlaybackCommandId, rateBasePlayback,
   )
   // Sleep, catalog changes and remote controls can change what the receiver was asked to play.
   const moving = handoffs.get(record.key)
@@ -1669,6 +1675,14 @@ async function applyCommand(
   const clearedBy = expiredRevision ? { expiredRevision } : (clear || consumed) && deviceId ? { commandId } : undefined
   const armed = deviceId && command.type === 'setSleepTimer' && next.sleepTimer && next.sleepTimer !== record.session.sleepTimer
   const playback: 'rotate' | 'preserve' | undefined = consumed ? 'preserve' : rotatesPlayback(command) ? 'rotate' : undefined
+  // An owner rate change leaves playhead ownership intact, so record the exact revision it built on.
+  const rateBasePlayback = deviceId && playback === 'rotate' && command.type === 'setRate'
+    && record.session.playbackRevision !== undefined
+    ? {
+        revision: record.session.playbackRevision,
+        ...(record.session.lastPlaybackCommandId !== undefined ? { commandId: record.session.lastPlaybackCommandId } : {}),
+      }
+    : undefined
   const change = commit(
     record,
     next,
@@ -1681,6 +1695,7 @@ async function applyCommand(
           ...(playback ? { playback } : {}),
           ...(deviceId && playback === 'rotate' ? { playbackCommandId: commandId } : {}),
           ...(command.type === 'transfer' && command.deviceId === deviceId ? { transferCommandId: commandId } : {}),
+          ...(rateBasePlayback ? { rateBasePlayback } : {}),
         }
       : undefined,
   )
