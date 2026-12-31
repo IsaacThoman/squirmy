@@ -71,6 +71,17 @@ Fixed colours outside the palette are for content, not chrome: genre cards, swip
 - **No developer language** on a user's screen: no build hashes, no `localhost` or port, no internal names. The account sheet shows the server's host, and a server built from source says "Development build" rather than its commit. Real features keep their plain names: Settings says that others on the server, and in other music apps connected to it, see what you're playing.
 - **Names the server makes** read as titles: a daily mix is its label and "Mix" ("Indie Folk Mix", `mixTitle`, from the server's "Mix 3 · Indie Folk"), and Home's section names and the pages they open are title case ("Most Played", "New on This Server"). A name the user wrote stays as written; a new custom mix takes its starting point's name in title case.
 
+## Widgets and Live Activities
+
+The widget extension (`modules/app-intents/widgets`) draws the same things the app does, in SwiftUI:
+
+- **Now Playing** is the cover. Small is the cover edge to edge, easing into its own blurred backdrop under the title; medium has the cover filling the leading side, the song and plain transport symbols on the backdrop beside it. The backdrop is client-core's vibrant one (`Backdrop`, luminance at most 0.085), so it is dark in both appearances and its text is white, never a colour picked against the cover.
+- **Jump Back In** is Home's: the same covers, a playlist's mosaic and a mix's made cover included (`ItemCover`; the app sends their file names and `artTone` in the snapshot), on a quiet purple (`squirmySurface`).
+- **Nothing to show** is Squirmy: the worm across the whole widget and one line of text (`WormScene`).
+- **The mark is the worm** (`WormMark`), never a generic music or audio symbol. Where iOS tints widgets, and on the Lock Screen, it is the one-colour drawing. A Live Activity draws a gray box for an image larger than its space, so small sizes have pictures of their own in `Assets.xcassets`.
+- **Tinted and clear Home Screens and StandBy** take the background away. Each widget must read without it, so the small one shows its cover as a tile there.
+- **Downloads** name their colours: a Live Activity ignores the extension's accent colour and falls back to blue. In the expanded Dynamic Island everything sits in the bottom region, clear of the rounded corners.
+
 ## Chrome
 
 The Listen Together remote in the App Clip and installed app shares one SwiftUI interface. Use the phone's native lists, song cells, queue handles, playing bars, sliders, time labels and lyric line breaks. Keep the same three tabs, bottom accessory, Now Playing layout, cover colors, title sizes, gestures and motion. A guest's tap shows at once, before the host answers. Home draws from the shared queue, saved mixes and playlists. Library shows the host's music. Show the host's name and editing status under its title. Hearts, pins and playlist edits update the host's Library. In view-only mode, keep saved indicators visible and hide editing actions. The playback destination opens the guest list and name editor. Keep account actions, downloads and output transfers in the signed-in player.

@@ -33,6 +33,10 @@ export type SurfaceItem = {
   subtitle?: string;
   artwork?: string;
   color?: string;
+  /** File names of the covers a list's drawn cover shows, `artwork` first: a playlist's mosaic, a mix's row. */
+  covers?: string[];
+  /** The one colour of a mix's drawn cover. */
+  tone?: string;
   link: string;
 };
 

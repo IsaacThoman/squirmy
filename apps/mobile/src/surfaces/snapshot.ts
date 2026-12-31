@@ -2,7 +2,7 @@
  * What the widgets show and Siri suggests from, built from the session and Home. Plain data,
  * so it is tested without React Native; `SystemSurfaces` writes it into the App Group.
  */
-import { publicArtworkUrl } from '@squirmy/client-core';
+import { artTone, madeCoverCount, mosaicCovers, publicArtworkUrl } from '@squirmy/client-core';
 import type { Artwork, HomeResponse, QueueEntry, TrackSummary } from '@squirmy/contracts';
 import type { MediaSuggestionItem, SurfaceItem, SurfaceNowPlaying, SurfaceSnapshot } from '../../modules/app-intents';
 import { homeItemCollection } from '../library/collections';
@@ -55,7 +55,14 @@ export function surfaceSnapshot(input: SnapshotInput): SnapshotOutput {
       version: 1,
       signedIn: true,
       nowPlaying: nowPlaying(input, cover),
-      recent: recentItems(input.home).map(({ art, ...item }) => ({ ...item, ...cover(art) })),
+      recent: recentItems(input.home).map(({ art, arts, ...item }) => {
+        const covers = arts.map(each => cover(each).artwork).filter(name => name !== undefined);
+        return {
+          ...item, ...cover(art),
+          ...(covers.length ? { covers } : {}),
+          ...(item.kind === 'mix' ? { tone: artTone(art) } : {}),
+        };
+      }),
       updatedAt: input.now,
     },
     artwork,
@@ -79,7 +86,18 @@ function nowPlaying({ playing, now }: SnapshotInput, cover: (art: Artwork | null
   };
 }
 
-type RecentItem = Omit<SurfaceItem, 'artwork' | 'color'> & { art: Artwork | null | undefined };
+type RecentItem = Omit<SurfaceItem, 'artwork' | 'color' | 'covers' | 'tone'> & {
+  art: Artwork | null | undefined;
+  /** The covers its drawn cover shows: four for a playlist's mosaic, up to three for a mix's row. */
+  arts: Artwork[];
+};
+
+function drawnCovers(kind: SurfaceItem['kind'], artworks: readonly Artwork[]): Artwork[] {
+  const covers = mosaicCovers(artworks);
+  if (kind === 'mix') return covers.slice(0, madeCoverCount);
+  // A playlist with fewer than four wears its first cover alone.
+  return kind === 'playlist' && covers.length >= 4 ? covers.slice(0, 4) : [];
+}
 
 /** Home's Jump back in, as the widget's tiles: each opens its page in the Home tab. */
 export function recentItems(home: HomeResponse | undefined): RecentItem[] {
@@ -97,6 +115,7 @@ export function recentItems(home: HomeResponse | undefined): RecentItem[] {
     results.push({
       id, kind: collection.kind, title: collection.title, subtitle: collection.subtitle,
       link: String(collection.href), art: collection.artwork ?? collection.artworks?.[0],
+      arts: drawnCovers(collection.kind, collection.artworks ?? []),
     });
     if (results.length >= recentLimit) break;
   }
