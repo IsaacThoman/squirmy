@@ -171,12 +171,11 @@ function writeExtensionFiles(folder, mod) {
     [schemeKey]: scheme,
   }));
   fs.writeFileSync(path.join(folder, `${extensionName}.entitlements`), plist({ [groupEntitlement]: [appGroupOf(mod)] }));
-  // Provide Squirmy's brand purple as AccentColor so .tint / .accentColor in widgets and Live Activities match the app.
+  // The worm, for the widgets with nothing to show and the Live Activity.
+  fs.cpSync(path.join(__dirname, 'widgets', 'Assets.xcassets'), path.join(folder, 'Assets.xcassets'), { recursive: true });
+  // Provide Squirmy's brand purple as AccentColor so .tint / .accentColor in widgets match the app.
   const accentDir = path.join(folder, 'Assets.xcassets', 'AccentColor.colorset');
   fs.mkdirSync(accentDir, { recursive: true });
-  fs.writeFileSync(path.join(folder, 'Assets.xcassets', 'Contents.json'), JSON.stringify({
-    info: { author: 'xcode', version: 1 },
-  }, null, 2));
   fs.writeFileSync(path.join(accentDir, 'Contents.json'), JSON.stringify({
     colors: [
       {

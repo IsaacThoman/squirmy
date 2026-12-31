@@ -19,7 +19,7 @@ final class SurfaceStore {
   static let shared = SurfaceStore()
 
   /// Covers fill at most a medium widget's height at 3x.
-  private static let artworkPixels = 420
+  private static let artworkPixels = 540
   private let queue = DispatchQueue(label: "com.squirmy.surfaces")
   private var last: SurfaceSnapshot?
   /// The latest snapshot requested by JS (before missing-artwork stripping), so async cover fetches can re-commit it.
@@ -122,13 +122,14 @@ final class SurfaceStore {
     snapshot.recent = snapshot.recent.map { item in
       var item = item
       item.artwork = present(item.artwork)
+      item.covers = item.covers?.compactMap(present)
       return item
     }
 
     let previous = last ?? SurfacePaths.read()
     let nowPlayingChanged = !Self.sameNowPlaying(previous?.nowPlaying, snapshot.nowPlaying) || previous?.signedIn != snapshot.signedIn
     let recentChanged = previous?.recent != snapshot.recent || previous?.signedIn != snapshot.signedIn
-    let keep = Set([snapshot.nowPlaying?.artwork].compactMap { $0 } + snapshot.recent.compactMap(\.artwork))
+    let keep = Set([snapshot.nowPlaying?.artwork].compactMap { $0 } + snapshot.recent.flatMap { [$0.artwork].compactMap { $0 } + ($0.covers ?? []) })
       .union(keepArtworkNames)
       .union(fetchingNames)
     if previous != nil && !nowPlayingChanged && !recentChanged {

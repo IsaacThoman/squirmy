@@ -39,7 +39,7 @@ struct NowPlayingEntry: TimelineEntry {
   static var sample: NowPlayingEntry {
     NowPlayingEntry(
       date: Date(), signedIn: true,
-      item: SurfaceNowPlaying(title: "Song Title", artist: "Artist", album: "Album", artwork: nil, color: "#5B4F9A",
+      item: SurfaceNowPlaying(title: "Song Title", artist: "Artist", album: "Album", artwork: nil, color: nil,
                               playing: true, positionMs: 60_000, anchorAt: Date().timeIntervalSince1970 * 1000,
                               durationMs: 200_000, device: nil),
       live: true
@@ -91,7 +91,7 @@ struct NowPlayingView: View {
   let entry: NowPlayingEntry
   @Environment(\.widgetFamily) private var family
   @Environment(\.widgetRenderingMode) private var rendering
-  @Environment(\.colorScheme) private var scheme
+  @Environment(\.showsWidgetContainerBackground) private var showsBackground
 
   var body: some View {
     content
@@ -104,103 +104,123 @@ struct NowPlayingView: View {
     case .accessoryInline: inline
     case .accessoryCircular: circular
     case .accessoryRectangular: rectangular
-    case .systemMedium: medium
-    default: small
+    default:
+      if let item = entry.item, entry.signedIn {
+        let cover = entry.cover
+        Group {
+          if family == .systemMedium { medium(item, cover: cover) } else { small(item, cover: cover) }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.large)
+        .foregroundStyle(text)
+      } else {
+        WormScene(
+          title: entry.signedIn ? "Not Playing" : "Sign In to Squirmy",
+          message: entry.signedIn ? "Tap to pick some music." : "Tap to open the app."
+        )
+      }
     }
   }
 
   // MARK: Home Screen
 
-  private var small: some View {
-    let coverSize: CGFloat = entry.item?.device == nil ? 54 : 50
-    return VStack(alignment: .leading, spacing: 0) {
-      HStack(alignment: .top, spacing: 6) {
-        CoverView(image: entry.cover, color: entry.item?.color, symbol: "music.note", radius: 10, symbolSize: 22)
-          .frame(width: coverSize, height: coverSize)
-          .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
-        Spacer(minLength: 4)
-        if entry.item != nil {
-          playButton(visualSize: 34, hitSize: 40)
-        }
+  /// False where iOS takes the background away: tinted and clear Home Screens, and StandBy.
+  private var staged: Bool { rendering == .fullColor && showsBackground }
+
+  /// The cover is the widget, melting into its own backdrop under the title.
+  @ViewBuilder
+  private func small(_ item: SurfaceNowPlaying, cover: UIImage?) -> some View {
+    let backdrop = Backdrop.image(from: cover)
+    // Where the titles start, down the widget: the backdrop is whole from there.
+    let edge = item.device == nil ? 0.66 : 0.57
+    VStack(alignment: .leading, spacing: 0) {
+      if !staged {
+        SongCover(image: cover)
+          .frame(width: 72, height: 72)
+          .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
       }
-      Spacer(minLength: 4)
-      titles(lines: 1)
-      if entry.item != nil {
-        progress
-          .padding(.top, 6)
+      Spacer(minLength: 0)
+      HStack(alignment: .bottom, spacing: 4) {
+        titles(item, lines: 1)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        playButton(size: 24)
+          // The glyph lines up with the bar's end; its touch area runs into the margin.
+          .padding(.trailing, -10)
+          .padding(.bottom, -5)
       }
+      progress
+        .padding(.top, 8)
     }
+    .padding(14)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    .padding(12)
-    .dynamicTypeSize(...DynamicTypeSize.large)
-    .foregroundStyle(text)
-    .widgetBackground { background }
+    .widgetBackground {
+      SongCover(image: cover)
+        .overlay {
+          BackdropView(image: backdrop)
+            .mask {
+              LinearGradient(
+                // Eased at both ends, so no line shows where it starts.
+                stops: (0...8).map { step in
+                  let t = Double(step) / 8
+                  return .init(color: .black.opacity(t * t * (3 - 2 * t)), location: edge - 0.26 * (1 - t))
+                },
+                startPoint: .top, endPoint: .bottom
+              )
+            }
+        }
+    }
   }
 
-  private var medium: some View {
-    HStack(alignment: .center, spacing: 14) {
-      CoverView(image: entry.cover, color: entry.item?.color, symbol: "music.note", radius: 12, symbolSize: 32)
+  /// The cover fills the leading half to the edges; the song and its controls sit on the backdrop beside it.
+  private func medium(_ item: SurfaceNowPlaying, cover: UIImage?) -> some View {
+    HStack(spacing: 0) {
+      SongCover(image: cover)
         .frame(maxHeight: .infinity)
-        .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
       VStack(alignment: .leading, spacing: 0) {
-        titles(lines: entry.item?.device == nil ? 2 : 1)
+        titles(item, lines: item.device == nil ? 2 : 1, large: true)
         Spacer(minLength: 6)
-        if entry.item != nil {
-          progress
-          HStack(spacing: 0) {
-            Button(intent: PreviousTrackIntent()) { control("backward.fill", size: 20) }
-              .accessibilityLabel("Previous Song")
-            Spacer(minLength: 0)
-            playButton(visualSize: 40, hitSize: 44)
-            Spacer(minLength: 0)
-            Button(intent: NextTrackIntent()) { control("forward.fill", size: 20) }
-              .accessibilityLabel("Next Song")
-          }
-          .buttonStyle(.plain)
-          .padding(.top, 6)
+        progress
+        HStack(spacing: 0) {
+          Button(intent: PreviousTrackIntent()) { control("backward.fill") }
+            .accessibilityLabel("Previous Song")
+          Spacer(minLength: 0)
+          playButton(size: 32)
+          Spacer(minLength: 0)
+          Button(intent: NextTrackIntent()) { control("forward.fill") }
+            .accessibilityLabel("Next Song")
         }
+        .buttonStyle(.plain)
+        .padding(.top, 6)
+        .padding(.bottom, -6)
       }
+      .padding(16)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-    .padding(14)
-    .dynamicTypeSize(...DynamicTypeSize.large)
-    .foregroundStyle(text)
-    .widgetBackground { background }
+    .widgetBackground { BackdropView(image: Backdrop.image(from: cover)) }
   }
 
-  @ViewBuilder
-  private func titles(lines: Int) -> some View {
-    if !entry.signedIn {
-      Text("Open Squirmy to sign in")
-        .font(.subheadline.weight(.semibold))
-        .lineLimit(2)
-    } else if let item = entry.item {
-      VStack(alignment: .leading, spacing: 2) {
-        if let device = item.device {
-          Label(device, systemImage: "hifispeaker.fill")
-            .font(.caption2.weight(.semibold))
-            .lineLimit(1)
-            .opacity(0.8)
+  private func titles(_ item: SurfaceNowPlaying, lines: Int, large: Bool = false) -> some View {
+    VStack(alignment: .leading, spacing: large ? 2 : 1) {
+      if let device = item.device {
+        HStack(spacing: 4) {
+          Image(systemName: "hifispeaker.fill")
+          Text(device)
         }
-        Text(item.title)
-          .font(.subheadline.weight(.semibold))
-          .lineLimit(lines)
-        if let artist = item.artist {
-          Text(artist)
-            .font(.caption)
-            .lineLimit(1)
-            .opacity(0.75)
-        }
+        .font(.caption2.weight(.semibold))
+        .lineLimit(1)
+        .opacity(0.75)
       }
-      .id("\(item.title)\u{0}\(item.artist ?? "")\u{0}\(item.device ?? "")")
-      .contentTransition(.identity)
-    } else {
-      VStack(alignment: .leading, spacing: 2) {
-        Text("Not Playing").font(.subheadline.weight(.semibold))
-        Text("Squirmy").font(.caption).opacity(0.75)
+      Text(item.title)
+        .font(large ? .headline : .subheadline.weight(.semibold))
+        .lineLimit(lines)
+      if let artist = item.artist {
+        Text(artist)
+          .font(large ? .subheadline : .caption)
+          .lineLimit(1)
+          .opacity(0.75)
       }
     }
+    .id("\(item.title)\u{0}\(item.artist ?? "")\u{0}\(item.device ?? "")")
+    .contentTransition(.identity)
   }
 
   @ViewBuilder
@@ -218,18 +238,16 @@ struct NowPlayingView: View {
           .tint(text)
       }
     }
-    .frame(height: 6)
+    .frame(height: 4)
   }
 
-  private func playButton(visualSize: CGFloat, hitSize: CGFloat) -> some View {
+  private func playButton(size: CGFloat) -> some View {
     let icon = Image(systemName: entry.live ? "pause.fill" : "play.fill")
       .id(entry.live)
       .contentTransition(.identity)
-      .font(.system(size: visualSize * 0.5, weight: .semibold))
-      .frame(width: visualSize, height: visualSize)
-      .background(Circle().fill(text.opacity(0.16)))
-      .frame(minWidth: hitSize, minHeight: hitSize)
-      .contentShape(Circle())
+      .font(.system(size: size, weight: .semibold))
+      .frame(width: 44, height: 44)
+      .contentShape(Rectangle())
     return Group {
       if entry.live {
         Button(intent: PauseIntent()) { icon }
@@ -241,29 +259,15 @@ struct NowPlayingView: View {
     .accessibilityLabel(entry.live ? "Pause" : "Play")
   }
 
-  private func control(_ symbol: String, size: CGFloat) -> some View {
+  private func control(_ symbol: String) -> some View {
     Image(systemName: symbol)
-      .font(.system(size: size, weight: .semibold))
-      .frame(minWidth: 40, minHeight: 40)
+      .font(.system(size: 20, weight: .semibold))
+      .frame(width: 44, height: 44)
       .contentShape(Rectangle())
   }
 
-  /// The cover's color, deeper in Dark Mode, so the widget takes the music's look as Apple Music's does.
-  private var background: some View {
-    ZStack {
-      if let color = Color(hex: entry.item?.color) {
-        color
-        Color.black.opacity(backgroundOverlayOpacity(forHex: entry.item?.color, scheme: scheme))
-      } else {
-        Color(uiColor: .secondarySystemBackground)
-      }
-    }
-  }
-
-  private var text: Color {
-    guard rendering == .fullColor else { return .primary }
-    return preferredForeground(forHex: entry.item?.color, scheme: scheme) ?? .primary
-  }
+  /// White on the backdrop, which is dark in both appearances.
+  private var text: Color { staged ? .white : .primary }
 
   // MARK: Lock Screen
 
@@ -271,15 +275,20 @@ struct NowPlayingView: View {
     HStack(spacing: 8) {
       VStack(alignment: .leading, spacing: 1) {
         if let item = entry.item {
-          Label(item.device ?? "Squirmy", systemImage: item.device == nil ? "waveform" : "hifispeaker.fill")
+          if let device = item.device {
+            HStack(spacing: 4) {
+              Image(systemName: "hifispeaker.fill")
+              Text(device)
+            }
             .font(.caption2.weight(.semibold))
-            .widgetAccentable()
             .lineLimit(1)
-          Text(item.title).font(.headline).lineLimit(1)
+          }
+          Text(item.title).font(.headline).widgetAccentable().lineLimit(1)
           if let artist = item.artist { Text(artist).font(.caption).lineLimit(1).foregroundStyle(.secondary) }
+          if item.device == nil { progress.padding(.top, 5) }
         } else {
-          Label("Squirmy", systemImage: "waveform").font(.caption2.weight(.semibold)).widgetAccentable()
-          Text(entry.signedIn ? "Not Playing" : "Open to sign in").font(.headline).lineLimit(1)
+          Text("Squirmy").font(.headline).widgetAccentable()
+          Text(entry.signedIn ? "Not Playing" : "Open to Sign In").font(.caption).foregroundStyle(.secondary)
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -336,10 +345,9 @@ struct NowPlayingView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(entry.live ? "Pause" : "Play")
       } else {
-        Image(systemName: "music.note")
-          .font(.title3.weight(.semibold))
-          .widgetAccentable()
+        WormBadge()
           .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .accessibilityElement()
           .accessibilityLabel("Open Squirmy")
       }
     }

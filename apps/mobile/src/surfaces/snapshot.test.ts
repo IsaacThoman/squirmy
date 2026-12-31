@@ -1,5 +1,5 @@
 import { registerExternalArtwork } from '@squirmy/client-core';
-import type { AlbumSummary, HomeResponse, TrackSummary } from '@squirmy/contracts';
+import type { AlbumSummary, HomeResponse, MixSummary, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import { donationFor, intentItem } from './intents';
 import { recentItems, snapshotKey, suggestedMediaItems, surfaceSnapshot, type SnapshotInput } from './snapshot';
@@ -109,6 +109,27 @@ describe('Jump back in for the widget', () => {
       { id: 'artist:r1', link: 'artist/r1', title: 'Lumen Drift', art: art(3).id },
       { id: 'playlist:p1', link: 'playlist/p1', title: 'Night Drive', art: art(4).id },
     ]);
+  });
+
+  it('sends the covers a drawn cover shows: a mosaic’s four, a mix’s three with its colour, and one alone for a short playlist', () => {
+    const playlist = (id: string, artworks: ReturnType<typeof art>[]) => ({
+      kind: 'playlist' as const,
+      playlist: { id, name: id, description: null, ownerId: 'me', ownerName: 'Sam', isPublic: false, trackCount: 9, durationMs: 1, artworks, updatedAt: '2026-11-01T00:00:00.000Z' },
+    });
+    const mix = { id: 'm1', name: 'Dream Pop Mix', artworks: [art(1), art(1), art(2), art(3), art(4)], trackCount: 9 } as unknown as MixSummary;
+    const drawn: HomeResponse = { sections: [{ kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [
+      playlist('full', [art(1), art(2), art(3), art(4), art(5)]), playlist('short', [art(5), art(6)]), { kind: 'mix', mix },
+    ] }] };
+    const { snapshot, artwork } = surfaceSnapshot(input({ home: drawn }));
+    const [full, short, made] = snapshot.recent;
+    const names = (...ids: number[]) => ids.map(n => `${art(n).id}.jpg`);
+    expect(full).toMatchObject({ artwork: names(1)[0], covers: names(1, 2, 3, 4) });
+    expect(short).toMatchObject({ artwork: names(5)[0] });
+    expect(short).not.toHaveProperty('covers');
+    expect(made).toMatchObject({ covers: names(1, 2, 3), tone: expect.stringMatching(/^#[0-9a-f]{6}$/i) });
+    expect(full).not.toHaveProperty('tone');
+    // Every cover named is one the app fetches.
+    expect(Object.keys(artwork)).toEqual(expect.arrayContaining(names(1, 2, 3, 4, 5)));
   });
 
   it('is empty before Home has loaded, and holds a large widget’s worth', () => {
