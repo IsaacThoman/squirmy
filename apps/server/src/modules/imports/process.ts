@@ -14,7 +14,9 @@ import { emitWebhook } from '../integrations/webhooks.js'
  *
  * Each step is idempotent and records its outcome before the import moves to the next, so
  * after a crash the job (retried by pg-boss, or re-queued by `imports.sweep`) runs the
- * current step again and carries on.
+ * current step again and carries on. The job uses the same to leave an import that only
+ * waits for matching and look again later, so a metadata service that is slow or down
+ * never fills the few imports that run at once and keeps new files from being read.
  */
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, rename, rm, rmdir } from 'node:fs/promises'
@@ -29,7 +31,7 @@ import { enqueue, enqueueMany } from '../../jobs/index.js'
 import { AppError } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { invalidate } from '../../realtime/index.js'
-import { settleDelivery } from '../acquisition/delivery.js'
+import { deliveryEnded, settleDelivery } from '../acquisition/delivery.js'
 import { lockCatalog, removeOrphans } from '../library/cleanup.js'
 import { hasPresentFiles, openLibraryRoot } from '../library/root-availability.js'
 import { matchJobKey } from '../matching/index.js'
@@ -44,7 +46,8 @@ import { saveUploadedAlbums } from './uploads.js'
 import { announceImport, incomingFolder, releaseStaging, type ImportRow, type ImportWork } from './service.js'
 import { TEMP_PREFIX, treeFiles } from './staging.js'
 
-export type ImportProcessJob = { importId: string }
+/** `turn` counts the times this import gave up its place while its files waited for matching. */
+export type ImportProcessJob = { importId: string; turn?: number }
 
 export type ProcessOptions = {
   /** How long identification may run before what is still pending is left for review. */
@@ -55,11 +58,16 @@ export type ProcessOptions = {
   organizeWaitMs?: number
   /** File operations for the move into the root. Tests force `EXDEV` with them. */
   ops?: FileOps
+  /**
+   * Stop once the files are read and have waited this long for nothing but matching, for the
+   * caller to run the import again later. By default identification waits as long as it may.
+   */
+  leaveMatchingAfterMs?: number
   /** Aborted when the worker is shutting down so polling loops stop cleanly for resume. */
   signal?: AbortSignal
 }
 
-const defaults = { identifyTimeoutMs: 60 * 60_000, pollMs: 250, organizeWaitMs: 30 * 60_000 }
+const defaults = { identifyTimeoutMs: 60 * 60_000, pollMs: 250, organizeWaitMs: 30 * 60_000, leaveMatchingAfterMs: Infinity }
 type ResolvedProcessOptions = typeof defaults & ProcessOptions
 
 async function sleepUnlessAborted(ms: number, signal?: AbortSignal): Promise<boolean> {
@@ -92,24 +100,32 @@ async function load(importId: string): Promise<ImportRow | undefined> {
 
 /**
  * Runs every remaining step of a processing import. Another run of the same import in any
- * process holds a lock and makes this one return at once.
+ * process holds a lock and makes this one return at once. Returns `matching` when it stopped
+ * early because the files only wait for matching (`leaveMatchingAfterMs`).
  */
-export async function processImport(importId: string, options: ProcessOptions = {}): Promise<void> {
+export async function processImport(importId: string, options: ProcessOptions = {}): Promise<'matching' | void> {
   // On the lock connection: identification waits for other jobs' queries, so holding a
   // pooled connection here would let a few imports take the pool those jobs need.
-  await withSessionLock(importLockKey(importId), async () => {
-    while (!options.signal?.aborted && (await runStep(importId, options))?.status === 'processing');
+  const run = await withSessionLock(importLockKey(importId), async () => {
+    for (;;) {
+      if (options.signal?.aborted) return
+      const row = await runStep(importId, options)
+      if (row === 'matching') return row
+      if (row?.status !== 'processing') return
+    }
   })
+  return run.locked ? run.value : undefined
 }
 
 const importLockKey = (importId: string) => `squirmy.import:${importId}`
 
 /**
  * Runs the import's current step and moves it on to the next (or to `completed`). Returns
- * the row afterwards, or null when the import is not processing. Exported so tests can stop
+ * the row afterwards, null when the import is not processing, or `matching` when the step was
+ * left unfinished (`leaveMatchingAfterMs`). Exported so tests can stop
  * between steps, which is what a crash looks like to the next run.
  */
-export async function runStep(importId: string, options: ProcessOptions = {}): Promise<ImportRow | null> {
+export async function runStep(importId: string, options: ProcessOptions = {}): Promise<ImportRow | 'matching' | null> {
   if (options.signal?.aborted) return null
   const row = await load(importId)
   if (row?.status !== 'processing' || !row.step) return null
@@ -125,7 +141,7 @@ export async function runStep(importId: string, options: ProcessOptions = {}): P
       await moveIn(row, root, stats, settings.ops ?? realFileOps)
       break
     case 'identifying':
-      await identify(row, root, stats, work, settings)
+      if (await identify(row, root, stats, work, settings) === 'matching') return 'matching'
       break
     case 'filing':
       await file(row, root, stats, work, settings)
@@ -152,6 +168,8 @@ async function advance(row: ImportRow, stats: Stats, work: ImportWork): Promise<
     await invalidate('all', [queryKeys.library(), queryKeys.home()])
     await announceUploads(updated)
   }
+  // Owned by the acquisition module: the delivery's job may have stopped watching meanwhile.
+  if (!step && updated.kind === 'acquisition') await deliveryEnded(updated.id)
   if (!step) await emitWebhook('import.finished', { importId: updated.id, status: updated.status, kind: updated.kind }, updated.userId, updated.id)
   return updated
 }
@@ -163,6 +181,7 @@ export async function markFailed(importId: string, reason: string) {
   if (!row) return
   await releaseStaging(row)
   await announceImport(row)
+  if (row.kind === 'acquisition') await deliveryEnded(row.id)
   await emitWebhook('import.finished', { importId: row.id, status: row.status, kind: row.kind }, row.userId, row.id)
   // What already reached the root is listed among the uploads, to be deleted.
   if (row.kind !== 'acquisition') await announceUploads(row)
@@ -306,9 +325,10 @@ const ofImport = (row: ImportRow) => and(eq(mediaFiles.importId, row.id), sql`${
  * folder whenever rows are missing and no scan of the root is queued. The time limit
  * counts from the step's start, so a resumed run does not start the clock again; when it
  * runs out, duplicates are decided from the hashes known by then and the rest is left
- * for review.
+ * for review. With `leaveMatchingAfterMs` it returns `matching`, the step unfinished, once
+ * every file is read and has waited that long for matching alone.
  */
-async function identify(row: ImportRow, root: Root, stats: Stats, work: ImportWork, options: ResolvedProcessOptions) {
+async function identify(row: ImportRow, root: Root, stats: Stats, work: ImportWork, options: ResolvedProcessOptions): Promise<'matching' | void> {
   const deadline = (row.stepStartedAt ?? new Date()).getTime() + options.identifyTimeoutMs
   const folder = incomingFolder(row.id)
   let decided = row.duplicatesDecidedAt !== null
@@ -318,6 +338,7 @@ async function identify(row: ImportRow, root: Root, stats: Stats, work: ImportWo
   let pollDelay = options.pollMs
   let lastRows: number | undefined
   let lastPending: number | undefined
+  let matchingSince: number | undefined
   for (;;) {
     if (options.signal?.aborted) return
     const timeUp = Date.now() >= deadline
@@ -365,6 +386,9 @@ async function identify(row: ImportRow, root: Root, stats: Stats, work: ImportWo
         ${mediaFiles.probeStage} < 2 or ${mediaFiles.recordingId} is null
         or (${mediaFiles.matchStatus} = 'pending' and ${musicBrainzEnabled})
       )))::int`,
+      unread: sql<number>`(count(*) filter (where ${mediaFiles.probeError} is null and (
+        ${mediaFiles.probeStage} < 2 or ${mediaFiles.recordingId} is null
+      )))::int`,
     }).from(mediaFiles).where(ofImport(row))
     const expected = (stats.audioFiles ?? 0) - (stats.duplicatesSkipped ?? 0)
     if (decided && state!.rows >= expected && state!.pending === 0) return
@@ -376,6 +400,12 @@ async function identify(row: ImportRow, root: Root, stats: Stats, work: ImportWo
     if (timeUp) {
       work.timedOut = true
       return
+    }
+    if (decided && state!.rows >= expected && state!.unread === 0) {
+      matchingSince ??= Date.now()
+      if (Date.now() - matchingSince >= options.leaveMatchingAfterMs) return 'matching'
+    } else {
+      matchingSince = undefined
     }
     const progressed = Boolean(ready?.unclaimed) || Boolean(paths)
       || state!.rows !== lastRows || state!.pending !== lastPending

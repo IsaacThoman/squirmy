@@ -4,7 +4,7 @@ import { Id } from '@squirmy/contracts'
 import { and, eq, inArray, lt } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { imports } from '../../database/schema.js'
-import { enqueue, schedule } from '../../jobs/index.js'
+import { enqueue, findJob, schedule } from '../../jobs/index.js'
 import { AppError } from '../../lib/errors.js'
 import type { ServerModule } from '../types.js'
 import { startInbox, stopInbox } from './inbox.js'
@@ -17,6 +17,10 @@ export { addImportFile, commitImport, createImport, failImport, getImport, impor
 export { refileImport } from './process.js'
 
 const retryLimit = 3
+/** How long a run stays with files that wait for nothing but matching, which mostly takes a moment. */
+const leaveMatchingAfterMs = 1000
+/** The longest an import left to matching waits before it is looked at again; the waits double up to it. */
+const matchingWaitMaxSeconds = 60
 /** Imports that receive nothing for this long are expired. */
 const receivingMaxAgeMs = 24 * 60 * 60_000
 /** Staging folders without a live import are removed once they are this old. */
@@ -35,7 +39,8 @@ export async function sweepImports(now = Date.now()) {
     })
   }
   for (const { id } of await db.select({ id: imports.id }).from(imports).where(eq(imports.status, 'processing'))) {
-    await enqueue('imports.process', { importId: id }, { singletonKey: id })
+    const held = await findJob('imports.process', `${id}:0`) ?? await findJob('imports.process', `${id}:1`)
+    if (!held) await enqueue('imports.process', { importId: id }, { singletonKey: id, priority: -5 })
   }
   const names = (await readdir(stagingRoot()).catch(() => [])).filter((name) => Id.safeParse(name).success)
   const live = new Set((names.length === 0 ? [] : await db.select({ id: imports.id }).from(imports)
@@ -62,9 +67,17 @@ export const importsModule: ServerModule = {
     // systems, so a run can take hours; a second run of one import waits on its lock.
     // Runs mostly wait, and an on-demand track plays only once its import runs: playing an
     // album fetches the current track and the next two at once, so they must not queue.
-    jobs.define<ImportProcessJob>('imports.process', { concurrency: 4, retryLimit, timeoutSeconds: 6 * 60 * 60 }, async ({ importId }, { attempt, signal }) => {
+    // Matching asks MusicBrainz, which can be slow or down for minutes while the files already
+    // play, so an import with nothing else left gives its place up and is looked at again
+    // behind newer ones. Two alternating keys: this run still holds its own.
+    jobs.define<ImportProcessJob>('imports.process', { concurrency: 4, retryLimit, timeoutSeconds: 6 * 60 * 60 }, async ({ importId, turn = 0 }, { attempt, signal }) => {
       try {
-        await processImport(importId, { signal })
+        const left = await processImport(importId, { signal, leaveMatchingAfterMs: turn === 0 ? leaveMatchingAfterMs : 0 })
+        if (left === 'matching') {
+          await enqueue<ImportProcessJob>('imports.process', { importId, turn: turn + 1 }, {
+            singletonKey: `${importId}:${(turn + 1) % 2}`, startAfter: Math.min(matchingWaitMaxSeconds, 2 ** (turn + 1)), priority: -5,
+          })
+        }
       } catch (error) {
         if (signal.aborted) return
         if (!(error instanceof ImportFailure) && attempt <= retryLimit) throw error
