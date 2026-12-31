@@ -24,7 +24,7 @@ public struct PhoneCommand: Codable, Sendable, Equatable {
   public init(accountKey: String, action: Action, sentAt: Double?, deliveryId: String? = nil) {
     self.accountKey = accountKey
     self.action = action
-    self.sentAt = sentAt
+    self.sentAt = sentAt.flatMap { $0.isFinite ? $0 : nil }
     self.deliveryId = deliveryId.flatMap { $0.isEmpty ? nil : $0 }
   }
 
@@ -40,10 +40,16 @@ public struct PhoneCommand: Codable, Sendable, Equatable {
     case ("download.remove", let kind?, let id?): action = .removeDownload(kind: kind, id: id)
     default: return nil
     }
+    let rawSentAt: Double?
+    if let number = message["sentAt"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+      rawSentAt = number.doubleValue
+    } else {
+      rawSentAt = nil
+    }
     self.init(
       accountKey: accountKey,
       action: action,
-      sentAt: (message["sentAt"] as? NSNumber)?.doubleValue,
+      sentAt: rawSentAt,
       deliveryId: message["deliveryId"] as? String
     )
   }
@@ -200,7 +206,8 @@ public struct PhoneInbox: Codable, Sendable, Equatable {
     }
     guard command.accountKey == accountKey,
           command.action != .signOut || allowsSignOut else {
-      _ = accept(command)
+      // Do not advance the `|signOut` watermark when sign-out was declined for an independent login.
+      if command.action != .signOut { _ = accept(command) }
       recordTerminal(.ignored, for: command)
       return .handled(.ignored)
     }

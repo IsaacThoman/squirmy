@@ -28,7 +28,8 @@ public struct RGB: Sendable, Hashable {
   public init?(hex: String) {
     var digits = Substring(hex)
     if digits.hasPrefix("#") { digits = digits.dropFirst() }
-    guard digits.count >= 6, let value = Int(digits.prefix(6), radix: 16) else { return nil }
+    let prefix = digits.prefix(6)
+    guard prefix.count == 6, prefix.allSatisfy({ $0.isASCII && $0.isHexDigit }), let value = Int(prefix, radix: 16) else { return nil }
     self.init(UInt8(value >> 16 & 255), UInt8(value >> 8 & 255), UInt8(value & 255))
   }
 
@@ -114,8 +115,9 @@ public func backdropColor(_ hex: String?, _ appearance: BackdropAppearance) -> R
 
 /// A `size`-pixel square of a diagonal gradient through `colors`: a list with no cover (Liked Songs) draws its backdrop from it.
 public func gradientPixels(_ colors: [RGB], size: Int = 16) -> RGBAImage {
+  guard size > 0 else { return RGBAImage(width: 0, height: 0, pixels: []) }
   var pixels = [UInt8](repeating: 0, count: size * size * 4)
-  guard colors.count >= 2 else {
+  guard colors.count >= 2, size > 1 else {
     let color = colors.first ?? RGB(0, 0, 0)
     for at in stride(from: 0, to: pixels.count, by: 4) {
       pixels[at] = color.r
@@ -176,7 +178,9 @@ public struct Backdrop: Sendable, Equatable {
   }
 
   public static func solid(_ color: RGB, rows: Int = 3, columns: Int = 3) -> Backdrop {
-    Backdrop(image: RGBAImage(width: 1, height: 1, pixels: [color.r, color.g, color.b, 255]), mesh: Array(repeating: color, count: rows * columns), meshRows: rows, meshColumns: columns, top: color, bottom: color, average: color)
+    let meshRows = max(2, rows)
+    let meshColumns = max(2, columns)
+    return Backdrop(image: RGBAImage(width: 1, height: 1, pixels: [color.r, color.g, color.b, 255]), mesh: Array(repeating: color, count: meshRows * meshColumns), meshRows: meshRows, meshColumns: meshColumns, top: color, bottom: color, average: color)
   }
 
   init(image: RGBAImage, mesh: [RGB], meshRows: Int, meshColumns: Int, top: RGB, bottom: RGB, average: RGB) {
@@ -193,6 +197,14 @@ public struct Backdrop: Sendable, Equatable {
     self.image = image
     meshRows = max(2, rows)
     meshColumns = max(2, columns)
+    guard image.width > 0, image.height > 0 else {
+      let empty = RGB(0, 0, 0)
+      self.mesh = Array(repeating: empty, count: meshRows * meshColumns)
+      top = empty
+      bottom = empty
+      average = empty
+      return
+    }
     // Each mesh point takes the mean of the image around it, so a point on a stray pixel does not flicker.
     var mesh: [RGB] = []
     for row in 0..<meshRows {
@@ -213,10 +225,13 @@ public struct Backdrop: Sendable, Equatable {
 
   /// The mean in linear light of the pixels in the box, clipped to the image.
   static func mean(_ image: RGBAImage, x: ClosedRange<Int>, y: ClosedRange<Int>) -> RGB {
+    let loY = max(0, y.lowerBound), hiY = min(image.height - 1, y.upperBound)
+    let loX = max(0, x.lowerBound), hiX = min(image.width - 1, x.upperBound)
+    guard loY <= hiY, loX <= hiX else { return RGB(0, 0, 0) }
     var r = 0.0, g = 0.0, b = 0.0
     var count = 0.0
-    for row in max(0, y.lowerBound)...min(image.height - 1, y.upperBound) {
-      for column in max(0, x.lowerBound)...min(image.width - 1, x.upperBound) {
+    for row in loY...hiY {
+      for column in loX...hiX {
         let pixel = image.pixel(x: column, y: row)
         r += linearBytes[Int(pixel.r)]
         g += linearBytes[Int(pixel.g)]

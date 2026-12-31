@@ -205,7 +205,12 @@ private struct DownloadTotals {
     switch pending {
     case .downloading(let received, let expected):
       downloading += delta
-      if let expected, expected > 0 { partial += Double(delta) * min(1, max(0, Double(received) / Double(expected))) }
+      if downloading <= 0 {
+        downloading = 0
+        partial = 0
+      } else if let expected, expected > 0 {
+        partial += Double(delta) * min(1, max(0, Double(received) / Double(expected)))
+      }
     case .failed: failed += delta
     case .unavailable: unavailable += delta
     default: break
@@ -218,7 +223,7 @@ private struct DownloadTotals {
       : downloading > 0 ? .downloading
       : failed > 0 && failed + done + unavailable == total ? .failed
       : done > 0 ? .downloading : .queued
-    let fraction = total == 0 ? 1 : (Double(done) + (downloading == 0 ? 0 : partial)) / Double(total)
+    let fraction = total == 0 ? 1 : min(1, max(0, (Double(done) + (downloading == 0 ? 0 : partial)) / Double(total)))
     return CollectionProgress(done: done, total: total, bytes: bytes, state: state, unavailable: unavailable, fraction: fraction)
   }
 }
@@ -420,7 +425,9 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
       switch pending[ref.key] {
       case nil: setPending(.queued, for: ref.key)
       // A sync gives songs the server refused another chance.
-      case .unavailable?: setPending(.queued, for: ref.key)
+      case .unavailable?:
+        retryCounts?[ref.key] = nil
+        setPending(.queued, for: ref.key)
       default: break
       }
     }
@@ -528,6 +535,7 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
     let attempts: Int
     if case .failed(_, let previous, _) = state { attempts = previous + 1 } else { attempts = (retryCounts?[ref.key] ?? 0) + 1 }
     if attempts >= Self.maxAttempts {
+      retryCounts?[ref.key] = nil
       setPending(.unavailable(message: message), for: ref.key)
       return
     }
@@ -552,6 +560,11 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
     for (key, file) in files where !names.contains(file.fileName) {
       updateTotals(key, by: -1)
       removeFile(key, file)
+      guard owners[key] != nil else {
+        retryCounts?[key] = nil
+        summaries[key] = nil
+        continue
+      }
       pending[key] = .queued
       updateTotals(key, by: 1)
       schedule.update(key, .queued)

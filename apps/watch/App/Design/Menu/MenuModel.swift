@@ -221,16 +221,23 @@ struct MenuBuilder {
       frequent.append(MenuItem(id: "next", title: "Play next", symbol: "text.line.first.and.arrowtriangle.forward", action: .run { app.playNext([track]) }))
       frequent.append(MenuItem(id: "last", title: "Add to queue", symbol: "text.line.last.and.arrowtriangle.forward", action: .run { app.addToQueue([track]) }))
     }
-    frequent.append(heart(.track, track.id, liked: app.liked(track)))
+    if online { frequent.append(heart(.track, track.id, liked: app.liked(track))) }
     var playlistAndDownload: [MenuItem] = []
     if available {
       playlistAndDownload.append(MenuItem(id: "playlist", title: "Add to playlist", symbol: "text.badge.plus", action: .step(.addToPlaylist(.tracks([track])))))
     }
-    if app.downloads.progress(.track, track.id) != nil {
-      playlistAndDownload.append(MenuItem(id: "download", title: "Remove download", symbol: "trash", destructive: true, action: .run {
-        app.removeDownload(.track, track.id)
-        app.notice = Notice("Download removed", kind: .success, symbol: "trash")
-      }))
+    if let progress = app.downloads.progress(.track, track.id) {
+      let active = progress.state == .queued || progress.state == .downloading
+      playlistAndDownload.append(MenuItem(
+        id: "download",
+        title: active ? "Cancel download" : "Remove download",
+        symbol: active ? "xmark.circle" : "trash",
+        destructive: !active,
+        action: .run {
+          app.removeDownload(.track, track.id)
+          app.notice = Notice(active ? "Download cancelled" : "Download removed", kind: .success, symbol: active ? "xmark.circle" : "trash")
+        }
+      ))
     } else if available && app.downloadState(of: track) == .none {
       playlistAndDownload.append(MenuItem(id: "download", title: "Download", symbol: "arrow.down.circle", action: .run { await app.download(.track, track.id, title: track.title) }))
     }
@@ -357,7 +364,7 @@ struct MenuBuilder {
       guard let detail = await app.fetch(.album(album.id)) else { return nil }
       return (detail.tracks, .album(detail.summary))
     }, offlineOK: download == .done)
-    if let liked = app.liked(.album, album.id, loaded: album.liked) { items.append(heart(.album, album.id, liked: liked)) }
+    if online, let liked = app.liked(.album, album.id, loaded: album.liked) { items.append(heart(.album, album.id, liked: liked)) }
     if online {
       items.append(MenuItem(id: "playlist", title: "Add to playlist", symbol: "text.badge.plus", action: .step(.addToPlaylist(.album(album.id)))))
     }
@@ -412,7 +419,7 @@ struct MenuBuilder {
 
   private func artistItems(_ artist: ArtistSummary) -> [MenuItem] {
     var items: [MenuItem] = []
-    if let liked = app.liked(.artist, artist.id, loaded: artist.liked) { items.append(heart(.artist, artist.id, liked: liked)) }
+    if online, let liked = app.liked(.artist, artist.id, loaded: artist.liked) { items.append(heart(.artist, artist.id, liked: liked)) }
     if let item = pinItem(.artist, artist.id) { items.append(item) }
     items.append(MenuItem(id: "open", title: "Go to artist", symbol: "music.mic", action: .open(.artist(artist.id))))
     if online && !artist.blocked {
@@ -473,23 +480,25 @@ extension AppModel {
   /// A known member beyond the first page is unpinned because every pin is on that page.
   func menuPin(for subject: MenuSubject, albumId: String?, memberAlbumId: String?) -> Bool? {
     guard !isOffline else { return nil }
-    func lookup(_ kind: LibraryPinKind, _ id: String, member: Bool = false) -> Bool? {
-      guard let pinBook else { return nil }
-      return pinBook.pins[MenuBuilder.pinKey(kind, id)] ?? (member ? false : nil)
+    func lookup(_ kind: LibraryPinKind, _ id: String, passed: Bool? = nil, member: Bool = false) -> Bool? {
+      if let live = pinBook?.pins[MenuBuilder.pinKey(kind, id)] { return live }
+      if let passed { return passed }
+      guard pinBook != nil else { return nil }
+      return member ? false : nil
     }
     switch subject {
     case .nowPlaying:
       return albumId.flatMap { lookup(.album, $0, member: $0 == memberAlbumId) }
     case .album(let album, let pinned):
-      return pinned ?? lookup(.album, album.id, member: album.liked == true || album.id == memberAlbumId)
+      return lookup(.album, album.id, passed: pinned, member: album.liked == true || album.id == memberAlbumId)
     case .playlist(let playlist, let pinned):
-      return pinned ?? lookup(.playlist, playlist.id, member: true)
+      return lookup(.playlist, playlist.id, passed: pinned, member: true)
     case .liked(let pinned):
-      return pinned ?? lookup(.liked, likedSongsId, member: true)
+      return lookup(.liked, likedSongsId, passed: pinned, member: true)
     case .artist(let artist, let pinned):
-      return pinned ?? lookup(.artist, artist.id, member: artist.inLibrary || artist.liked == true)
+      return lookup(.artist, artist.id, passed: pinned, member: artist.inLibrary || artist.liked == true)
     case .mix(let mix, let pinned):
-      return pinned ?? lookup(.mix, mix.id, member: liked(.mix, mix.id, loaded: mix.liked) == true)
+      return lookup(.mix, mix.id, passed: pinned, member: liked(.mix, mix.id, loaded: mix.liked) == true)
     case .track: return nil
     }
   }

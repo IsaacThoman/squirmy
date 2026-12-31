@@ -19,10 +19,11 @@ final class WatchSettings {
   var streamOnCellular: Bool { didSet { save() } }
   /// Opens Now Playing when playback starts and at launch while something plays.
   var autoOpenNowPlaying: Bool { didSet { save() } }
-  var normalization: NormalizationMode { didSet { save() } }
+  var normalization: NormalizationMode { didSet { if !loading { normalizationChosen = true }; save() } }
 
   @ObservationIgnored private let defaults = UserDefaults.standard
   @ObservationIgnored private var loading = true
+  @ObservationIgnored private var normalizationChosen = false
   @ObservationIgnored var onDownloadPolicyChange: (() -> Void)?
 
   init() {
@@ -35,17 +36,30 @@ final class WatchSettings {
     streamOnCellular = stored.streamOnCellular ?? true
     autoOpenNowPlaying = stored.autoOpenNowPlaying ?? true
     normalization = stored.normalization ?? .auto
+    normalizationChosen = stored.normalizationChosen ?? (stored.normalization != nil)
     loading = false
   }
 
   /// Takes the account's choices for what this watch has not chosen itself.
   func adopt(_ settings: UserSettings) {
-    let stored = (defaults.data(forKey: "settings")).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) } ?? Stored()
-    if stored.normalization == nil { normalization = settings.normalization }
+    guard !normalizationChosen else { return }
+    loading = true
+    normalization = settings.normalization
+    loading = false
   }
 
   func reset() {
+    loading = true
     defaults.removeObject(forKey: "settings")
+    streamQuality = .high
+    cellularQuality = .dataSaver
+    downloadQuality = .high
+    downloadOnCellular = false
+    streamOnCellular = true
+    autoOpenNowPlaying = true
+    normalization = .auto
+    normalizationChosen = false
+    loading = false
   }
 
   private struct Stored: Codable {
@@ -56,13 +70,15 @@ final class WatchSettings {
     var streamOnCellular: Bool?
     var autoOpenNowPlaying: Bool?
     var normalization: NormalizationMode?
+    var normalizationChosen: Bool?
   }
 
   private func save() {
     guard !loading else { return }
     let stored = Stored(
       streamQuality: streamQuality, cellularQuality: cellularQuality, downloadQuality: downloadQuality, downloadOnCellular: downloadOnCellular,
-      streamOnCellular: streamOnCellular, autoOpenNowPlaying: autoOpenNowPlaying, normalization: normalization
+      streamOnCellular: streamOnCellular, autoOpenNowPlaying: autoOpenNowPlaying, normalization: normalizationChosen ? normalization : nil,
+      normalizationChosen: normalizationChosen
     )
     if let data = try? JSONEncoder().encode(stored) { defaults.set(data, forKey: "settings") }
   }

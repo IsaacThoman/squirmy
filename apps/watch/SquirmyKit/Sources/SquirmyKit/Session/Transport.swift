@@ -34,7 +34,7 @@ public struct SocketArguments: Sendable {
   }
 
   public var count: Int {
-    ((try? JSONDecoder().decode(ArgumentCount.self, from: json).value) ?? 0) - offset
+    max(0, ((try? JSONDecoder().decode(ArgumentCount.self, from: json).value) ?? 0) - offset)
   }
 }
 
@@ -50,6 +50,9 @@ private struct ArgumentAt<T: Decodable>: Decodable {
   init(from decoder: Decoder) throws {
     var container = try decoder.unkeyedContainer()
     let index = decoder.userInfo[Self.indexKey] as? Int ?? 0
+    guard index >= 0 else {
+      throw DecodingError.dataCorruptedError(in: container, debugDescription: "Negative argument index \(index)")
+    }
     for _ in 0..<index { _ = try container.decode(SkippedValue.self) }
     value = try container.decode(T.self)
   }

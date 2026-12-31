@@ -80,9 +80,12 @@ final class DownloadService {
   @ObservationIgnored private var latestWrite: UInt64 = 0
   @ObservationIgnored private var retryWriteAfter = 1
   @ObservationIgnored private var restoring = false
+  var isRestoring: Bool { restoring }
   @ObservationIgnored private var storageNeeded: (key: String, bytes: Int64)?
   @ObservationIgnored private lazy var session: URLSession = makeSession()
   @ObservationIgnored private let delegate = DownloadDelegate()
+  /// Whether the watch's server connection is currently offline (driven by `AppModel`, not `NWPathMonitor`).
+  @ObservationIgnored var isOffline: () -> Bool = { false }
   /// Called whenever downloads change (the phone's status).
   @ObservationIgnored var onChange: (() -> Void)?
   @ObservationIgnored var onFilesChanged: (@MainActor (Set<String>) -> Void)?
@@ -131,6 +134,11 @@ final class DownloadService {
           restoreError = error
           finishRestoreWaiters(.failure(error))
           downloadLog.error("Could not restore downloads: \(error.localizedDescription, privacy: .public)")
+          if error is DecodingError {
+            restoring = false
+            restoreTask = nil
+            return
+          }
           do { try await Task.sleep(for: .seconds(delay)) } catch { return }
           restoreError = nil
           delay = min(60, delay * 2)
@@ -424,7 +432,7 @@ final class DownloadService {
   func sync(force: Bool = false) async {
     let accountRevision = revisions.account
     await waitForRestore()
-    guard restoreTask == nil, accountRevision == revisions.account, account != nil, network.isOnline, !Task.isCancelled else { return }
+    guard restoreTask == nil, accountRevision == revisions.account, account != nil, !isOffline(), !Task.isCancelled else { return }
     if let syncTask {
       if force { forceSyncRequested = true }
       await syncTask.value
@@ -453,7 +461,7 @@ final class DownloadService {
 
   private func syncCollection(_ collection: DownloadCollection, planned: DownloadRevisions.Read) async {
     while !Task.isCancelled, requestedTasks.count >= concurrent, let task = requestedTasks.values.first { await task.value }
-    guard !Task.isCancelled, revisions.isCurrent(planned), network.isOnline else { return }
+    guard !Task.isCancelled, revisions.isCurrent(planned), !isOffline() else { return }
     let revision = revisions.begin(collection.id)
     try? await readCollection(collection.kind, collection.entityId, title: collection.title, revision: revision)
   }
@@ -478,7 +486,7 @@ final class DownloadService {
       requestedTasks[id] = Task {
         await readRequested(waiting, revision: revision)
         requestedTasks[id] = nil
-        if !Task.isCancelled, network.isOnline { readRequested() }
+        if !Task.isCancelled, !isOffline() { readRequested() }
       }
       if requestedTasks.count >= limit { break }
     }
@@ -624,7 +632,7 @@ final class DownloadService {
         if pruneArtwork {
           pruneArtwork = false
           let removed = await ArtworkLoader.shared.discardKept(in: index, base: account.serverURL, directory: directory)
-          if revisions.account == generation { keptBytes -= removed; updateStorage() }
+          if revisions.account == generation { keptBytes = max(0, keptBytes - removed); updateStorage() }
           continue
         }
         guard networkPause == nil, let key = pendingArtwork.popFirst() else { break }
@@ -668,16 +676,23 @@ final class DownloadService {
 
   // MARK: Fetching
 
+  /// Clears any latched background-events flag when entering the foreground so future wakeups wait cleanly.
+  func becameActive() {
+    deliveredBackgroundEvents = false
+  }
+
   /// Starts as many songs as the policy and the concurrency allow.
   func pump() {
     guard account != nil, let cache else { return }
     // A song list is small: it is read on any connection, and the songs follow the download policy.
     guard !restoring else { return }
-    if network.isOnline { readRequested() }
+    if !isOffline() { readRequested() }
     pumpArtwork()
     let allowsCellular = settings.downloadOnCellular
-    let obsolete = transfers.filter { ($0.value.allowsCellular ?? false) != allowsCellular }
-    cancelTransfers(Set(obsolete.keys), requeue: true)
+    if !allowsCellular {
+      let obsolete = transfers.filter { $0.value.allowsCellular == true }
+      cancelTransfers(Set(obsolete.keys), requeue: true)
+    }
     if let reason = networkPause {
       pausedReason = index.hasWork ? reason : nil
       return
@@ -871,7 +886,7 @@ final class DownloadService {
       // `SQUIRMY_HOLD_DOWNLOADS=1`: songs wait as if for Wi-Fi, so a screen's download progress can be held on screen.
       if ProcessInfo.processInfo.environment["SQUIRMY_HOLD_DOWNLOADS"] == "1" { return .cellular }
     #endif
-    return .network(online: network.isOnline, cellular: network.isCellular, allowsCellular: settings.downloadOnCellular)
+    return .network(online: !isOffline(), cellular: network.isCellular, allowsCellular: settings.downloadOnCellular)
   }
 
   /// What the watch has free for new files, if it says.
@@ -997,7 +1012,7 @@ final class DownloadService {
   /// SwiftUI's background task owns the execution time until the delegate drains its batch.
   func handleBackgroundEvents(for identifier: String) async {
     guard identifier == Self.sessionIdentifier else { return }
-    if !restoring { _ = session }
+    _ = session
     if deliveredBackgroundEvents { deliveredBackgroundEvents = false; return }
     let id = UUID()
     await withTaskCancellationHandler {

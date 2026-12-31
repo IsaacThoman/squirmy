@@ -31,10 +31,11 @@ public final class SystemScheduler: Scheduler {
   public func after(_ ms: Double, _ action: @escaping @MainActor () -> Void) -> Cancellable {
     // The task holds the timer, so a timer whose handle is dropped still fires (a fire-and-forget retry).
     let timer = TaskTimer()
+    let ns = Self.clampedNanoseconds(ms, minimum: 0)
     timer.task = Task { @MainActor in
-      try? await Task.sleep(nanoseconds: UInt64(max(0, ms) * 1_000_000))
+      defer { timer.task = nil }
+      try? await Task.sleep(nanoseconds: ns)
       guard !timer.cancelled, !Task.isCancelled else { return }
-      timer.task = nil
       action()
     }
     return timer
@@ -43,15 +44,23 @@ public final class SystemScheduler: Scheduler {
   @discardableResult
   public func every(_ ms: Double, _ action: @escaping @MainActor () -> Void) -> Cancellable {
     let timer = TaskTimer()
+    let ns = Self.clampedNanoseconds(ms, minimum: 1)
     // A repeating timer lives as long as its handle: drop the handle and it stops.
     timer.task = Task { @MainActor [weak timer] in
       while true {
-        try? await Task.sleep(nanoseconds: UInt64(max(1, ms) * 1_000_000))
+        try? await Task.sleep(nanoseconds: ns)
         guard let timer, !timer.cancelled, !Task.isCancelled else { return }
         action()
       }
     }
     return timer
+  }
+
+  private static func clampedNanoseconds(_ ms: Double, minimum: Double) -> UInt64 {
+    let ceiling = UInt64.max / 2
+    guard ms.isFinite else { return ms == .infinity ? ceiling : UInt64(minimum * 1_000_000) }
+    let ns = max(minimum, ms) * 1_000_000
+    return ns >= Double(ceiling) ? ceiling : UInt64(ns)
   }
 }
 
@@ -59,6 +68,12 @@ public final class SystemScheduler: Scheduler {
 final class TaskTimer: Cancellable {
   var task: Task<Void, Never>?
   var cancelled = false
+
+  isolated deinit {
+    cancelled = true
+    task?.cancel()
+    task = nil
+  }
 
   func cancel() {
     cancelled = true
@@ -116,6 +131,7 @@ public final class ManualScheduler: Scheduler {
 
   /// Moves the clock forward, firing every timer that comes due on the way, in order.
   public func advance(_ ms: Double) {
+    guard ms.isFinite, ms >= 0 else { return }
     let end = time + ms
     while true {
       timers.removeAll(where: \.cancelled)

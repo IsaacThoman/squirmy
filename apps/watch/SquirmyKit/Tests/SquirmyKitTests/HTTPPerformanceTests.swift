@@ -1065,4 +1065,95 @@ struct HTTPPerformanceTests {
     #expect(name == "a\"b")
     #expect(try SocketArguments(json: data, offset: 1).decode([String: String].self)["payload"] == "quoted\"")
   }
+
+  @Test func socketReportsOfflineFailureAndStopsCleanlyFromAckCallback() async throws {
+    let http = HTTPFixture()
+    defer { http.close() }
+    let clock = TestClock()
+    let socket = SocketClient(baseURL: http.base, token: { "token" }, urlSession: http.session, scheduler: clock)
+    defer { socket.stop() }
+    socket.start()
+    let first = try await http.request(0)
+    first.fail(URLError(.notConnectedToInternet))
+    try await waitUntil { socket.status == .waiting }
+    #expect(socket.lastFailureWasOffline)
+
+    socket.reconnectNow()
+    let open = try await http.request(1)
+    open.respond(200, Data(#"0{"sid":"sid2","pingInterval":500,"pingTimeout":500}"#.utf8))
+    let post = try await http.request(0, method: "POST")
+    post.respond(200)
+    let poll = try await http.request(2)
+    poll.respond(200, Data("40".utf8))
+    try await waitUntil { socket.isConnected }
+    #expect(!socket.lastFailureWasOffline)
+
+    // Stopping inside a pending ack callback during disconnect must not schedule a stray retry.
+    socket.request("cmd", true, timeoutMs: 5000) { _ in
+      socket.stop()
+    }
+    let heldPoll = try await http.request(3)
+    heldPoll.fail(URLError(.networkConnectionLost))
+    try await waitUntil { socket.status == .stopped }
+    let countAfterStop = http.requestCount
+    await clock.advance(30_000)
+    #expect(socket.status == .stopped)
+    #expect(http.requestCount == countAfterStop)
+  }
+
+  @Test func socketTimesOutConnectingHandshakeEvenIfEnginePingsKeepArriving() async throws {
+    let http = HTTPFixture()
+    defer { http.close() }
+    let clock = TestClock()
+    let socket = SocketClient(baseURL: http.base, token: { "token" }, urlSession: http.session, scheduler: clock)
+    defer { socket.stop() }
+    socket.start()
+    (try await http.request(0)).respond(200, Data(#"0{"sid":"sid3","pingInterval":5000,"pingTimeout":5000}"#.utf8))
+    let connectPost = try await http.request(0, method: "POST")
+    connectPost.respond(200)
+    // Deliver pings at t=0 and t=8s so the heartbeat watchdog (11s) is continually refreshed,
+    // without ever delivering socket.io connect ("40").
+    let poll1 = try await http.request(1)
+    poll1.respond(200, Data("2".utf8))
+    let poll2 = try await http.request(2)
+    await clock.advance(8_000)
+    #expect(socket.status == .connecting)
+    poll2.respond(200, Data("2".utf8))
+    _ = try await http.request(3)
+    // Advancing to t=15.1s crosses the 15s connect timeout (while the watchdog is at t=19s)
+    // and stays before the ~400-600ms reconnect retry fires.
+    await clock.advance(7_100)
+    #expect(socket.status == .waiting)
+  }
+
+  @Test func responseStoreRecoversFromCorrupted304WithoutLooping() async throws {
+    let http = HTTPFixture()
+    defer { http.close() }
+    let endpoint = Endpoint<Ok>("/health")
+    // Populate a valid cached entry with an ETag.
+    let firstTask = Task { try await http.cache.fetch(endpoint) }
+    let req0 = try await http.request(0)
+    req0.respond(200, Data("{}".utf8), etag: "\"v1\"")
+    _ = try await firstTask.value
+
+    // Corrupt the cached file bytes in place (keeping xattr ETag metadata intact) and reopen the store.
+    let jsonFiles = try FileManager.default.contentsOfDirectory(at: http.directory, includingPropertiesForKeys: nil)
+      .filter { $0.pathExtension == "json" && $0.lastPathComponent != "pinned.json" }
+    let file = try #require(jsonFiles.first)
+    let handle = try FileHandle(forWritingTo: file)
+    try handle.truncate(atOffset: 0)
+    try handle.write(contentsOf: Data("not-valid-json".utf8))
+    try handle.close()
+
+    let reopened = ResponseCache(api: APIClient(baseURL: http.base, token: { nil }, session: http.session), store: ResponseStore(directory: http.directory))
+    let task = Task { try await reopened.fetch(endpoint) }
+    let req1 = try await http.request(1)
+    #expect(req1.request.value(forHTTPHeaderField: "If-None-Match") == "\"v1\"")
+    req1.respond(304, Data(), etag: "\"v1\"")
+    // Store must immediately retry without If-None-Match and replace the poisoned entry.
+    let req2 = try await http.request(2)
+    #expect(req2.request.value(forHTTPHeaderField: "If-None-Match") == nil)
+    req2.respond(200, Data("{}".utf8), etag: "\"v1\"")
+    _ = try await task.value
+  }
 }

@@ -42,7 +42,10 @@ struct DownloadManifest: Codable, Sendable {
     let names = Dictionary(manifest.index.files.values.map { ($0.fileName, $0.ref.trackId) }, uniquingKeysWith: { first, _ in first })
     for file in songs where names[file.lastPathComponent] == nil { unlink(file) }
     manifest.index.requeueAll()
-    manifest.transfers = manifest.transfers.filter { manifest.index.pending[$0.key] != nil }
+    manifest.transfers = manifest.transfers.filter { key, transfer in
+      guard transfer.ref.key == key, case .queued? = manifest.index.pending[key] else { return false }
+      return true
+    }
     for transfer in manifest.transfers.values { manifest.index.started(transfer.ref, expected: transfer.descriptor.bytes.map(Int64.init)) }
     return (manifest, names)
   }

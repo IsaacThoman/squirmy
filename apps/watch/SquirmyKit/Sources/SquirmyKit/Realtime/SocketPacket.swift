@@ -76,10 +76,16 @@ public enum SocketPacket: Equatable, Sendable {
   public static func decode(_ data: Data) -> SocketPacket? {
     guard let type = data.first else { return nil }
     var rest = data.dropFirst()
-    // A namespace other than the default one starts with "/" and ends with ",".
+    // Only the default namespace "/" is supported; reject packets for other namespaces.
     if rest.first == UInt8(ascii: "/") {
-      guard let comma = rest.firstIndex(of: UInt8(ascii: ",")) else { return nil }
-      rest = rest[rest.index(after: comma)...]
+      let afterSlash = rest.dropFirst()
+      if afterSlash.first == UInt8(ascii: ",") {
+        rest = afterSlash.dropFirst()
+      } else if afterSlash.isEmpty {
+        rest = afterSlash
+      } else {
+        return nil
+      }
     }
     var id: Int?
     var digits = 0
@@ -101,7 +107,7 @@ public enum SocketPacket: Equatable, Sendable {
       guard let id else { return nil }
       return .ack(id: id, json: json)
     case UInt8(ascii: "4"):
-      let message = (try? JSONDecoder().decode(JSONValue.self, from: json))?["message"]?.string ?? "unauthorized"
+      let message = (try? JSONDecoder().decode(JSONValue.self, from: json))?["message"]?.string ?? ""
       return .connectError(message: message)
     default: return nil
     }

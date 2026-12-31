@@ -61,11 +61,8 @@ struct NowPlayingProvider: TimelineProvider {
     case .playing(let interval, _):
       let end = interval.upperBound
       let next = NowPlayingWidgetEntry(date: end, nowPlaying: entry.nowPlaying, artwork: entry.artwork)
-      let policy: TimelineReloadPolicy = entry.nowPlaying?.playsHere == true ? .never : .after(end.addingTimeInterval(60))
-      completion(Timeline(entries: [entry, next], policy: policy))
-    case .expiredRemote:
-      completion(Timeline(entries: [entry], policy: .after(entry.date.addingTimeInterval(60))))
-    case .idle, .paused, .playingUnknownDuration:
+      completion(Timeline(entries: [entry, next], policy: .never))
+    case .expiredRemote, .idle, .paused, .playingUnknownDuration:
       completion(Timeline(entries: [entry], policy: .never))
     }
   }
