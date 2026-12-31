@@ -1,7 +1,7 @@
-import { ARTIST_BLOCKED_LABEL, isArtistBlocked, searchContext, searchFilters, type SearchFilter, type SearchItem } from '@squirmy/client-core';
+import { ARTIST_BLOCKED_LABEL, isArtistBlocked, searchContext, type SearchFilter, type SearchItem } from '@squirmy/client-core';
 import type { AlbumSummary, ArtistSummary, MixSummary, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useFocusEffect, useIsFocused, useRouter } from 'expo-router';
+import { useFocusEffect, useIsFocused, useNavigation, useRouter } from 'expo-router';
 import { memo, useCallback, useMemo, useRef, useState, type ComponentRef, type RefObject } from 'react';
 import { ActivityIndicator, FlatList, StyleSheet, Text, TextInput, TVFocusGuideView, useWindowDimensions, View } from 'react-native';
 import { nativeTVSearch } from '../../../modules/tv-search';
@@ -10,9 +10,11 @@ import { useLibraryActions, useLiked, useLikeFailure } from '../../data/library'
 import { useGenreCovers, useGenres } from '../../data/queries';
 import { useRealtime } from '../../data/realtime';
 import { useCanPlay, useViewer } from '../../downloads/DownloadsProvider';
+import { useCapabilities, visibleSearchFilters } from '../../library/capabilities';
 import { pageHref, type Page } from '../../library/links';
 import { catalogNoteText, moreFailedText, searchEnd, searchFilterLabels, searchNotice, searchNoticeText } from '../../library/search';
 import { albumCollection, albumTypeLabels, artistCollection, mixCollection, playlistCollection, useCollectionDim } from '../../library/shared';
+import { watchTransitionSettled } from '../../library/useSettled';
 import { libraryEntry } from '../../library/albumActions';
 import { useRecentSearches, useSearchList } from '../../library/useSearchList';
 import { usePlaybackActions } from '../../playback';
@@ -67,6 +69,7 @@ export function SearchScreen() {
   const [folded, setFolded] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<SearchFilter>('all');
+  const searchFilters = visibleSearchFilters(useCapabilities());
   const list = useSearchList(query, filter);
   const recents = useRecentSearches();
   const genres = useGenres();
@@ -114,24 +117,22 @@ export function SearchScreen() {
     listRef.current?.scrollToOffset({ offset: resultsOffset, animated });
   };
 
-  // Reattaching the native keyboard on pop can briefly focus it before UIKit restores the
-  // result. Keep the list where it was and give the previous card or filter focus again.
-  const returning = useRef(false);
+  // On pop, tvOS reattaches the keyboard after the first frame. Keep the list where it
+  // was and restore the selected card once the native stack has actually reappeared.
+  const navigation = useNavigation<Parameters<typeof watchTransitionSettled>[0]>();
+  const returning = useRef<typeof focusMemory.last>(null);
   useFocusEffect(useCallback(() => {
-    const frame = requestAnimationFrame(() => {
-      if (!returning.current) return;
-      returning.current = false;
-      const target = resultFocus.current;
-      if (target) {
-        focusMemory.last = target;
-        target.requestTVFocus?.();
-      }
+    const target = returning.current;
+    const stop = target && watchTransitionSettled(navigation, () => {
+      returning.current = null;
+      focusMemory.last = target;
+      target.requestTVFocus?.();
     });
     return () => {
-      cancelAnimationFrame(frame);
-      returning.current = Boolean(resultFocus.current);
+      stop?.();
+      returning.current = resultFocus.current;
     };
-  }, []));
+  }, [navigation]));
   // What a song chosen from the results was found by, read when it is chosen: passed to every
   // card, each keystroke would draw them all again.
   const searchTerm = useRef('');
@@ -148,9 +149,14 @@ export function SearchScreen() {
           returnToKeyboard();
         }} />
       </TVFocusGuideView>;
-      case 'results': return <View ref={row.first ? firstResult : undefined} collapsable={false} style={[styles.row, stale && styles.stale]}>
-        {row.items.map(item => <Result key={`${item.type}:${resultId(item)}`} item={item} term={searchTerm} stale={stale} onViewed={recents.add} />)}
-      </View>;
+      case 'results': {
+        const cards = <View ref={row.first ? firstResult : undefined} collapsable={false} style={[styles.row, stale && styles.stale]}>
+          {row.items.map(item => <Result key={`${item.type}:${resultId(item)}`} item={item} term={searchTerm} stale={stale} onViewed={recents.add} />)}
+        </View>;
+        // Down from a centered filter can miss a lone card on the left. Mount the guide
+        // with the short row so tvOS lays it out even if the first result didn't change.
+        return row.items.length < resultColumns ? <TVFocusGuideView autoFocus>{cards}</TVFocusGuideView> : cards;
+      }
       case 'genres': return <View style={styles.row}>
         {row.names.map((name, index) => <GenreTile key={name} name={name} artwork={covers[row.start + index]} fallback={genreColors[(row.start + index) % genreColors.length]!} />)}
       </View>;
