@@ -61,11 +61,21 @@ export class Selection {
       this.head = key
       return this.replace(toggle ? [...this.picked, ...span] : span)
     }
-    this.anchor = key
-    this.head = key
-    if (!toggle) return this.replace([key])
+    if (!toggle) {
+      this.anchor = key
+      this.head = key
+      return this.replace([key])
+    }
     const next = new Set(this.picked)
-    if (!next.delete(key)) next.add(key)
+    if (next.delete(key)) {
+      const remaining = [...next].at(-1) ?? null
+      this.anchor = remaining
+      this.head = remaining
+    } else {
+      next.add(key)
+      this.anchor = key
+      this.head = key
+    }
     this.replace([...next])
   }
 
@@ -87,8 +97,12 @@ export class Selection {
 
   /** The row the arrows go on from: the one clicked or reached last. Undefined with nothing picked. */
   position(): number | undefined {
-    const key = this.head ?? this.anchor
-    const index = this.picked.size && key !== null ? this.keys.indexOf(key) : -1
+    if (!this.picked.size) return undefined
+    const key = (this.head !== null && this.picked.has(this.head) ? this.head : null)
+      ?? (this.anchor !== null && this.picked.has(this.anchor) ? this.anchor : null)
+      ?? [...this.picked].at(-1)
+      ?? null
+    const index = key !== null ? this.keys.indexOf(key) : -1
     return index < 0 ? undefined : index
   }
 

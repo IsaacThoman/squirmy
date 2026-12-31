@@ -120,6 +120,17 @@ describe('TrackList selection', () => {
     expect(arrow()).toBe(false)
   })
 
+  it('continues from the remaining picked row after Ctrl-deselecting another row', async () => {
+    renderList()
+    clickRow(0)
+    clickRow(2, { ctrlKey: true })
+    clickRow(2, { ctrlKey: true })
+    expect(picked()).toEqual(['Soft Signal'])
+    await userEvent.keyboard('{Shift>}{ArrowDown}{/Shift}')
+    expect(picked()).toEqual(['Soft Signal', 'Amber'])
+    expect(screen.getByRole('button', { name: 'Play Amber' })).toHaveFocus()
+  })
+
   it('lets go when the page is pressed elsewhere', () => {
     renderList()
     clickRow(1)
