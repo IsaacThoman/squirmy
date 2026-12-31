@@ -71,9 +71,7 @@ extension AppModel {
     try validateIntentSession(session)
     guard snapshot.session.current != nil else { throw SquirmyIntentError.nothingPlaying }
     guard !playingNow else { return }
-    let active = snapshot.session.activeDeviceId
-    let activeUnavailable = active == nil || isOffline || (active != deviceId && !snapshot.devices.contains { $0.id == active })
-    session.dispatch(.play(playHere: shouldPlayHere && activeUnavailable))
+    session.resumePlayback(isOffline: isOffline)
   }
 
   /// A page from the cache when fresh enough (and offline), else from the server; errors become Siri's words.
