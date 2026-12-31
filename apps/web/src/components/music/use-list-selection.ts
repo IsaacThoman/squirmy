@@ -3,8 +3,8 @@ import { isApple } from '@/lib/platform'
 import { useSelection, type RowSelection, type Selection } from './selection'
 
 /**
- * The selection whose list was used last: ⌘A and Escape pressed outside every list (focus on
- * the page) act on it, as they would in a desktop app's one list.
+ * The selection whose list was used last: ⌘A, Escape and ↑/↓ pressed outside every list (focus
+ * on the page, where a click on a row leaves it) act on it, as in a desktop app's one list.
  */
 let lastUsed: Selection | null = null
 
@@ -21,6 +21,9 @@ function rowAt(list: HTMLElement | null, index: number): HTMLElement | null {
   return list?.querySelector<HTMLElement>(`:scope > [data-row-index="${index}"]`) ?? null
 }
 
+/** Focus is on the page itself, not in another region with lists of its own (the sidebar, the queue, the player). */
+const onPage = (target: Element | null) => !target || target === document.body || target.id === 'main-content'
+
 /** Moves focus to the row at `index`: its play button, else the first control in it. */
 export function focusRow(list: HTMLElement | null, index: number): boolean {
   const row = rowAt(list, index)
@@ -34,7 +37,8 @@ export function focusRow(list: HTMLElement | null, index: number): boolean {
 /**
  * Multi-select for one list of rows, by key:
  * - a click picks a row, ⌘/Ctrl-click adds or removes one, Shift-click picks a range;
- * - ↑/↓ move focus between rows and Shift+↑/↓ grow the range;
+ * - ↑/↓ move focus between rows and Shift+↑/↓ grow the range, from the focused row or, with
+ *   focus on the page, from the row clicked last;
  * - ⌘/Ctrl+A picks every row (in the list with focus, else the one used last) and Escape lets go;
  * - a press elsewhere on the page lets go too.
  */
@@ -80,14 +84,23 @@ export function useListSelection(keys: readonly string[], list: RefObject<HTMLEl
       if (lastUsed !== selection || event.defaultPrevented) return
       const target = event.target instanceof Element ? event.target : null
       if (target?.closest(ownsKeys) || (target && list.current?.contains(target))) return
-      // From the page itself, not from another region with lists of its own (the sidebar, the queue, the player).
-      const onPage = !target || target === document.body || target.id === 'main-content'
-      if (commandKey(event) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'a' && onPage) {
+      if (commandKey(event) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'a' && onPage(target)) {
         event.preventDefault()
         selection.selectAll()
       } else if (event.key === 'Escape' && selection.size) {
         selection.clear()
       }
+    }
+    // Captured, so the player's shortcuts see the key as taken rather than change the volume.
+    const onCaptureArrow = (event: KeyboardEvent) => {
+      if ((event.key !== 'ArrowDown' && event.key !== 'ArrowUp') || lastUsed !== selection) return
+      if (event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey) return
+      const from = selection.position()
+      if (from === undefined || !rowAt(list.current, from) || !onPage(event.target instanceof Element ? event.target : null)) return
+      event.preventDefault()
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      const to = event.shiftKey ? selection.extend(from, step) : from + step
+      if (to !== undefined) focusRow(list.current, to)
     }
     const onCaptureKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || !selection.size || lastUsed !== selection || event.defaultPrevented) return
@@ -114,11 +127,13 @@ export function useListSelection(keys: readonly string[], list: RefObject<HTMLEl
       if (lastUsed && lastUsed !== selection) lastUsed.clear()
       lastUsed = selection
     })
+    window.addEventListener('keydown', onCaptureArrow, { capture: true })
     window.addEventListener('keydown', onCaptureKeyDown, { capture: true })
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('pointerdown', onPointerDown)
     return () => {
       unsubscribe()
+      window.removeEventListener('keydown', onCaptureArrow, { capture: true })
       window.removeEventListener('keydown', onCaptureKeyDown, { capture: true })
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('pointerdown', onPointerDown)

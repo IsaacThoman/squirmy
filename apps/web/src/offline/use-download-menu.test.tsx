@@ -30,6 +30,7 @@ function setup(songs: TrackSummary[]) {
       index = { groups: { [downloadKey(given)]: { target, keys } }, tracks: Object.fromEntries(keys.map((key, i) => [key, { track: saved[i]! } as OfflineTrack])) }
       for (const listener of listeners) listener()
     })
+    return true
   }
   function Subject() {
     const entries = useDownloadMenu(target, () => songs, true)
@@ -37,7 +38,7 @@ function setup(songs: TrackSummary[]) {
   }
   renderWithApp(
     <OnDemandContext value={{ viewer: { role: 'admin', canAcquire: true } }}>
-      <OfflineDownloadsContext value={{ store, download, canDownload: true, error: null }}><Subject /></OfflineDownloadsContext>
+      <OfflineDownloadsContext value={{ store, download, canDownload: true, error: null, resumeError: null }}><Subject /></OfflineDownloadsContext>
     </OnDemandContext>,
   )
 }
