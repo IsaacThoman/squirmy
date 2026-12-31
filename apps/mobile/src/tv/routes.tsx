@@ -1,3 +1,4 @@
+import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { Stack, Tabs, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback } from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -16,11 +17,17 @@ import { IdleReturn } from './ReturnToNowPlaying';
 import { SidebarProvider, sidebarTabs } from './Sidebar';
 import { colors } from './theme';
 
-/**
- * The tabs, in a sidebar like the system's media apps' (see `Sidebar`): each tab's first screen
- * draws the sidebar's pill and panel itself, so there is no tab bar here.
- */
+/** The glass sidebar is native on tvOS 26. Keep the in-page controls on older systems. */
 export function TvTabs() {
+  if (isLiquidGlassAvailable()) {
+    const { NativeTabs } = require('./NativeSidebar') as typeof import('./NativeSidebar');
+    return <SidebarProvider native>
+      <View style={styles.fill}>
+        <NativeTabs backBehavior="history" />
+        <IdleReturn />
+      </View>
+    </SidebarProvider>;
+  }
   return <SidebarProvider>
     <View style={styles.fill}>
       {/* No fade between tabs: after one, UIKit skipped the sidebar's Liquid Glass on every tab until the app restarted. */}

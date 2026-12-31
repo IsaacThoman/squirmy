@@ -1,5 +1,3 @@
-import { BlurView } from 'expo-blur';
-import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { useFocusEffect, useIsFocused, useRouter, useSegments, type Href } from 'expo-router';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { BackHandler, Pressable, StyleSheet, Text, TVFocusGuideView, useTVEventHandler, View } from 'react-native';
@@ -7,8 +5,9 @@ import { useAccount } from '../account/AccountProvider';
 import { BrandMark } from '../BrandMark';
 import { Icon } from '../ui';
 import { Focusable, focusClock, focusMemory } from './Focusable';
+import { Glass } from './Glass';
 import { sidebarMenuPress } from './sidebarModel';
-import { colors } from './theme';
+import { colors, tv } from './theme';
 import { acquireTVMenuKey, refreshTVMenuKey } from './tvMenuKey';
 
 /** The tabs, in the sidebar's order, with their symbols. Route names are the folders in `tv-app/(tabs)`. */
@@ -26,13 +25,17 @@ type SidebarActions = {
   /** The page on screen, which Menu scrolls back to its top. */
   setScrollToTop: (scroll: (() => void) | null) => void;
   /** A screen that handles Menu itself for now (an open panel), so the sidebar leaves it alone. */
-  setMenuOwner: (owned: boolean) => void;
+  setMenuOwner: (handler: (() => void) | null) => void;
   setOpen: (open: boolean) => void;
+  setHidden: (hidden: boolean) => void;
 };
 
 const navGraceMs = 600;
 
 type Chrome = SidebarActions & {
+  native: boolean;
+  hidden: boolean;
+  onExit?: () => void;
   /** Whether the sidebar is open. */
   isOpen: boolean;
   /** The sidebar has just closed: the pill takes no focus for a moment, so focus goes on into the page. */
@@ -71,6 +74,11 @@ export function useSidebarChrome(): Chrome | null {
   return useContext(ChromeContext);
 }
 
+// tvOS can keep the tab pill visible over a pushed React Native stack.
+export function usePushedPageTop() {
+  return useSidebarChrome()?.native ? tv.top : tv.pushedTop;
+}
+
 /** Stable sidebar callbacks that do not change when the sidebar opens or closes. */
 export function useSidebarActions(): SidebarActions | null {
   return useContext(ActionsContext);
@@ -80,6 +88,7 @@ export function useSidebarActions(): SidebarActions | null {
 export function useCurrentSidebarTab() {
   const segments: readonly string[] = useSegments();
   return {
+    inTabs: segments[0] === '(tabs)',
     tab: sidebarTabs.find(item => item.route === segments[1]) ?? sidebarTabs[1],
     // Not a page pushed over the tab's first one, such as (tabs)/(home)/album/[id], nor a modal over the tabs.
     atRoot: segments[0] === '(tabs)' && (segments.length <= 2 || segments[2] === 'index'),
@@ -87,15 +96,16 @@ export function useCurrentSidebarTab() {
 }
 
 /**
- * The sidebar's state for the tabs, and Menu on a tab's first page (`sidebarMenuPress`): it
- * scrolls the page back to its top, then opens the sidebar; with the sidebar open it collapses
- * it and gives focus back to what had it on the page. The pill and the panel themselves are drawn
- * by each tab's first screen (`TabRoot`): the focus engine only reaches what lies inside the screen on show.
+ * Share focus and Back handling across tabs. SwiftUI owns navigation on tvOS 26.
+ * Earlier versions render the pill and panel inside the focused screen.
  */
-export function SidebarProvider({ children }: { children: ReactNode }) {
-  const { atRoot } = useCurrentSidebarTab();
+export function SidebarProvider({ children, native = false }: { children: ReactNode; native?: boolean }) {
+  const [hidden, setHidden] = useState(false);
+  const { atRoot, inTabs } = useCurrentSidebarTab();
+  const router = useRouter();
   const [scrolled, setScrolled] = useState(false);
-  const [menuOwned, setMenuOwner] = useState(false);
+  const [menuOwner, setMenuOwner] = useState<(() => void) | null>(null);
+  const menuOwned = !!menuOwner;
   const [isOpen, setOpen] = useState(false);
   const [settling, setSettling] = useState(false);
   const wasOpen = useRef(false);
@@ -119,21 +129,17 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
   // Leaving a tab's first page (a page pushed over it, a modal) closes the sidebar.
   useEffect(() => { if (!atRoot) setOpen(false); }, [atRoot]);
 
-  // The app keeps the Menu key on a tab's first page, open or not, and while a screen owns Menu
-  // too, so a press is never the system's (which leaves the app) while the sidebar hands Menu over
-  // or takes it back. It is asked for again whenever what Menu does changes, as the native side
-  // may not be listening at launch.
+  // Leave Menu with SwiftUI on the native path. A root with something to close or
+  // scroll first handles that one press through the tab content's onExitCommand.
+  const capture = atRoot && !native;
   useEffect(() => {
-    if (!atRoot) return;
-    return acquireTVMenuKey();
-  }, [atRoot]);
+    if (capture) return acquireTVMenuKey();
+  }, [capture]);
   useEffect(() => {
-    if (atRoot) refreshTVMenuKey();
-  }, [atRoot, isOpen, menuOwned, scrolled]);
-  // Added again as the sidebar opens, so it is the newest listener and hears Menu before a
-  // screen that owns it: an open sidebar closes before anything under it does.
+    if (capture) refreshTVMenuKey();
+  }, [capture, isOpen, menuOwned, scrolled]);
   useEffect(() => {
-    if (!atRoot) return;
+    if (!capture) return;
     const listener = BackHandler.addEventListener('hardwareBackPress', () => {
       switch (sidebarMenuPress({ open: isOpen, owned: menuOwned, scrolled: scrolled && scrollToTop.current !== null })) {
         case 'close':
@@ -150,15 +156,22 @@ export function SidebarProvider({ children }: { children: ReactNode }) {
       }
     });
     return () => listener.remove();
-  }, [atRoot, isOpen, menuOwned, scrolled]);
+  }, [capture, isOpen, menuOwned, scrolled]);
 
   const actions = useMemo<SidebarActions>(() => ({
     setScrolled,
     setScrollToTop: scroll => { scrollToTop.current = scroll; },
-    setMenuOwner,
+    setMenuOwner: handler => setMenuOwner(() => handler),
+    setHidden,
     setOpen,
   }), []);
-  const chrome = useMemo<Chrome>(() => ({ ...actions, isOpen, settling, lastLeft }), [actions, isOpen, settling]);
+  // The system sidebar would otherwise consume Back before a nested stack can pop.
+  const onExit = native && inTabs && !isOpen
+    ? (atRoot ? menuOwner ?? (scrolled ? scrollToTop.current : null) : router.back)
+    : null;
+  const chrome = useMemo<Chrome>(() => ({
+    ...actions, native, hidden, isOpen, settling, lastLeft, onExit: onExit ?? undefined,
+  }), [actions, native, hidden, isOpen, settling, onExit]);
   return <ActionsContext.Provider value={actions}>
     <ChromeContext.Provider value={chrome}>{children}</ChromeContext.Provider>
   </ActionsContext.Provider>;
@@ -185,7 +198,7 @@ function useSidebarEntry(edge: 'pill' | 'left') {
     shownAt.current = Date.now();
     return () => { shownAt.current = Infinity; };
   }, []));
-  const enabled = Boolean(onScreen && chrome && !chrome.isOpen && !chrome.settling);
+  const enabled = Boolean(onScreen && chrome && !chrome.native && !chrome.isOpen && !chrome.settling);
   const openOnFocus = () => {
     if (!enabled || !(focusClock.previous > shownAt.current) || !focusMemory.last) return false;
     // A touch swipe can move focus before (or without) a remote key event. Reaching
@@ -218,7 +231,13 @@ export function SidebarPill({ hidden = false, fixed = false }: { hidden?: boolea
   const { tab } = useCurrentSidebarTab();
   const [pill, setPill] = useState<ComponentRef<typeof Pressable> | null>(null);
   const [pillFocused, setPillFocused] = useState(false);
-  const visible = !hidden && chrome && !chrome.isOpen;
+  const setHidden = chrome?.native ? chrome.setHidden : undefined;
+  useFocusEffect(useCallback(() => {
+    if (!setHidden) return;
+    setHidden(hidden);
+    return () => setHidden(false);
+  }, [hidden, setHidden]));
+  const visible = !hidden && chrome && !chrome.native && !chrome.isOpen;
   useEffect(() => {
     if (!visible || !enabled) setPillFocused(false);
   }, [visible, enabled]);
@@ -256,7 +275,7 @@ export function SidebarPanel() {
   const router = useRouter();
   const inside = useRef(0);
   const leaving = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const visible = Boolean(chrome?.isOpen && focusedScreen);
+  const visible = Boolean(chrome?.isOpen && !chrome.native && focusedScreen);
   useEffect(() => {
     if (visible) return;
     inside.current = 0;
@@ -328,15 +347,6 @@ export function SidebarPanel() {
   </View>;
 }
 
-/**
- * The system's Liquid Glass where tvOS has it (26 and later): its own material, rim and corner,
- * nothing drawn over or clipped from it. A dark blur with a hairline rim before.
- */
-function Glass({ style, children }: { style: object; children: ReactNode }) {
-  if (isLiquidGlassAvailable()) return <GlassView glassEffectStyle="regular" style={style}>{children}</GlassView>;
-  return <BlurView intensity={80} tint="dark" style={[style, styles.blurFallback]}>{children}</BlurView>;
-}
-
 function Clock() {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -355,7 +365,6 @@ const styles = StyleSheet.create({
   dim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.5)' },
   // The system's sidebar: 355 wide, 37 from the corner, a 40 pt corner.
   panel: { position: 'absolute', top: 37, left: 37, width: 355, borderRadius: 40 },
-  blurFallback: { overflow: 'hidden', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', backgroundColor: 'rgba(36,36,38,0.55)' },
   items: { paddingHorizontal: 19, paddingTop: 23, paddingBottom: 26, gap: 2 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 9, height: 76, paddingHorizontal: 4, marginBottom: 14 },
   avatar: { width: 50, height: 50, borderRadius: 25, overflow: 'hidden' },

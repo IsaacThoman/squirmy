@@ -10,6 +10,7 @@ import { SystemButton } from '../Button';
 import { rowsMenu } from '../menus';
 import { OfflineMark } from '../OfflineMark';
 import { SongRow } from '../SongRow';
+import { usePushedPageTop } from '../Sidebar';
 import { tv, type } from '../theme';
 import { MoreSpinner } from './CollectionGrid';
 
@@ -52,13 +53,14 @@ type Props = {
  * list of thousands stays quick.
  */
 export function TrackListPage({ art, backdrop, title, credit, facts, count, addedBy, buttons, description, tracks, keys, rowMenu, onPlay, onEndReached, loadingMore = false, empty }: Props) {
+  const top = usePushedPageTop();
   const renderRow = useCallback(({ item: track, index }: { item: TrackSummary; index: number }) => <SongRow track={track} cover
     subtitle={track.artistCredit} addedBy={addedBy?.[index]} menu={rowMenu?.(index)} onPress={() => onPlay(index)} />, [addedBy, onPlay, rowMenu]);
   const { height } = useWindowDimensions();
   const keyOf = useCallback((track: TrackSummary, index: number) => keys?.[index] ?? `${track.id}:${index}`, [keys]);
   return <View style={styles.page}>
     <ArtworkBackdrop artwork={backdrop} />
-    <View style={styles.art} pointerEvents="none">{art}</View>
+    <View style={[styles.art, { top }]} pointerEvents="none">{art}</View>
     <ArtworkSurface>
     {/* On the TV a vertical list sits in a focus guide of no size of its own, so it is given the screen's height rather than flex. */}
     <View style={styles.column}><FlatList
@@ -66,7 +68,7 @@ export function TrackListPage({ art, backdrop, title, credit, facts, count, adde
       renderItem={renderRow}
       keyExtractor={keyOf}
       style={[styles.list, { height }]}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingTop: top + 20 }]}
       showsVerticalScrollIndicator={false}
       onEndReached={onEndReached}
       onEndReachedThreshold={2}
@@ -128,10 +130,10 @@ export function ListEmptyMessage({ title, description }: { title: string; descri
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
-  art: { position: 'absolute', left: tv.gutter, top: tv.gutter },
+  art: { position: 'absolute', left: tv.gutter },
   column: { position: 'absolute', left: listLeft, right: 0, top: 0, bottom: 0 },
   list: { overflow: 'visible' },
-  content: { paddingTop: tv.gutter + 20, paddingBottom: 120, paddingLeft: 30, paddingRight: tv.gutter - 30 },
+  content: { paddingBottom: 120, paddingLeft: 30, paddingRight: tv.gutter - 30 },
   header: { paddingHorizontal: 16, marginBottom: 20 },
   // Always over the cover's colours, so in the artwork ink.
   title: { ...type.largeTitle, fontSize: 64, color: artworkInk.text },

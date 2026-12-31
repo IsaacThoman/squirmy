@@ -22,7 +22,7 @@ If password sign-in is enabled, choose **Use Password** instead. Apple TV cannot
 
 ## Navigating with the Siri Remote
 
-The left sidebar holds **Search**, **Home**, **Library**, **Now Playing**, and **Settings**. It folds away as you browse; press **Back** (or **Menu**) from a tab's top level to reopen or close it.
+The left sidebar holds **Search**, **Home**, **Library**, **Now Playing**, and **Settings**. It folds away as you browse. Press **Back** (or **Menu**) at the top of a tab to open it. Move right to return to the page. On tvOS 26, pressing **Back** again with the sidebar open can take you to the Apple TV Home Screen.
 
 - **Play/Pause** works from anywhere in the app.
 - **Hold the click** on a song, album, or cover for its menu (queueing, playlists, **Similar songs**, library heart, star rating, credits, blocking, or wantlist).
@@ -32,7 +32,7 @@ Home, Library, mixes, Search, and shared playback follow the [web app](./web.md)
 
 ## Now Playing on TV
 
-**Now Playing** starts with a large cover and remembers your layout on this Apple TV. Use **Play/Pause** on the remote or press Select on the progress bar. Move up from the bar for playback and song options, or down for track info and display controls.
+**Now Playing** starts with a large cover and remembers your layout on this Apple TV. Use **Play/Pause** on the remote or press Select on the progress bar. Move up from the bar for playback and song options, or down for track info and display controls. **Playback device**, **Listen together**, and **Track info** open on the right. Press **Back** to dismiss them.
 
 - Choose the waveform to switch [visualizers](./web.md#visualizers) between **Off**, **Liquid**, and **MilkDrop** (with synced **Liked presets**, **All presets**, like/unlike for the current preset, previous/next/random controls, and **Auto-cycle** over **All** or **Liked** presets in order or with **Randomize**). This also updates **Settings → Now Playing → Visualizer Background**. You can [watch either visualizer while another device plays](../server/playback.md#visualizers-on-other-devices).
 - Open **Album artwork** to choose **Centered**, **Compact**, or **Hidden**. Visualizers start with the artwork hidden unless you’ve chosen a layout. Compact keeps a small cover, title, and artist in the lower left.

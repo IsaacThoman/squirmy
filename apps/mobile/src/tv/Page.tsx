@@ -7,7 +7,7 @@ import { Button } from './Button';
 import { ArtworkSurface } from './ink';
 import { OfflineMark } from './OfflineMark';
 import { focusAfterScroll, useTabScroll, type FocusView } from './screens/useTabScroll';
-import { SidebarEdgeTrigger, SidebarPanel, SidebarPill } from './Sidebar';
+import { SidebarEdgeTrigger, SidebarPanel, SidebarPill, usePushedPageTop } from './Sidebar';
 import { colors, tv, type } from './theme';
 
 /** The backdrop every page sits on but a collection's: the system's flat neutral dark. */
@@ -35,6 +35,7 @@ type PageProps = {
 export function Page({ children, backdrop, top = tv.top, contentStyle, onScroll, ...props }: PageProps) {
   const list = useRef<ComponentRef<typeof ScrollView>>(null);
   const isTabRoot = top === tv.top;
+  const pushedTop = usePushedPageTop();
   const first = useRef<FocusView>(null);
   const focusTop = useCallback(() => focusAfterScroll(first), []);
   const reportScroll = useTabScroll(list, isTabRoot, focusTop);
@@ -42,7 +43,7 @@ export function Page({ children, backdrop, top = tv.top, contentStyle, onScroll,
   const content = onArtwork ? <ArtworkSurface>{children}</ArtworkSurface> : children;
   return <View style={styles.page}>
     {onArtwork ? <ArtworkBackdrop artwork={backdrop} /> : <Backdrop />}
-    <ScrollView {...props} ref={list} style={styles.scroll} contentContainerStyle={[styles.content, { paddingTop: top }, contentStyle]}
+    <ScrollView {...props} ref={list} style={styles.scroll} contentContainerStyle={[styles.content, { paddingTop: top === tv.pushedTop ? pushedTop : top }, contentStyle]}
       showsVerticalScrollIndicator={false} scrollEventThrottle={100}
       onScroll={event => {
         reportScroll(event);

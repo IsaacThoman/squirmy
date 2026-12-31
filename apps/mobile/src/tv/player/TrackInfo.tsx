@@ -1,9 +1,8 @@
 import { streamFormat, type TrackInfoSection } from '@squirmy/client-core';
 import type { SignalPath } from '@squirmy/contracts';
-import { BlurView } from 'expo-blur';
-import { useIsFocused, useRouter } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { useEffect, useRef, useState, type ComponentType } from 'react';
-import { ActivityIndicator, Animated, ScrollView, StyleSheet, Text, TVFocusGuideView, TVTextScrollView, View, type ScrollViewProps } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TVFocusGuideView, TVTextScrollView, View, type ScrollViewProps } from 'react-native';
 import { useTrackSonic, useTrackVersions } from '../../data/queries';
 import { useRealtime } from '../../data/realtime';
 import { announce } from '../../inlineFeedback';
@@ -15,7 +14,7 @@ import { Button } from '../Button';
 import { FormatPill } from '../FormatPill';
 import { Focusable } from '../Focusable';
 import { colors, type } from '../theme';
-import { useMenuKey } from './useMenuKey';
+import { TrailingPanel } from './SidePanel';
 
 const panelWidth = 1120;
 /** Wider with a third column, the versions to pick from. */
@@ -40,36 +39,26 @@ export function TrackInfoScreen() {
   const router = useRouter();
   const analysis = analysisLine(useTrackSonic(track?.id).data);
   const close = () => { if (router.canGoBack()) router.back(); };
-  useMenuKey(useIsFocused(), close);
-  const appear = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    Animated.spring(appear, { toValue: 1, speed: 14, bounciness: 0, useNativeDriver: true }).start();
-  }, [appear]);
   const where = { signal, output: session.activeDeviceId ? output : null };
   const sections = trackInfoSections(where);
   const note = trackInfoNote({ ...where, playing: session.playing, entryState: current?.state });
 
-  return <View style={styles.screen}>
-    <Animated.View style={[styles.dim, { opacity: appear }]} />
-    <Animated.View style={[styles.panel, { width: versionRows.length ? panelWithVersions : panelWidth, opacity: appear, transform: [{ translateX: appear.interpolate({ inputRange: [0, 1], outputRange: [80, 0] }) }] }]}>
-      <BlurView tint="dark" intensity={90} style={StyleSheet.absoluteFill} />
-      <View style={styles.wash} />
-      <View style={styles.content}>
-        <Text accessibilityRole="header" style={styles.title}>Track info</Text>
-        <Text numberOfLines={1} style={styles.subtitle}>{track ? [track.title, track.artistCredit, track.album?.title].filter(Boolean).join(' · ') : 'Not Playing'}</Text>
-        {analysis ? <Text style={styles.analysis}>{analysis}</Text> : null}
-        {/* Across the panel, so up from Done (at the left) reaches the versions at the right. */}
-        <TVFocusGuideView autoFocus style={styles.columns}>
-          <Metadata sections={sections} />
-          {current && versionRows.length > 0 && <View style={styles.versionColumn}>
-            <Versions key={current.trackId} trackId={current.trackId} rows={versionRows} />
-          </View>}
-        </TVFocusGuideView>
-        {note && <Text style={styles.note}>{note}</Text>}
-        <View style={styles.done}><Button label="Done" hasTVPreferredFocus onPress={close} /></View>
-      </View>
-    </Animated.View>
-  </View>;
+  return <TrailingPanel width={versionRows.length ? panelWithVersions : panelWidth}>
+    <View style={styles.content}>
+      <Text accessibilityRole="header" style={styles.title}>Track info</Text>
+      <Text numberOfLines={1} style={styles.subtitle}>{track ? [track.title, track.artistCredit, track.album?.title].filter(Boolean).join(' · ') : 'Not Playing'}</Text>
+      {analysis ? <Text style={styles.analysis}>{analysis}</Text> : null}
+      {/* Across the panel, so up from Done (at the left) reaches the versions at the right. */}
+      <TVFocusGuideView autoFocus style={styles.columns}>
+        <Metadata sections={sections} />
+        {current && versionRows.length > 0 && <View style={styles.versionColumn}>
+          <Versions key={current.trackId} trackId={current.trackId} rows={versionRows} />
+        </View>}
+      </TVFocusGuideView>
+      {note && <Text style={styles.note}>{note}</Text>}
+      <View style={styles.done}><Button label="Done" hasTVPreferredFocus onPress={close} /></View>
+    </View>
+  </TrailingPanel>;
 }
 
 /** Only add a stop for the remote if wrapped rows need scrolling. Versions scroll independently. */
@@ -154,11 +143,6 @@ export function QualityBadge({ signal }: { signal: SignalPath | null }) {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1 },
-  dim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.45)' },
-  panel: { position: 'absolute', top: 60, bottom: 60, right: 60, width: panelWidth, borderRadius: 44, overflow: 'hidden' },
-  // The blur darkened a little, with no tint of its own: the colour comes from what is under it.
-  wash: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.18)' },
   content: { flex: 1, padding: 44 },
   title: { ...type.title2 },
   subtitle: { ...type.body, color: colors.secondary, marginTop: 6 },
