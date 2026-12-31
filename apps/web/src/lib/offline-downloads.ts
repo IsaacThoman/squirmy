@@ -358,7 +358,10 @@ export function offlineStorageAvailable() {
 
 export type DownloadProgress = { key: string; title: string; done: number; total: number }
 
-type ChannelMessage = { type: 'changed'; revision: number } | { type: 'removing'; key: string | null }
+type ChannelMessage =
+  | { type: 'changed'; revision: number }
+  | { type: 'removing'; key: string | null }
+  | { type: 'removed'; key: string | null }
 
 export class OfflineDownloadStore {
   private tracks: Record<string, OfflineTrack> = {}
@@ -395,7 +398,7 @@ export class OfflineDownloadStore {
 
   getIndex = () => this.index
   getProgress = () => this.progress
-  hasUnfinished = () => Object.values(this.groups).some(group => group.pending)
+  hasUnfinished = () => Object.values(this.groups).some(group => Boolean(group.pending?.tracks.length))
   subscribe = (callback: () => void) => {
     this.listeners.add(callback)
     return () => { this.listeners.delete(callback) }
@@ -492,8 +495,11 @@ export class OfflineDownloadStore {
         const channel = new BroadcastChannel(this.channelName)
         channel.onmessage = (event: MessageEvent<ChannelMessage>) => {
           if (event.data?.type === 'removing') return this.stopForRemoval(event.data.key)
+          if (event.data?.type === 'removed') {
+            this.removing.delete(event.data.key)
+            return
+          }
           if (event.data?.type !== 'changed') return
-          this.removing.clear()
           if (typeof event.data.revision === 'number' && event.data.revision > 0 && event.data.revision <= this.knownRevision) return
           this.remoteDirty = true
           if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
@@ -752,7 +758,7 @@ export class OfflineDownloadStore {
       const summary = target.kind === 'album' ? { ...target, summary: AlbumSummary.parse(target.summary) }
         : target.kind === 'playlist' ? { ...target, summary: PlaylistSummary.parse(target.summary) }
           : { ...target, summary: TrackSummary.parse(target.summary) }
-      const pending = unique.some(([trackKey]) => !this.tracks[trackKey]) ? unique.flatMap(([, track]) => TrackSummary.safeParse(track).data ?? []) : []
+      const pending = unique.flatMap(([trackKey, track]) => this.tracks[trackKey] ? [] : TrackSummary.safeParse(track).data ?? [])
       const group: DownloadGroup = {
         target: summary, keys: candidates.map(keyOf),
         ...(pending.length > 0 && { pending: { tracks: pending, query } }),
@@ -793,7 +799,7 @@ export class OfflineDownloadStore {
   private async resumeAll(api: ApiClient, signal: AbortSignal, fetchImpl: MediaFetch): Promise<boolean> {
     const tried = new Set<string>()
     let waiting = false
-    const next = () => Object.keys(this.groups).find(key => this.groups[key]!.pending && !tried.has(key) && !this.isRemoving(key))
+    const next = () => Object.keys(this.groups).find(key => Boolean(this.groups[key]!.pending?.tracks.length) && !tried.has(key) && !this.isRemoving(key))
     // One lock per download, so anything else the user does to their downloads gets a turn in between.
     while (next() && !signal.aborted) {
       try {
@@ -1027,10 +1033,10 @@ export class OfflineDownloadStore {
     }
 
     signal.throwIfAborted()
-    const wanted = unique.filter(([trackKey]) => !refused.has(trackKey))
-    const unfinished = wanted.some(([trackKey]) => !this.tracks[trackKey]) && !(fatalError instanceof StorageFullError)
+    const remaining = unique.filter(([trackKey]) => !refused.has(trackKey) && !this.tracks[trackKey])
+    const unfinished = remaining.length > 0 && !(fatalError instanceof StorageFullError)
     // Losing this write only means that the next visit looks at finished songs again.
-    await this.savePending(key, unfinished ? wanted.map(([, track]) => track) : []).catch(() => {})
+    await this.savePending(key, unfinished ? remaining.map(([, track]) => track) : []).catch(() => {})
     if (fatalError) throw fatalError
     if (unfinished) throw unreachable()
     if (failed) throw new ActionError(failed === 1 ? 'One song couldn’t be downloaded. Try again.' : `${failed} songs couldn’t be downloaded. Try again.`)
@@ -1044,6 +1050,7 @@ export class OfflineDownloadStore {
       await this.run(work)
     } finally {
       this.removing.delete(key)
+      this.broadcast({ type: 'removed', key })
     }
   }
 
@@ -1056,9 +1063,10 @@ export class OfflineDownloadStore {
       const hasGroup = Boolean(this.groups[groupKey])
       // An unfinished album or playlist must not bring the song back.
       const trimmed = Object.entries(this.groups).flatMap(([id, group]): [string, DownloadGroup][] => {
-        const { pending } = group
-        return id !== groupKey && pending?.tracks.some(song => keyOf(song) === key)
-          ? [[id, { ...group, pending: { ...pending, tracks: pending.tracks.filter(song => keyOf(song) !== key) } }]] : []
+        const { pending, ...rest } = group
+        if (id === groupKey || !pending?.tracks.some(song => keyOf(song) === key)) return []
+        const remaining = pending.tracks.filter(song => keyOf(song) !== key)
+        return [[id, remaining.length > 0 ? { ...rest, pending: { ...pending, tracks: remaining } } : rest]]
       })
       if (!item && !hasGroup && !trimmed.length) return
       if (this.storage.commitBatch) {

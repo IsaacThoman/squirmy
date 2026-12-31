@@ -821,4 +821,38 @@ describe('unfinished downloads', () => {
       stop()
     }
   })
+
+  it('drops pending metadata when removing the last remaining track or after partial saves, and releases no-op removal locks', async () => {
+    tabs()
+    const peers = new Set<{ onmessage: ((event: { data: unknown }) => void) | null }>()
+    vi.stubGlobal('BroadcastChannel', class {
+      onmessage: ((event: { data: unknown }) => void) | null = null
+      constructor() { peers.add(this) }
+      postMessage(data: unknown) { for (const peer of peers) if (peer !== this) peer.onmessage?.({ data }) }
+      close() { peers.delete(this) }
+    })
+    const { storage } = memory()
+    let served = 0
+    const first = tab(storage, async () => {
+      if (++served <= 1) return audio()
+      throw new TypeError('Failed to fetch')
+    })
+    await expect(first.download()).rejects.toBeInstanceOf(DownloadInterruptedError)
+    // Already-saved track is excluded from pending.tracks.
+    const pendingIds = first.store.getIndex().groups[downloadKey(collection)]!.pending!.tracks.map(t => t.id)
+    expect(pendingIds).toHaveLength(4)
+
+    // Removing an absent key in a peer tab must not keep the download suppressed.
+    const stop = first.store.startWatching()
+    const peer = tab(storage)
+    await peer.store.remove('album:does-not-exist')
+    // Remove all remaining pending tracks: pending clears and hasUnfinished becomes false.
+    for (const id of pendingIds) {
+      const target = songs.find(s => s.id === id)!
+      await first.store.removeTrack(target)
+    }
+    expect(first.store.getIndex().groups[downloadKey(collection)]!.pending).toBeUndefined()
+    expect(first.store.hasUnfinished()).toBe(false)
+    stop()
+  })
 })

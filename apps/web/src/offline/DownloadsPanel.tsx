@@ -184,7 +184,7 @@ export function DownloadsPanel({ onPlay, search }: DownloadsPanelProps) {
   if (!downloads) return <p className="text-sm text-muted-foreground">{isDesktopRuntime() ? 'Offline storage isn’t available on this computer.' : 'Offline storage requires a supported browser on HTTPS or localhost.'}</p>
   if (downloads.error) return <FormError message={downloads.error} />
 
-  const empty = !tracks.length && !progress
+  const empty = !tracks.length && !collections.length && !progress
   const isBusy = !!progress || !!busy
   const playable = (track: TrackSummary) => !explicitBlocked(track, user) && !isTrackBlocked(track, user)
   const virtualItems = virtualizer.getVirtualItems()
