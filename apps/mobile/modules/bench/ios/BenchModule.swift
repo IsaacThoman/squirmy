@@ -4,8 +4,8 @@ import QuartzCore
 import UIKit
 
 /**
- * Instruments for bench builds (`EXPO_PUBLIC_SQUIRMY_BENCH=1`). Nothing here runs until
- * JavaScript asks: other builds link the module and never call it.
+ * Instruments for bench builds (`SQUIRMY_APP_VARIANT=bench` or `EXPO_PUBLIC_SQUIRMY_BENCH=1`).
+ * `app.config.js` excludes this pod from other iOS builds; nothing here runs until JavaScript asks.
  */
 @_silgen_name("SquirmyBenchConstructorTimestampMs")
 private func squirmyBenchConstructorTimestampMs() -> Double
