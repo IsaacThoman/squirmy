@@ -207,8 +207,8 @@ struct OfflineTakeoverTests {
 
   // MARK: Reconnect reconciliation
 
-  @Test("reconnect with a live remote drops offline playback takeover and does not hijack the remote", arguments: ["playTracks", "resume", "resumePastEnd"])
-  func reconnectDoesNotHijackLiveRemote(action: String) async {
+  @Test("reconnect with a live remote drops offline playback takeover and does not hijack the remote", arguments: ["playTracks", "resume", "resumePastEnd", "jump"])
+  func reconnectDoesNotHijackLiveRemote(action: String) async throws {
     let (watch, remote, server) = await setupWatchWithRemotePlaying()
     let remoteEntryId = server.session.current!.id
     watch.transport.disconnect()
@@ -220,6 +220,10 @@ struct OfflineTakeoverTests {
     case "resume":
       await watch.advance(5_000)
       watch.client.resumePlayback(isOffline: true)
+    case "jump":
+      let second = try #require(watch.snapshot.queue.queue.first)
+      let playHere = watch.snapshot.shouldPlayQueueEntryHere(deviceId: phoneId, isOffline: true)
+      watch.client.dispatch(.playQueueEntry(entryId: second.id, playHere: playHere))
     default:
       await watch.advance(600_000)
       watch.client.resumePlayback(isOffline: true)
@@ -239,6 +243,41 @@ struct OfflineTakeoverTests {
     #expect(server.session.playing)
     #expect(!watch.snapshot.isActiveDevice)
     #expect(watch.engine.status.state == .idle)
+  }
+
+  @Test("restarting an expired song offline does not rewind a newer song on reconnect", arguments: [false, true])
+  func reconnectAfterRemoteAdvanced(coldStart: Bool) async throws {
+    let (initial, remote, server) = await setupWatchWithRemotePlaying()
+    let watch: ClientContext
+    if coldStart {
+      let saved = try stored(initial.client.save())
+      initial.client.dispose()
+      watch = setup(connect: false, restore: saved, server: server, id: phoneId)
+      watch.resolver.implementation = initial.resolver.implementation
+    } else {
+      watch = initial
+      watch.transport.disconnect()
+    }
+    await watch.advance(600_000)
+    watch.client.resumePlayback(isOffline: true)
+    await watch.settle()
+    #expect(watch.loads.last?.url == localURL(1))
+    #expect(watch.loads.last?.startMs == 0)
+
+    remote.client.dispatch(.next)
+    await remote.settle()
+    remote.client.dispatch(.seek(positionMs: 45_000))
+    await remote.settle()
+    remote.transport.disconnect()
+    server.apply(.deviceLost(deviceId: webId))
+    #expect(server.session.activeDeviceId == nil)
+    #expect(trackOf(server.session.current) == 2)
+    #expect(positionAt(server.session, server.now()) == 45_000)
+
+    watch.transport.connect()
+    await watch.settle()
+    #expect(trackOf(server.session.current) == 2)
+    #expect(positionAt(server.session, server.now()) == 45_000)
   }
 
   @Test("cold offline takeover does not hijack a live remote upon reconnecting")

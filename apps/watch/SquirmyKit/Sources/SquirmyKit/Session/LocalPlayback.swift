@@ -36,13 +36,16 @@ public extension SessionClient {
       && snapshot.isActiveDeviceUnavailable(deviceId: device.id, isOffline: isOffline)
     if shouldTakeOver, let active = state.activeDeviceId, active != device.id, state.playing {
       // The reducer rejects `.play(playHere: true)` while another device is still marked playing,
-      // and `isAway` is false while disconnected. A local `.transfer` claims playback immediately
-      // and stays in `playbackCommands`, so reconnect drops it if that remote is still live.
+      // and `isAway` is false while disconnected. Reconnect drops these playback commands
+      // if that remote is still live.
       if snapshot.connection != .online, let current = state.current, current.isPlayable {
-        let atEnd = current.durationMs > 0 && positionAt(state, serverNow()) >= Double(current.durationMs)
-        let commandId = dispatch(.transfer(deviceId: device.id, play: true))
-        if commandId != nil, atEnd { _ = dispatch(.seek(positionMs: 0)) }
-        return commandId
+        if current.durationMs > 0 && positionAt(state, serverNow()) >= Double(current.durationMs) {
+          // Reanchor at the end so Play restarts this song. A queued seek to zero would
+          // also rewind a different song the server advanced to while we were offline.
+          dispatch(.pause)
+          return dispatch(.play(playHere: true))
+        }
+        return dispatch(.transfer(deviceId: device.id, play: true))
       }
       return dispatch(.play(playHere: false))
     }
