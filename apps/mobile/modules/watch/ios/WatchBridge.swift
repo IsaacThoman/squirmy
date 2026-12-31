@@ -41,6 +41,7 @@ final class WatchBridge: NSObject, WCSessionDelegate {
 
   private var session: WCSession?
   private var emit: ((String, [String: Any]) -> Void)?
+  private var attachmentToken: UUID?
   private var listening = false
 
   private struct Request {
@@ -65,6 +66,13 @@ final class WatchBridge: NSObject, WCSessionDelegate {
     }
   }
 
+  /// Synchronously activates WCSession during background launch before `didFinishLaunchingWithOptions` returns.
+  func startSynchronously() {
+    queue.sync {
+      self.startSync()
+    }
+  }
+
   /// Must be called on `queue`.
   func startSync() {
     guard self.session == nil, Self.embedsWatchApp, WCSession.isSupported() else { return }
@@ -76,14 +84,21 @@ final class WatchBridge: NSObject, WCSessionDelegate {
 
   // MARK: JavaScript
 
-  func attach(_ emit: @escaping (String, [String: Any]) -> Void) {
+  func attach(token: UUID, _ emit: @escaping (String, [String: Any]) -> Void) {
+    attachmentToken = token
     self.emit = emit
     listening = false
   }
 
-  func detach() {
+  func detach(token: UUID) {
+    guard attachmentToken == token else { return }
+    attachmentToken = nil
     emit = nil
     listening = false
+    // Reset delivered flags so pending requests re-deliver after a React Native reload.
+    for id in order {
+      pending[id]?.delivered = false
+    }
   }
 
   func setListening(_ listening: Bool) {
@@ -152,8 +167,10 @@ final class WatchBridge: NSObject, WCSessionDelegate {
     var messages = outbox()
     guard let session, session.activationState == .activated, session.isPaired, session.isWatchAppInstalled,
           let index = messages.firstIndex(where: { $0["deliveryId"] as? String == id && installation($0, matches: session) }),
-          let state = messages[index]["state"] as? String, ["queued", "unconfirmed", "failed"].contains(state)
+          let state = messages[index]["state"] as? String
     else { throw WatchUnavailable() }
+    if ["accepted", "held"].contains(state) { return }
+    guard ["queued", "unconfirmed", "failed"].contains(state) else { throw WatchUnavailable() }
     for pending in session.outstandingUserInfoTransfers where pending.userInfo["deliveryId"] as? String == id { pending.cancel() }
     messages[index]["state"] = "queued"
     messages[index]["transferAttempt"] = UUID().uuidString
@@ -180,7 +197,9 @@ final class WatchBridge: NSObject, WCSessionDelegate {
   }
 
   private func installation(_ delivery: [String: Any], matches session: WCSession) -> Bool {
-    delivery["installation"] as? String == session.watchDirectoryURL?.lastPathComponent
+    guard let current = session.watchDirectoryURL?.lastPathComponent,
+          let stored = delivery["installation"] as? String else { return false }
+    return stored == current
   }
 
   private func isSameTarget(_ left: [String: Any], _ right: [String: Any]) -> Bool {

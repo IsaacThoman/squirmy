@@ -62,8 +62,13 @@ actor ArtworkLoader {
   private let cacheDirectory = URL.cachesDirectory.appendingPathComponent("artwork", isDirectory: true)
   private var keptDirectory: URL?
   private var keptBase: URL?
+  private struct FetchKey: Hashable {
+    let url: URL
+    let allowsCellular: Bool
+  }
+
   private let session: URLSession
-  private var fetching: [URL: Task<Data?, Never>] = [:]
+  private var fetching: [FetchKey: Task<Data?, Never>] = [:]
   private var decodingThumbHashes: [String: Task<DecodedThumbHash, Never>] = [:]
   private var generation: UInt64 = 0
   private var hasPruned = false
@@ -154,9 +159,10 @@ actor ArtworkLoader {
     return memory.image(url) ?? decode(data, url: url)
   }
 
-  /// Image display and download retention join the same HTTP request.
+  /// Image display and download retention join the same HTTP request when their cellular policy matches.
   private func fetch(_ url: URL, allowsCellular: Bool) async -> Data? {
-    if let existing = fetching[url] { return await existing.value }
+    let key = FetchKey(url: url, allowsCellular: allowsCellular)
+    if let existing = fetching[key] { return await existing.value }
     let task = Task<Data?, Never> { [session] in
       var request = URLRequest(url: url)
       request.allowsCellularAccess = allowsCellular
@@ -166,10 +172,10 @@ actor ArtworkLoader {
       return bytes
     }
     let current = generation
-    fetching[url] = task
+    fetching[key] = task
     let bytes = await task.value
     guard current == generation else { return nil }
-    fetching[url] = nil
+    fetching[key] = nil
     if let bytes {
       do {
         try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)

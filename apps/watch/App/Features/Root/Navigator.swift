@@ -95,11 +95,31 @@ final class Navigator {
   private(set) var topHost: UUID?
   /// A page to show once Now Playing is up.
   @ObservationIgnored private var pendingPage: PlayerPage?
+  @ObservationIgnored private var pendingPageTask: Task<Void, Never>?
   /// The covers asked for and not yet gone (their `onDismiss` says when they have).
   @ObservationIgnored private var covers: Set<Cover> = []
   /// A push waiting for the covers to go: pushing while one slides away drops the push.
   @ObservationIgnored private var pendingPush: (() -> Void)?
   @ObservationIgnored private var pendingPushRun = 0
+
+  /// Clears every route, sheet, cover and pending transition (on sign-out or account switch).
+  func reset() {
+    pendingPageTask?.cancel()
+    pendingPageTask = nil
+    pendingPage = nil
+    pendingPush = nil
+    pendingPushRun += 1
+    covers.removeAll()
+    coverPages.removeAll()
+    sheet = nil
+    sheetRoot = nil
+    sheetPath = []
+    isPlayerOpen = false
+    playerPage = .nowPlaying
+    path = []
+    hosts.removeAll { $0.isSheet }
+    topHost = hosts.last?.id
+  }
 
   // MARK: Moving
 
@@ -115,7 +135,10 @@ final class Navigator {
     case .devices: openPlayer(.devices)
     case .lyrics: openPlayer(.lyrics)
     default:
-      let covered = sheet != nil || isPlayerOpen
+      pendingPageTask?.cancel()
+      pendingPageTask = nil
+      pendingPage = nil
+      let covered = sheet != nil || isPlayerOpen || !covers.isEmpty
       dismissSheet()
       isPlayerOpen = false
       let push = { [weak self] in
@@ -164,6 +187,11 @@ final class Navigator {
 
   /// Back to the root.
   func popToRoot() {
+    pendingPageTask?.cancel()
+    pendingPageTask = nil
+    pendingPage = nil
+    pendingPush = nil
+    pendingPushRun += 1
     dismissSheet()
     isPlayerOpen = false
     path = []
@@ -171,27 +199,40 @@ final class Navigator {
 
   /// Presents Now Playing: on its Up next page for `.queue`, with the devices or lyrics over it for those.
   func openPlayer(_ page: PlayerPage? = nil) {
+    pendingPush = nil
+    pendingPushRun += 1
     if isPlayerOpen {
+      pendingPageTask?.cancel()
+      pendingPageTask = nil
+      pendingPage = nil
       switch page {
       case .queue?:
         dismissSheet()
         playerPage = .upNext
       case let page?:
-        present(.page(page))
+        if sheet != nil { replaceSheetRoot(.page(page)) } else { present(.page(page)) }
       case nil:
         dismissSheet()
         playerPage = .nowPlaying
       }
       return
     }
+    let waitingForSheet = sheet != nil || covers.contains(.sheet)
     dismissSheet()
-    playerPage = page == .queue ? .upNext : .nowPlaying
-    pendingPage = page == .queue ? nil : page
-    covers.insert(.player)
-    isPlayerOpen = true
+    let presentPlayer = { [weak self] in
+      guard let self else { return }
+      self.playerPage = page == .queue ? .upNext : .nowPlaying
+      self.pendingPage = page == .queue ? nil : page
+      self.covers.insert(.player)
+      self.isPlayerOpen = true
+    }
+    if waitingForSheet { afterCoversGo(presentPlayer) } else { presentPlayer() }
   }
 
   func closePlayer() {
+    pendingPageTask?.cancel()
+    pendingPageTask = nil
+    pendingPage = nil
     dismissSheet()
     isPlayerOpen = false
   }
@@ -261,10 +302,13 @@ final class Navigator {
     topHost = id
     if !isSheet, isPlayerOpen, let page = pendingPage, hosts.count > 1 {
       pendingPage = nil
-      Task { @MainActor [weak self] in
+      pendingPageTask?.cancel()
+      pendingPageTask = Task { @MainActor [weak self] in
         // After the player's own presentation settles.
-        try? await Task.sleep(for: .milliseconds(450))
-        self?.present(.page(page))
+        do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+        guard !Task.isCancelled, let self, self.isPlayerOpen, self.sheet == nil else { return }
+        self.pendingPageTask = nil
+        self.present(.page(page))
       }
     }
   }

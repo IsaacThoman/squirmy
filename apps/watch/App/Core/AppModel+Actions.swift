@@ -97,7 +97,13 @@ extension AppModel {
 
   func togglePlay() {
     guard let session, disconnectedOutput == nil else { return }
-    if playingNow { session.dispatch(.pause) } else { session.dispatch(.play(playHere: shouldPlayHere && session.snapshot.session.activeDeviceId == nil)) }
+    if playingNow {
+      session.dispatch(.pause)
+    } else {
+      let active = session.snapshot.session.activeDeviceId
+      let activeUnavailable = active == nil || isOffline || (active != deviceId && !session.snapshot.devices.contains { $0.id == active })
+      session.dispatch(.play(playHere: shouldPlayHere && activeUnavailable))
+    }
     Haptics.tap()
   }
 
@@ -204,6 +210,7 @@ extension AppModel {
     do {
       guard let currentSession = session else { return .failed("offline") }
       let phone = try await self.phone.wakePhone()
+      guard !phone.deviceId.isEmpty else { return .failed("phone_unreachable") }
       let deviceChanges = Observations { self.session === currentSession ? currentSession.devicesRevision : -1 }
       await waitUntil(for: .seconds(10), observing: deviceChanges) { _ in
         self.session !== currentSession || currentSession.snapshot.devices.contains { $0.id == phone.deviceId }
@@ -249,12 +256,13 @@ extension AppModel {
 
   /// Hearts or un-hearts a song, album, artist or mix. Updates kept summaries at once.
   @discardableResult
-  func setLiked(_ type: LikeEntityType, _ id: String, _ liked: Bool, for expectedSession: SessionClient? = nil) async -> Bool {
+  func setLiked(_ type: LikeEntityType, _ id: String, _ liked: Bool, for expectedSession: SessionClient? = nil, announce: Bool = true) async -> Bool {
     if let expectedSession, session !== expectedSession || Task.isCancelled { return false }
     guard let api else { return false }
     let generation = accountGeneration
     let key = "\(type.rawValue):\(id)"
     let before = likeChanges[key]
+    let previousTrackLiked = type == .track ? tracks?.peek(id, nil)?.liked : nil
     let attempt = UUID()
     likeAttempts[key] = attempt
     defer { if likeAttempts[key] == attempt { likeAttempts[key] = nil } }
@@ -264,14 +272,16 @@ extension AppModel {
       guard generation == accountGeneration else { return false }
       await cache?.invalidate(prefixes: ["/me/likes/\(type.rawValue)", "/library/", "/home"] + cachePrefixes(forEntity: type.rawValue, id: id))
       guard generation == accountGeneration, likeAttempts[key] == attempt else { return false }
-      if liked { Haptics.success() }
+      if announce && liked { Haptics.success() }
       if type == .track, downloads.isDownloaded(.liked, likedSongsId) { syncDownloads(force: true) }
       return true
     } catch {
       guard generation == accountGeneration, likeAttempts[key] == attempt else { return false }
-      if type == .track { tracks?.setLiked(id, !liked) } else { likeChanges[key] = before }
-      notice = Notice(error.asAPIError.userMessage, kind: .error)
-      Haptics.failure()
+      if type == .track { tracks?.setLiked(id, previousTrackLiked ?? !liked) } else { likeChanges[key] = before }
+      if announce {
+        notice = Notice(error.asAPIError.userMessage, kind: .error)
+        Haptics.failure()
+      }
       return false
     }
   }
@@ -340,7 +350,7 @@ extension AppModel {
     do {
       for try await cached in load(endpoint) { return generation == accountGeneration ? cached.value : nil }
     } catch {
-      guard generation == accountGeneration else { return nil }
+      guard generation == accountGeneration, !Task.isCancelled, error.asAPIError != .cancelled else { return nil }
       notice = Notice(error.asAPIError.userMessage, kind: .error)
     }
     return nil

@@ -78,6 +78,18 @@ public struct PlaybackSource: Codable, Sendable, Hashable {
     self.bytes = bytes
     self.versionId = versionId
   }
+
+  public func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(codec, forKey: .codec)
+    try c.encode(lossless, forKey: .lossless)
+    try c.encode(bitrate, forKey: .bitrate)
+    try c.encode(sampleRate, forKey: .sampleRate)
+    try c.encode(bitDepth, forKey: .bitDepth)
+    try c.encode(channels, forKey: .channels)
+    try c.encode(bytes, forKey: .bytes)
+    try c.encode(versionId, forKey: .versionId)
+  }
 }
 
 public struct Gapless: Codable, Sendable, Hashable {

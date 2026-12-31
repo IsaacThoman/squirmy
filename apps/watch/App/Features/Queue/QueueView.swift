@@ -16,7 +16,7 @@ struct QueueView: View {
   var body: some View {
     let state = app.snapshot.session
     QueueList(current: state.current, context: state.context, shuffle: state.shuffle, repeatMode: state.repeat,
-              autoplayOn: state.autoplay, remote: app.remoteDevice != nil)
+              autoplayOn: state.autoplay, remote: app.remoteDevice != nil || app.lostOutput != nil)
       .environment(\.queuePalette, app.playerPalette)
   }
 }
@@ -60,7 +60,7 @@ private struct QueueList: View {
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
       if let current {
-        currentRow(current, playing: app.isSessionPlaying)
+        currentRow(current, playing: app.playingNow)
       }
       if nothing {
         EmptyStateView(title: "Nothing up next", message: "Play an album, a playlist or a mix and its songs line up here.", symbol: "list.bullet")
@@ -263,12 +263,16 @@ struct QueueOutputRow: View {
 
   var body: some View {
     let remote = app.remoteDevice
-    let lost = remote == nil ? app.lostOutput : nil
+    let lost = app.lostOutput
     let name = remote?.name ?? lost?.name ?? output.name
     let symbol = remote.map { deviceKindSymbol($0.kind) } ?? lost.map { deviceKindSymbol($0.kind) } ?? output.symbol
-    // Says Paused when it is: the row names where the music is, not that it sounds, on two lines
-    // on every watch.
-    let state = "\(app.playingNow ? "Playing" : "Paused") on"
+    let state: String = if app.isOffline && !app.playsHere {
+      "Offline ·"
+    } else if let lost {
+      lost.reconnecting ? "Reconnecting to" : "Disconnected:"
+    } else {
+      "\(app.playingNow ? "Playing" : "Paused") on"
+    }
     Button { navigator.show(.devices) } label: {
       HStack(spacing: 8) {
         Image(systemName: symbol)

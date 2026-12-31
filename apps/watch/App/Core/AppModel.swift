@@ -91,15 +91,19 @@ final class AppModel {
   @ObservationIgnored private var serverLostTask: Task<Void, Never>?
   @ObservationIgnored private(set) var accountGeneration = 0
   @ObservationIgnored private var graceTask: Task<Void, Never>?
+  @ObservationIgnored private var lockedAtLaunch = false
+  @ObservationIgnored private var apiSession: URLSession?
 
   init() {
     downloads = DownloadService(settings: settings, network: network)
+    downloads.isOffline = { [weak self] in self?.isOffline ?? false }
     downloads.onChange = { [weak self] in self?.sendPhoneStatus() }
     downloads.onFilesChanged = { [weak self] ids in
       guard let self, let session = self.session else { return }
       session.invalidateDescriptors(forTrackIds: ids)
       if let id = session.currentTrackId, ids.contains(id) { self.nowPlaying.update(self) }
     }
+    playback.engine.allowsCellular = { [weak self] in self?.settings.streamOnCellular ?? true }
     playback.toggleLike = { [weak self] track in
       Task { await self?.setLiked(.track, track.id, !track.liked) }
     }
@@ -109,8 +113,12 @@ final class AppModel {
     network.onChange { [weak self] _ in
       guard let self else { return }
       self.session?.invalidateAllDescriptors()
-      self.socket?.setNetworkAvailable(self.network.isOnline)
       if self.session != nil { self.nowPlaying.update(self) }
+    }
+    network.onPathSatisfied { [weak self] in
+      guard let self else { return }
+      self.socket?.reconnectNow()
+      self.downloads.pump()
     }
     observeStreamingPolicy()
     phone.onCommand = { [weak self] command in self?.receive(command) }
@@ -127,15 +135,21 @@ final class AppModel {
     #if DEBUG
       guard TestHooks.allowsInstantRestore else { return }
     #endif
-    guard let saved = accounts.load() else {
+    switch accounts.loadState() {
+    case .loaded(let account, let token):
+      lockedAtLaunch = false
+      start(account, token: token)
+    case .locked:
+      // Watch launched before first unlock: stay in `.launching` without broadcasting signedOut.
+      lockedAtLaunch = true
+    case .signedOut:
+      lockedAtLaunch = false
       #if DEBUG
         // The hooks may sign in first: the launch screen stays until they have.
         if TestHooks.signsIn { return }
       #endif
       phase = .signedOut
-      return
     }
-    start(saved.account, token: saved.token)
   }
 
   /// Restores the saved account, or applies the DEBUG launch hooks. The window calls it as it
@@ -153,9 +167,15 @@ final class AppModel {
     #endif
     // Already started as the app was made (`restoreAtOnce`).
     guard account == nil else { return }
-    if let saved = accounts.load() {
-      start(saved.account, token: saved.token)
-    } else {
+    switch accounts.loadState() {
+    case .loaded(let account, let token):
+      lockedAtLaunch = false
+      start(account, token: token)
+    case .locked:
+      lockedAtLaunch = true
+      launchTask = nil
+    case .signedOut:
+      lockedAtLaunch = false
       phase = .signedOut
       sendPhoneStatus()
     }
@@ -225,7 +245,10 @@ final class AppModel {
   func receiveFromPhone() async {
     await launch()
     await phone.delivered()
-    await commandTask?.value
+    while let task = commandTask {
+      await task.value
+      if commandTask == task { break }
+    }
     await downloads.listsRead(within: .seconds(10))
     // A moment for the status to reach the phone and the downloads' index the disk.
     try? await Task.sleep(for: .seconds(2))
@@ -234,12 +257,12 @@ final class AppModel {
   // MARK: Connection
 
   var connection: ConnectionStatus {
-    guard network.isOnline else { return .offline }
+    guard account != nil else { return .offline }
     let status = session?.connectionStatus ?? .offline
     if status == .online { return status }
     // Retrying a server that stopped answering is still offline; a first try, or one after a
     // short blip, is only connecting.
-    return serverLost || account == nil ? .offline : .connecting
+    return serverLost ? .offline : .connecting
   }
 
   var currentTrackId: String? { session?.currentTrackId }
@@ -249,17 +272,30 @@ final class AppModel {
   var devicesRevision: Int { session?.devicesRevision ?? 0 }
   var outputRevision: Int { session?.outputRevision ?? 0 }
 
-  /// The socket's state: a failed attempt that is not followed by the session coming back within
-  /// a few seconds marks the server lost, until the session is online again.
+  private func setServerLost(_ lost: Bool) {
+    guard serverLost != lost else { return }
+    serverLost = lost
+    downloads.pump()
+    if session != nil { nowPlaying.update(self) }
+  }
+
+  /// The socket's state: an OS offline error marks the server lost immediately; other failed
+  /// attempts wait briefly so short companion-proxy blips stay connecting rather than flickering.
   private func socketStatusChanged(_ status: SocketClient.Status) {
     switch status {
     case .waiting:
+      if socket?.lastFailureWasOffline == true {
+        serverLostTask?.cancel()
+        serverLostTask = nil
+        setServerLost(true)
+        return
+      }
       guard serverLostTask == nil, !serverLost else { return }
       serverLostTask = Task { [weak self] in
-        try? await Task.sleep(for: .seconds(2.5))
+        try? await Task.sleep(for: .seconds(3.5))
         guard !Task.isCancelled, let self else { return }
         self.serverLostTask = nil
-        if self.session?.connectionStatus != .online { self.serverLost = true }
+        if self.session?.connectionStatus != .online { self.setServerLost(true) }
       }
     case .stopped:
       serverLostTask?.cancel()
@@ -273,13 +309,18 @@ final class AppModel {
     guard connection == .online else { return }
     serverLostTask?.cancel()
     serverLostTask = nil
-    if serverLost { serverLost = false }
+    setServerLost(false)
+    downloads.pump()
   }
 
   var isOffline: Bool { connection == .offline }
 
   /// The app came to the foreground: check the connection and carry on downloads.
   func becameActive() {
+    if lockedAtLaunch, account == nil {
+      Task { await launch() }
+    }
+    downloads.becameActive()
     socket?.reconnectNow()
     downloads.pump()
     syncDownloads()
@@ -293,13 +334,14 @@ final class AppModel {
       let sessionRevision = sessionGeneration
       let trackRevision = tracks?.revision
       await saveSession(background: true)
-      if sessionRevision == sessionGeneration && trackRevision == tracks?.revision { return }
+      if sessionRevision == sessionGeneration && trackRevision == tracks?.revision { break }
     }
+    await nowPlaying.flush()
   }
 
   /// Join ordinary requests. An invalidation during a read gets one forced follow-up.
   func syncDownloads(force: Bool = false) {
-    guard session != nil, network.isOnline else { return }
+    guard session != nil, !isOffline else { return }
     if force { needsForcedSync = true }
     guard syncTask == nil else { return }
     let generation = accountGeneration
@@ -513,11 +555,19 @@ final class AppModel {
     guard !value.isEmpty else { return nil }
     if !value.contains("://") { value = "https://" + value }
     while value.hasSuffix("/") { value.removeLast() }
-    guard let url = URL(string: value), let scheme = url.scheme, ["http", "https"].contains(scheme), url.host != nil else { return nil }
-    return url
+    guard var components = URLComponents(string: value), let scheme = components.scheme?.lowercased(), ["http", "https"].contains(scheme),
+          let host = components.host, !host.isEmpty else { return nil }
+    components.scheme = scheme
+    return components.url
   }
 
   // MARK: Account lifecycle
+
+  nonisolated private func noteCellular(_ isCellular: Bool) {
+    DispatchQueue.main.async { [weak self] in
+      MainActor.assumeIsolated { self?.network.noteTransaction(isCellular: isCellular) }
+    }
+  }
 
   @discardableResult
   private func start(_ account: Account, token: String) -> Task<Void, Never> {
@@ -526,7 +576,10 @@ final class AppModel {
     // Drop and persist other accounts' held downloads synchronously so signing out before async setup cannot revive them.
     _ = phone.downloadsForSignIn(accountKey: account.key)
     let generation = accountGeneration
-    let api = APIClient(baseURL: account.serverURL, token: { token }, onUnauthorized: { [weak self] in
+    apiSession?.invalidateAndCancel()
+    let session = APIClient.makeSession { [weak self] isCellular in self?.noteCellular(isCellular) }
+    apiSession = session
+    let api = APIClient(baseURL: account.serverURL, token: { token }, session: session, onUnauthorized: { [weak self] in
       Task { @MainActor in
         guard let self, self.accountGeneration == generation else { return }
         self.expired()
@@ -565,8 +618,7 @@ final class AppModel {
     tracks.restore(restored.1.filter { tracks.summaries[TrackStore.key($0.id, $0.album?.id)] == nil })
     savedTrackRevision = tracks.revision
     lastSavedSession = restored.0
-    let socket = SocketClient(baseURL: account.serverURL, token: { token })
-    socket.setNetworkAvailable(network.isOnline)
+    let socket = SocketClient(baseURL: account.serverURL, token: { token }, onCellular: { [weak self] isCellular in self?.noteCellular(isCellular) })
     socket.onUnauthorized = { [weak self] in
       guard let self, self.accountGeneration == generation else { return }
       self.expired()
@@ -641,7 +693,8 @@ final class AppModel {
     session.start()
     socket.start()
     nowPlaying.update(self)
-    sendPhoneStatus()
+    SquirmyShortcuts.updateAppShortcutParameters()
+    if !downloads.isRestoring { sendPhoneStatus() }
     syncDownloads()
 
     startupTask?.cancel()
@@ -756,9 +809,11 @@ final class AppModel {
     playback.detach()
     downloads.detach(wiping: wipe ? account : nil)
     nowPlaying.clear()
-    if let cache { Task { await cache.store.clear() } }
+    if wipe, let cache { Task { await cache.store.clear() } }
     if wipe, let folder = stateFolder { Self.stateDisk.async { try? FileManager.default.removeItem(at: folder) } }
     tracks?.clear()
+    apiSession?.invalidateAndCancel()
+    apiSession = nil
     api = nil
     cache = nil
     tracks = nil
@@ -777,6 +832,7 @@ final class AppModel {
     serverLostTask?.cancel()
     serverLostTask = nil
     serverLost = false
+    SquirmyShortcuts.updateAppShortcutParameters()
     Task { await ArtworkLoader.shared.clearMemory() }
   }
 
@@ -827,7 +883,6 @@ final class AppModel {
   }
 
   private func checkStreamingAllowed() throws {
-    guard network.isOnline else { throw APIError.offline }
     if network.isCellular && !settings.streamOnCellular {
       throw APIError(status: 0, code: "offline", message: "Streaming on cellular is off.")
     }
@@ -853,6 +908,10 @@ final class AppModel {
       notice = Notice(title.map { "“\($0)” couldn’t be played." } ?? "A song couldn’t be played.", kind: .error)
     default: break
     }
+  }
+
+  func flushNowPlaying() async {
+    await nowPlaying.flush()
   }
 
   /// Saves at most every 2 seconds, and never later: a session that keeps changing is still saved.

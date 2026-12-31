@@ -132,7 +132,7 @@ struct HeartSongIntent: AppIntent {
     let session = try await app.confirmedForIntent()
     try app.validateIntentSession(session)
     guard let song = app.intentCurrentSong else { throw SquirmyIntentError.nothingPlaying }
-    let saved = await app.setLiked(.track, song.id, true, for: session)
+    let saved = await app.setLiked(.track, song.id, true, for: session, announce: false)
     try app.validateIntentSession(session)
     guard saved else { throw SquirmyIntentError.server("Squirmy couldn’t save it. Try again in a moment.") }
     return .result(dialog: song.title.map { "Saved \($0) to your library." } ?? "Saved to your library.")
@@ -144,25 +144,29 @@ extension AppModel {
   func playForIntent(_ item: MusicEntity, shuffle: Bool, on session: SessionClient) async throws {
     try validateIntentSession(session)
     guard let kind = item.kind else { throw SquirmyIntentError.notFound }
-    let id = item.itemId ?? ""
     switch kind {
     case .liked:
       let songs = try await likedSongsForIntent(on: session)
       guard !songs.isEmpty else { throw SquirmyIntentError.server("You haven’t hearted any songs yet.") }
       try playTracksForIntent(songs, context: .liked, shuffle: shuffle, on: session)
     case .album:
+      guard let id = item.itemId, !id.isEmpty else { throw SquirmyIntentError.notFound }
       let album = try await intentFetch(.album(id))
       try playTracksForIntent(album.tracks, context: .album(album.summary), shuffle: shuffle, on: session)
     case .playlist:
+      guard let id = item.itemId, !id.isEmpty else { throw SquirmyIntentError.notFound }
       let playlist = try await intentFetch(.playlist(id))
       try playTracksForIntent(playlist.tracks, context: .playlist(playlist.summary), shuffle: shuffle, on: session)
     case .mix:
+      guard let id = item.itemId, !id.isEmpty else { throw SquirmyIntentError.notFound }
       let mix = try await intentFetch(.mix(id))
       try playTracksForIntent(mix.tracks, context: .mix(mix.summary), shuffle: shuffle, on: session)
     case .artist:
+      guard let id = item.itemId, !id.isEmpty else { throw SquirmyIntentError.notFound }
       let artist = try await intentFetch(.artist(id))
       try playTracksForIntent(artist.topTracks, context: .artist(artist.summary), shuffle: shuffle, on: session)
     case .song:
+      guard let id = item.itemId, !id.isEmpty else { throw SquirmyIntentError.notFound }
       let song = try await intentFetch(.track(id))
       try playTracksForIntent([song], context: nil, shuffle: false, on: session)
     }

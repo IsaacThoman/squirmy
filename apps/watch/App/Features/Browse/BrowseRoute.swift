@@ -70,13 +70,17 @@ enum BrowseRoute: Hashable, Sendable {
 
   var path: String {
     switch self {
-    case .homeSection(let id): "home/\(id)"
-    case .searchResults(let query, let kind): "search/\(kind.rawValue)?q=\(query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")"
-    case .artistSongs(let id): "artist/\(id)/songs"
-    case .artistReleases(let id, let key): "artist/\(id)/releases/\(key.rawValue)"
-    case .similarArtists(let id): "artist/\(id)/similar"
-    case .similarSongs(let seed, let id): "similar/\(seed.rawValue)/\(id)"
-    case .downloadedSongs: "downloads/songs"
+    case .homeSection(let id): return "home/\(id)"
+    case .searchResults(let query, let kind):
+      var components = URLComponents()
+      components.queryItems = [URLQueryItem(name: "q", value: query)]
+      let encoded = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B") ?? ""
+      return "search/\(kind.rawValue)?\(encoded)"
+    case .artistSongs(let id): return "artist/\(id)/songs"
+    case .artistReleases(let id, let key): return "artist/\(id)/releases/\(key.rawValue)"
+    case .similarArtists(let id): return "artist/\(id)/similar"
+    case .similarSongs(let seed, let id): return "similar/\(seed.rawValue)/\(id)"
+    case .downloadedSongs: return "downloads/songs"
     }
   }
 }

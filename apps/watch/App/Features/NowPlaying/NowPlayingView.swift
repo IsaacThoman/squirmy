@@ -185,7 +185,8 @@ struct NowPlayingView: View {
     let remoteId = app.remoteDevice?.id
     let onPage = navigator.playerPage == .nowPlaying
     let lost = app.lostOutput
-    let crownEnabled = remoteId != nil && !app.playsHere && onPage && navigator.sheet == nil && !dimmed && scenePhase == .active
+    let crownEnabled = remoteId != nil && !app.playsHere && app.connection == .online && lost == nil
+      && onPage && navigator.sheet == nil && !dimmed && scenePhase == .active
     let eligible = current != nil && app.playingNow && !voiceOver && !dimmed && scenePhase == .active
       && onPage && navigator.sheet == nil && scrubber.entry == nil && !toastUp && lost == nil
     let chip = chipStatus(current, resting: resting)
@@ -259,7 +260,7 @@ struct NowPlayingView: View {
     // and shows itself as the volume changes).
     .overlay(alignment: crownLeading ? .topLeading : .topTrailing) {
       if app.playsHere, !dimmed {
-        SystemVolumeControl(focused: navigator.sheet == nil && onPage)
+        SystemVolumeControl(focused: navigator.sheet == nil && onPage && scenePhase == .active)
           .frame(width: 32, height: 32)
           .opacity(volumeShown ? 1 : 0.02)
           .animation(.easeOut(duration: 0.25), value: volumeShown)
@@ -330,6 +331,7 @@ struct NowPlayingView: View {
       volumeHide?.cancel()
       volumeShown = Self.keepsVolumeShown
       namesDeviceTask?.cancel()
+      namesDevice = false
       scrubber.cancel()
     }
     .onAppear {
@@ -626,13 +628,18 @@ struct NowPlayingView: View {
    */
   private func chipStatus(_ current: QueueEntry?, resting: Bool) -> PlayerStatus? {
     guard current != nil, app.lostOutput == nil else { return nil }
-    if let remote = app.remoteDevice {
-      // A session restored at launch is not trusted about another device until the server answers.
-      if !app.sessionConfirmed { return PlayerStatus(symbol: nil, text: "Connecting…", tone: .busy) }
-      return PlayerStatus(symbol: deviceKindSymbol(remote.kind), text: remote.name, tone: .device, spoken: "\(app.playingNow ? "Playing" : "Paused") on \(remote.name)")
+    if !app.playsHere {
+      if app.isOffline {
+        return resting ? nil : PlayerStatus(symbol: "wifi.slash", text: "Offline", tone: .quiet)
+      }
+      if !app.sessionConfirmed && app.snapshot.session.activeDeviceId != nil {
+        return PlayerStatus(symbol: nil, text: "Connecting…", tone: .busy)
+      }
+      if let remote = app.remoteDevice {
+        return PlayerStatus(symbol: deviceKindSymbol(remote.kind), text: remote.name, tone: .device, spoken: "\(app.playingNow ? "Playing" : "Paused") on \(remote.name)")
+      }
     }
     guard !resting else { return nil }
-    if app.isOffline && !app.playsHere { return PlayerStatus(symbol: "wifi.slash", text: "Offline", tone: .quiet) }
     if app.snapshot.session.sleepTimer != nil {
       return PlayerStatus(symbol: "moon.zzz.fill", text: "Sleep timer", tone: .quiet, sleepTimer: true)
     }
@@ -895,6 +902,7 @@ private enum PlayerLine: Equatable {
 private struct SequentialLine<Content: View>: View {
   let line: PlayerLine
   @ViewBuilder let content: (PlayerLine) -> Content
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var shown: PlayerLine?
   @State private var target: PlayerLine?
   @State private var visible = true
@@ -905,24 +913,43 @@ private struct SequentialLine<Content: View>: View {
       .opacity(visible ? 1 : 0)
       .onChange(of: line, initial: true) { _, new in
         target = new
+        if reduceMotion {
+          swap?.cancel()
+          swap = nil
+          shown = new
+          visible = true
+          return
+        }
         guard swap == nil else { return }
         guard let shown, shown.key != new.key else {
           self.shown = new
           return
         }
-        swap = Task { @MainActor in
-          withAnimation(.easeIn(duration: 0.12)) { visible = false }
-          try? await Task.sleep(for: .milliseconds(140))
-          var still = Transaction()
-          still.disablesAnimations = true
-          withTransaction(still) { self.shown = target }
-          // A frame on, so the new text is in place before it starts to show.
-          try? await Task.sleep(for: .milliseconds(20))
-          withAnimation(.easeOut(duration: 0.16)) { visible = true }
-          swap = nil
-        }
+        startSwap()
       }
-      .onDisappear { swap?.cancel() }
+      .onDisappear {
+        swap?.cancel()
+        swap = nil
+        visible = true
+      }
+  }
+
+  private func startSwap() {
+    swap = Task { @MainActor in
+      while let next = target, shown?.key != next.key {
+        withAnimation(.easeIn(duration: 0.12)) { visible = false }
+        do { try await Task.sleep(for: .milliseconds(140)) } catch { visible = true; swap = nil; return }
+        guard !Task.isCancelled else { visible = true; swap = nil; return }
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { self.shown = target }
+        // A frame on, so the new text is in place before it starts to show.
+        do { try await Task.sleep(for: .milliseconds(20)) } catch { visible = true; swap = nil; return }
+        guard !Task.isCancelled else { visible = true; swap = nil; return }
+        withAnimation(.easeOut(duration: 0.16)) { visible = true }
+      }
+      swap = nil
+    }
   }
 }
 
@@ -1247,10 +1274,13 @@ private struct VolumeIndicator: View {
 private struct RemoteVolume: ViewModifier {
   let enabled: Bool
   @Binding var value: Double
+  @FocusState private var focused: Bool
 
   func body(content: Content) -> some View {
     content
       .focusable(enabled)
+      .focused($focused)
+      .onChange(of: enabled, initial: true) { _, active in focused = active }
       .digitalCrownRotation($value, from: 0, through: 1, by: AppModel.remoteCrownVolumeStep, sensitivity: .low, isContinuous: false, isHapticFeedbackEnabled: true)
   }
 }

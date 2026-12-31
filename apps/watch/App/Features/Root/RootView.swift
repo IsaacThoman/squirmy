@@ -23,6 +23,12 @@ struct RootView: View {
     }
     .environment(navigator)
     .animation(.easeInOut(duration: 0.3), value: app.phase)
+    .onChange(of: app.phase) { _, phase in
+      if phase != .ready { navigator.reset() }
+    }
+    .onChange(of: app.accountGeneration) { _, _ in
+      navigator.reset()
+    }
   }
 }
 

@@ -103,12 +103,15 @@ struct HeroPage<Art: View>: View {
   /// The cover grows into place as the page arrives (watchOS pushes slide; this is the zoom's
   /// feel without replacing the system's navigation).
   @State private var arrived = false
+  @State private var registeredDownload: (kind: DownloadKind, id: String)?
   /// The stacked layout's title and subtitle, measured: the art takes what they leave.
   @State private var textHeight: CGFloat = 60
   /// The title's width on one line, measured: wider than the strip between the buttons, it goes above them.
   @State private var titleWidth: CGFloat = 0
   @State private var bottomRowHeight: CGFloat = 0
   @ScaledMetric(relativeTo: .footnote) private var titleLine: CGFloat = 18
+
+  private var downloadKey: String? { download.map { "\($0.kind.rawValue):\($0.id)" } }
 
   var body: some View {
     Group {
@@ -117,12 +120,27 @@ struct HeroPage<Art: View>: View {
       if typeSize.usesStackedHero { stacked } else { cornered }
     }
     .onAppear {
-      if let download { app.downloads.pageShowsProgress(download.kind, download.id, visible: true) }
+      updateRegisteredDownload()
       guard !arrived else { return }
       withAnimation(Motion.spring(reduceMotion)?.delay(0.05)) { arrived = true }
     }
+    .onChange(of: downloadKey) { _, _ in updateRegisteredDownload() }
     .onDisappear {
-      if let download { app.downloads.pageShowsProgress(download.kind, download.id, visible: false) }
+      if let prev = registeredDownload {
+        app.downloads.pageShowsProgress(prev.kind, prev.id, visible: false)
+        registeredDownload = nil
+      }
+    }
+  }
+
+  private func updateRegisteredDownload() {
+    if let prev = registeredDownload, prev.kind == download?.kind, prev.id == download?.id { return }
+    if let prev = registeredDownload { app.downloads.pageShowsProgress(prev.kind, prev.id, visible: false) }
+    if let download {
+      app.downloads.pageShowsProgress(download.kind, download.id, visible: true)
+      registeredDownload = download
+    } else {
+      registeredDownload = nil
     }
   }
 

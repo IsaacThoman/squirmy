@@ -41,6 +41,7 @@ struct OnboardingView: View {
       }
     }
     .onChange(of: destination) { old, new in
+      if case .failed = app.signIn { app.signIn = .idle }
       // Cancel in-flight pairing or two-factor only when actually popping back to Welcome,
       // not when watchOS fires `.onDisappear` to present full-screen keyboard/Scribble input.
       guard old != nil, new == nil else { return }
@@ -389,12 +390,12 @@ struct PasswordSignInView: View {
           OnboardingField(title: "Password", prompt: "Password", text: $password, kind: .password)
             .accessibilityIdentifier("password")
           Button {
-            Task { await app.signIn(server: server, username: username.trimmingCharacters(in: .whitespaces), password: password) }
+            Task { await app.signIn(server: server, username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password) }
           } label: {
             Text("Sign in").frame(maxWidth: .infinity)
           }
           .buttonStyle(OnboardingButtonStyle(prominent: true))
-          .disabled(server.trimmingCharacters(in: .whitespaces).isEmpty || username.isEmpty || password.isEmpty)
+          .disabled(server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
           .accessibilityIdentifier("signIn")
         }
       }
@@ -472,12 +473,13 @@ enum OnboardingMemory {
 
   /// Two addresses of one server: the same scheme, host and port, whatever the case or trailing slash.
   static func sameServer(_ a: String, _ b: String) -> Bool {
-    func key(_ text: String) -> String {
-      var value = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-      while value.hasSuffix("/") { value.removeLast() }
-      return value.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "")
+    guard let ua = AppModel.serverURL(a), let ub = AppModel.serverURL(b) else {
+      return a.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == b.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
-    return key(a) == key(b)
+    return ua.scheme?.lowercased() == ub.scheme?.lowercased()
+      && ua.host?.lowercased() == ub.host?.lowercased()
+      && ua.port == ub.port
+      && ua.path.lowercased() == ub.path.lowercased()
   }
 
   /// The servers to offer, each once: the iPhone's, then those found on the network, then the recent ones.
@@ -602,12 +604,13 @@ private struct SignInProgress: View {
   let text: String
   var symbol: String?
   let cancel: () -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     VStack(spacing: 8) {
       HStack(spacing: 6) {
         if let symbol {
-          Image(systemName: symbol).foregroundStyle(Theme.accent).symbolEffect(.pulse)
+          Image(systemName: symbol).foregroundStyle(Theme.accent).symbolEffect(.pulse, isActive: !reduceMotion)
         }
         ProgressView().controlSize(.small)
       }

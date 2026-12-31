@@ -15,10 +15,12 @@ final class NowPlayingPublisher {
   private var savedArtworkId: String?
   private var artworkGeneration = 0
   private var artworkTask: Task<Void, Never>?
-  private var lastReload = Date.distantPast
+  private var lastReload: ContinuousClock.Instant?
   private var reload: Task<Void, Never>?
   private var controlsChanged = false
   private var hasPublished = false
+  private var pendingWrites = 0
+  private var flushWaiters: [CheckedContinuation<Void, Never>] = []
 
   func update(_ app: AppModel) {
     let snapshot = app.snapshot
@@ -92,18 +94,40 @@ final class NowPlayingPublisher {
     return abs(expected - new.positionMs) > 2000
   }
 
+  /// Drains any pending file writes and reloads widgets and Control Center immediately.
+  func flush() async {
+    if pendingWrites > 0 {
+      await withCheckedContinuation { continuation in
+        flushWaiters.append(continuation)
+      }
+    }
+    reload?.cancel()
+    reload = nil
+    performReload()
+  }
+
   private func publish(_ value: SharedNowPlaying?) {
     let first = !hasPublished
     let previous = last
     last = value
     hasPublished = true
+    pendingWrites += 1
     files.async { [weak self] in
       let old = first ? SquirmyShared.readNowPlaying() : previous
       let now = Date()
       let controlChange = old?.displayState(at: now).isPlaying != value?.displayState(at: now).isPlaying
         || old?.playsHere != value?.playsHere
       SquirmyShared.writeNowPlaying(value)
-      Task { @MainActor in self?.scheduleReload(controls: controlChange) }
+      Task { @MainActor in
+        guard let self else { return }
+        self.pendingWrites -= 1
+        if self.pendingWrites == 0, !self.flushWaiters.isEmpty {
+          let waiters = self.flushWaiters
+          self.flushWaiters = []
+          for waiter in waiters { waiter.resume() }
+        }
+        self.scheduleReload(controls: controlChange)
+      }
     }
   }
 
@@ -134,18 +158,30 @@ final class NowPlayingPublisher {
   private func scheduleReload(controls: Bool) {
     if controls { controlsChanged = true }
     guard reload == nil else { return }
-    let wait = max(0, 3 - Date().timeIntervalSince(lastReload))
+    let wait: Duration
+    if let lastReload {
+      let elapsed = ContinuousClock.now - lastReload
+      wait = elapsed < .seconds(3) ? .seconds(3) - elapsed : .zero
+    } else {
+      wait = .zero
+    }
     reload = Task { [weak self] in
-      try? await Task.sleep(for: .seconds(wait))
-      guard let self else { return }
-      self.reload = nil
-      self.lastReload = Date()
-      WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
-      WidgetCenter.shared.invalidateRelevance(ofKind: Self.widgetKind)
-      if self.controlsChanged {
-        self.controlsChanged = false
-        ControlCenter.shared.reloadControls(ofKind: "SquirmyPlayPause")
+      if wait > .zero {
+        do { try await Task.sleep(for: wait) } catch { return }
       }
+      guard !Task.isCancelled, let self else { return }
+      self.reload = nil
+      self.performReload()
+    }
+  }
+
+  private func performReload() {
+    lastReload = ContinuousClock.now
+    WidgetCenter.shared.reloadTimelines(ofKind: Self.widgetKind)
+    WidgetCenter.shared.invalidateRelevance(ofKind: Self.widgetKind)
+    if controlsChanged {
+      controlsChanged = false
+      ControlCenter.shared.reloadControls(ofKind: "SquirmyPlayPause")
     }
   }
 }

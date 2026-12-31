@@ -1,6 +1,27 @@
 import Foundation
 
 /**
+ * Reports whether completed HTTP network transactions used the cellular radio.
+ * On watchOS (Apple TN3135), `NWPathMonitor` stays `.unsatisfied` outside active audio
+ * sessions and cannot see the companion iPhone proxy, whereas `URLSessionTaskTransactionMetrics`
+ * reports the real interface taken by each request.
+ */
+public final class NetworkMetricsDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+  private let onCellular: @Sendable (Bool) -> Void
+
+  public init(onCellular: @escaping @Sendable (Bool) -> Void) {
+    self.onCellular = onCellular
+  }
+
+  public func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+    guard let metric = metrics.transactionMetrics.last(where: { $0.resourceFetchType == .networkLoad && $0.response != nil }) else {
+      return
+    }
+    onCellular(metric.isCellular)
+  }
+}
+
+/**
  * The native API over HTTP: sends an `Endpoint` with the account's token and decodes its
  * answer, or throws an `APIError` with the server's code. Safe to use from any task.
  */
@@ -20,15 +41,19 @@ public final class APIClient: Sendable {
     self.onUnauthorized = onUnauthorized
   }
 
-  public static let defaultSession: URLSession = {
+  public static func makeSession(onCellular: (@Sendable (Bool) -> Void)? = nil) -> URLSession {
     let configuration = URLSessionConfiguration.default
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
     configuration.urlCache = nil
     configuration.timeoutIntervalForRequest = 30
+    configuration.timeoutIntervalForResource = 120
     configuration.waitsForConnectivity = false
-    return URLSession(configuration: configuration)
-  }()
+    let delegate = onCellular.map(NetworkMetricsDelegate.init(onCellular:))
+    return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+  }
+
+  public static let defaultSession: URLSession = makeSession()
 
   /// Sends the request and decodes the answer.
   public func call<T>(_ endpoint: Endpoint<T>) async throws -> T {
@@ -68,7 +93,8 @@ public final class APIClient: Sendable {
       throw error.asAPIError
     }
     guard let http = response as? HTTPURLResponse else { throw APIError.network() }
-    let validator = http.value(forHTTPHeaderField: "ETag")
+    let rawValidator = http.value(forHTTPHeaderField: "ETag")
+    let validator = rawValidator?.isEmpty == false ? rawValidator : nil
     if http.statusCode == 304, etag != nil { return Response(data: data, etag: validator ?? etag, notModified: true) }
     guard (200..<300).contains(http.statusCode) else {
       let error = Self.error(status: http.statusCode, data: data)
@@ -92,13 +118,14 @@ public final class APIClient: Sendable {
   }
 
   public func url<T>(_ endpoint: Endpoint<T>) -> URL {
-    var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
-    let root = components.percentEncodedPath.hasSuffix("/") ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
+    guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return baseURL }
+    var root = components.percentEncodedPath
+    while root.hasSuffix("/") { root.removeLast() }
     components.percentEncodedPath = root + "/api/v1" + endpoint.path
     components.queryItems = endpoint.query.isEmpty ? nil : endpoint.query
     // `+` is a space to the server's query parser.
     components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-    return components.url!
+    return components.url ?? baseURL
   }
 
   /// `/api/v1/art/:id/:size.jpg` for the smallest rendition at least `pixels` wide. Needs no token.
@@ -133,9 +160,13 @@ public final class APIClient: Sendable {
 public func makeArtworkURL(base: URL, _ artwork: Artwork?, pixels: Int) -> URL? {
   guard let artwork else { return nil }
   let size = artSizes.first { $0 >= pixels } ?? artSizes.last!
-  var root = base.absoluteString
-  if root.hasSuffix("/") { root.removeLast() }
-  return URL(string: "\(root)/api/v1/art/\(segment(artwork.id))/\(size).jpg")
+  guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+  var root = components.percentEncodedPath
+  while root.hasSuffix("/") { root.removeLast() }
+  components.percentEncodedPath = "\(root)/api/v1/art/\(segment(artwork.id))/\(size).jpg"
+  components.query = nil
+  components.fragment = nil
+  return components.url
 }
 
 extension APIError {
