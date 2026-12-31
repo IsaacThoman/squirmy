@@ -92,7 +92,6 @@ final class AppModel {
   @ObservationIgnored private(set) var accountGeneration = 0
   @ObservationIgnored private var graceTask: Task<Void, Never>?
   @ObservationIgnored private var lockedAtLaunch = false
-  @ObservationIgnored private var apiSession: URLSession?
 
   init() {
     downloads = DownloadService(settings: settings, network: network)
@@ -532,7 +531,7 @@ final class AppModel {
   }
 
   private func signOutLocally() {
-    let signedOutAPI = api
+    let signedOutAPI = api?.logoutClient()
     tearDown(wipe: true)
     accounts.clear()
     phase = .signedOut
@@ -576,10 +575,9 @@ final class AppModel {
     // Drop and persist other accounts' held downloads synchronously so signing out before async setup cannot revive them.
     _ = phone.downloadsForSignIn(accountKey: account.key)
     let generation = accountGeneration
-    apiSession?.invalidateAndCancel()
+    self.api?.cancelAll()
     let session = APIClient.makeSession { [weak self] isCellular in self?.noteCellular(isCellular) }
-    apiSession = session
-    let api = APIClient(baseURL: account.serverURL, token: { token }, session: session, onUnauthorized: { [weak self] in
+    let api = APIClient(baseURL: account.serverURL, token: { token }, session: session, ownsSession: true, onUnauthorized: { [weak self] in
       Task { @MainActor in
         guard let self, self.accountGeneration == generation else { return }
         self.expired()
@@ -812,8 +810,7 @@ final class AppModel {
     if wipe, let cache { Task { await cache.store.clear() } }
     if wipe, let folder = stateFolder { Self.stateDisk.async { try? FileManager.default.removeItem(at: folder) } }
     tracks?.clear()
-    apiSession?.invalidateAndCancel()
-    apiSession = nil
+    api?.cancelAll()
     api = nil
     cache = nil
     tracks = nil
@@ -838,14 +835,19 @@ final class AppModel {
 
   /// Signs out on the server and wipes everything on the watch: account, caches, downloads (the DEBUG `SQUIRMY_RESET`).
   func reset() async {
-    let saved = accounts.load()
+    let logoutAPI = api?.logoutClient() ?? accounts.load().flatMap { saved in
+      APIClient(baseURL: saved.account.serverURL, token: { saved.token }).logoutClient()
+    }
     tearDown(wipe: true)
     let generation = accountGeneration
     accounts.wipe()
     settings.reset()
     phone.reset()
     await ArtworkLoader.shared.clear()
-    guard generation == accountGeneration else { return }
+    guard generation == accountGeneration else {
+      if let logoutAPI { Task { _ = try? await logoutAPI.call(.logout) } }
+      return
+    }
     let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
     try? FileManager.default.removeItem(at: support.appendingPathComponent("Downloads"))
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -854,12 +856,15 @@ final class AppModel {
         continuation.resume()
       }
     }
-    guard generation == accountGeneration else { return }
+    guard generation == accountGeneration else {
+      if let logoutAPI { Task { _ = try? await logoutAPI.call(.logout) } }
+      return
+    }
     let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
     for item in (try? FileManager.default.contentsOfDirectory(at: caches, includingPropertiesForKeys: nil)) ?? [] { try? FileManager.default.removeItem(at: item) }
     phase = .signedOut
-    if let saved {
-      _ = try? await APIClient(baseURL: saved.account.serverURL, token: { saved.token }).call(.logout)
+    if let logoutAPI {
+      _ = try? await logoutAPI.call(.logout)
     }
   }
 

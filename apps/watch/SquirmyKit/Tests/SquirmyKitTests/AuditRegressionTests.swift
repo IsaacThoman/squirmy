@@ -1,6 +1,107 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import SquirmyKit
+
+private final class SignOutMockRequest: URLProtocol, @unchecked Sendable {
+  static let routes = Mutex<[String: SignOutMockTransport]>([:])
+  private let stoppedFlag = Mutex(false)
+  var stopped: Bool { stoppedFlag.withLock { $0 } }
+
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    guard let host = request.url?.host, let transport = Self.routes.withLock({ $0[host] }) else {
+      client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
+      return
+    }
+    transport.handle(self)
+  }
+
+  override func stopLoading() {
+    stoppedFlag.withLock { $0 = true }
+  }
+
+  func respond(_ status: Int, _ body: Data = Data()) {
+    let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    if !body.isEmpty { client?.urlProtocol(self, didLoad: body) }
+    client?.urlProtocolDidFinishLoading(self)
+  }
+}
+
+private final class SignOutMockTransport: @unchecked Sendable {
+  struct Recorded: Sendable {
+    var method: String?
+    var path: String
+    var authorization: String?
+    var clientHeader: String?
+    var requestHeader: String?
+  }
+
+  enum Behavior: Sendable {
+    case hold
+    case respond(Int, Data)
+  }
+
+  let base: URL
+  let session: URLSession
+  private let invalidationDelegate: InvalidationProbeDelegate?
+  private let state: Mutex<(behavior: Behavior, recorded: [Recorded], held: [SignOutMockRequest])>
+
+  init(behavior: Behavior, delegate: InvalidationProbeDelegate? = nil) {
+    let host = "signout-\(UUID().uuidString.lowercased()).invalid"
+    self.base = URL(string: "https://\(host)")!
+    self.invalidationDelegate = delegate
+    self.state = Mutex((behavior, [], []))
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [SignOutMockRequest.self]
+    self.session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    SignOutMockRequest.routes.withLock { $0[host] = self }
+  }
+
+  func setBehavior(_ behavior: Behavior) {
+    state.withLock { $0.behavior = behavior }
+  }
+
+  var recorded: [Recorded] { state.withLock { $0.recorded } }
+  var heldCount: Int { state.withLock { $0.held.count } }
+  var allHeldStopped: Bool { state.withLock { !$0.held.isEmpty && $0.held.allSatisfy(\.stopped) } }
+
+  func handle(_ proto: SignOutMockRequest) {
+    let req = proto.request
+    let record = Recorded(
+      method: req.httpMethod,
+      path: req.url?.path ?? "",
+      authorization: req.value(forHTTPHeaderField: "Authorization"),
+      clientHeader: req.value(forHTTPHeaderField: "X-Squirmy-Client"),
+      requestHeader: req.value(forHTTPHeaderField: "X-Squirmy-Request")
+    )
+    let behavior = state.withLock { current -> Behavior in
+      current.recorded.append(record)
+      if case .hold = current.behavior { current.held.append(proto) }
+      return current.behavior
+    }
+    if case .respond(let status, let data) = behavior {
+      proto.respond(status, data)
+    }
+  }
+
+  func cleanup(invalidateSession: Bool = true) {
+    if invalidateSession { session.invalidateAndCancel() }
+    SignOutMockRequest.routes.withLock { $0[base.host!] = nil }
+  }
+}
+
+private final class InvalidationProbeDelegate: NSObject, URLSessionDelegate, Sendable {
+  private let invalidatedFlag = Mutex(false)
+  var invalidated: Bool { invalidatedFlag.withLock { $0 } }
+
+  func urlSession(_ session: URLSession, didBecomeInvalidWithError error: (any Error)?) {
+    invalidatedFlag.withLock { $0 = true }
+  }
+}
 
 @Suite("watch audit regressions")
 struct AuditRegressionTests {
@@ -170,5 +271,119 @@ struct AuditRegressionTests {
     handle.cancel()
     let repeating = SystemScheduler.shared.every(.nan) {}
     repeating.cancel()
+  }
+
+  @Test func signOutLogoutUsesIndependentTransportAfterAccountTeardownAndOwnedSessionInvalidation() async throws {
+    let probe = InvalidationProbeDelegate()
+    let accountTransport = SignOutMockTransport(behavior: .hold, delegate: probe)
+    let logoutTransport = SignOutMockTransport(behavior: .respond(204, Data()))
+    defer {
+      accountTransport.cleanup(invalidateSession: !probe.invalidated)
+      logoutTransport.cleanup()
+    }
+
+    let tokenBox = Mutex<String?>("departing-token")
+    let unauthorizedCount = Mutex(0)
+    let logoutAPI: APIClient
+    do {
+      let accountAPI = APIClient(
+        baseURL: accountTransport.base,
+        token: { tokenBox.withLock { $0 } },
+        session: accountTransport.session,
+        ownsSession: true,
+        onUnauthorized: { unauthorizedCount.withLock { $0 += 1 } }
+      )
+
+      // Start an in-flight request on the departing account's transport.
+      let inFlight = Task { try await accountAPI.call(.me) }
+      try await waitUntil { accountTransport.heldCount == 1 }
+
+      // Mirror AppModel.signOutLocally(): snapshot logout client, tear down account client,
+      // clear/switch stored credentials, release account client, then send .logout.
+      logoutAPI = try #require(accountAPI.logoutClient(session: logoutTransport.session))
+      accountAPI.cancelAll()
+      tokenBox.withLock { $0 = "next-account-token" }
+
+      // In-flight account work cancels immediately.
+      do {
+        _ = try await inFlight.value
+        Issue.record("expected in-flight account request to be cancelled on teardown")
+      } catch {
+        #expect(error.asAPIError == .cancelled)
+      }
+      try await waitUntil { accountTransport.allHeldStopped }
+
+      // A lingering reference to the torn-down account client rejects new calls cleanly without
+      // crashing in URLSession (owned session stays valid until APIClient.deinit).
+      #expect(!probe.invalidated)
+      do {
+        _ = try await accountAPI.call(.me)
+        Issue.record("expected lingering call on closed APIClient to fail with .cancelled")
+      } catch {
+        #expect(error.asAPIError == .cancelled)
+      }
+      #expect(accountTransport.recorded.count == 1)
+    }
+
+    // Releasing the account client invalidates its owned URLSession in deinit.
+    try await waitUntil { probe.invalidated }
+
+    // Even after the departing account's session is invalidated, logout succeeds on its own
+    // transport using only the departing account's snapshotted token (not next-account-token).
+    SignOutMockRequest.routes.withLock { $0[accountTransport.base.host!] = logoutTransport }
+    _ = try await logoutAPI.call(.logout)
+
+    let sent = try #require(logoutTransport.recorded.first)
+    #expect(logoutTransport.recorded.count == 1)
+    #expect(sent.method == "POST")
+    #expect(sent.path == "/api/v1/auth/logout")
+    #expect(sent.authorization == "Bearer departing-token")
+    #expect(sent.clientHeader == "watch")
+    #expect(sent.requestHeader == "1")
+    #expect(unauthorizedCount.withLock { $0 } == 0)
+  }
+
+  @Test func signOutLogoutDropsUnauthorizedSideEffectsWhileActiveExpiryStillFires() async throws {
+    let unauthorizedBody = Data(#"{"error":{"code":"unauthorized","message":"Session expired"}}"#.utf8)
+    let accountTransport = SignOutMockTransport(behavior: .respond(401, unauthorizedBody))
+    let logoutTransport = SignOutMockTransport(behavior: .respond(401, unauthorizedBody))
+    defer {
+      accountTransport.cleanup()
+      logoutTransport.cleanup()
+    }
+
+    let unauthorizedCount = Mutex(0)
+    let activeAPI = APIClient(
+      baseURL: accountTransport.base,
+      token: { "departing-token" },
+      session: accountTransport.session,
+      onUnauthorized: { unauthorizedCount.withLock { $0 += 1 } }
+    )
+
+    // Active account 401 still triggers onUnauthorized (expiry behavior intact).
+    do {
+      _ = try await activeAPI.call(.me)
+      Issue.record("expected 401 to throw")
+    } catch {
+      #expect(error.asAPIError.isUnauthorized)
+    }
+    #expect(unauthorizedCount.withLock { $0 } == 1)
+
+    // Detached logout client getting 401 must never trigger stale onUnauthorized callbacks.
+    let logoutAPI = try #require(activeAPI.logoutClient(session: logoutTransport.session))
+    SignOutMockRequest.routes.withLock { $0[accountTransport.base.host!] = logoutTransport }
+    do {
+      _ = try await logoutAPI.call(.logout)
+      Issue.record("expected 401 on logout to throw")
+    } catch {
+      #expect(error.asAPIError.isUnauthorized)
+    }
+    #expect(unauthorizedCount.withLock { $0 } == 1)
+
+    // Clients without a token do not produce a logout client.
+    let signedOutAPI = APIClient(baseURL: accountTransport.base, token: { nil }, session: accountTransport.session)
+    let emptyTokenAPI = APIClient(baseURL: accountTransport.base, token: { "" }, session: accountTransport.session)
+    #expect(signedOutAPI.logoutClient(session: logoutTransport.session) == nil)
+    #expect(emptyTokenAPI.logoutClient(session: logoutTransport.session) == nil)
   }
 }
