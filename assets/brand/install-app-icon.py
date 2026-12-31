@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 RENDERS = HERE / 'renders'
 MOBILE = ROOT / 'apps' / 'mobile' / 'assets'
+WIDGETS = ROOT / 'apps' / 'mobile' / 'modules' / 'app-intents' / 'widgets' / 'Assets.xcassets'
 WEB = ROOT / 'apps' / 'web' / 'public'
 DOCS = ROOT / 'docs' / 'public'
 SRGB = '/System/Library/ColorSync/Profiles/sRGB Profile.icc'
@@ -76,6 +77,9 @@ def main():
     # iOS splash screen and in-app logo (sign-in screens, the account sheet).
     resize(mark, 512, MOBILE / 'splash-icon.png', optimize=True)
     resize(mark, 256, MOBILE / 'squirmy-mark.png', optimize=True)
+
+    # iOS Lock Screen widget: up to 76 pt at 3x.
+    resize(RENDERS / 'worm-badge.png', 228, WIDGETS / 'WormBadge.imageset' / 'WormBadge.png')
 
     # Web app: in-app logo and favicons.
     # The web logo is small (30 px in the sidebar), where the head alone keeps the eyes readable.
