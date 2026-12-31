@@ -10,16 +10,17 @@ export function steppedVolume(volume: number, direction: 1 | -1) {
 }
 
 /**
- * Elements that use these keys themselves: typing, sliders, menus, listboxes, grids and tabs,
- * and anything in a list (the queue, a track list, lyrics), where the arrows scroll or move
- * through it; and buttons for Space. A region with keys of its own says so with `data-own-keys`.
+ * Elements that use these keys themselves: typing, sliders, menus, listboxes (lyrics), grids and
+ * tabs, and buttons for Space. A region with keys of its own says so with `data-own-keys`.
  */
 const ownsArrows = [
   'input', 'textarea', 'select', '[contenteditable=""]', '[contenteditable="true"]',
   '[role="slider"]', '[role="menu"]', '[role="menuitem"]', '[role="listbox"]', '[role="option"]', '[role="tablist"]', '[role="tab"]', '[role="radiogroup"]',
-  'ul', 'ol', '[role="list"]', '[role="grid"]', '[role="treegrid"]', '[role="tree"]', '[data-own-keys]',
+  '[role="grid"]', '[role="treegrid"]', '[role="tree"]', '[data-own-keys]',
 ].join(', ')
-const ownsSpace = `${ownsArrows}, button, a[href], summary, [role="button"], [role="switch"], [role="checkbox"]`
+/** In a list (songs, the queue), ↑/↓ move through it. ←/→ do nothing there, so they still seek. */
+const ownsVerticalArrows = `${ownsArrows}, ul, ol, [role="list"]`
+const ownsSpace = `${ownsVerticalArrows}, button, a[href], summary, [role="button"], [role="switch"], [role="checkbox"]`
 /**
  * A dialog owns the keys pressed in it: arrows that read or move through Settings must not
  * turn the music down behind it. Now Playing is the player itself, so it says it hands them on.
@@ -47,7 +48,8 @@ export function letterIsTaken(event: Pick<KeyboardEvent, 'target' | 'altKey' | '
 export function keyIsTaken(event: Pick<KeyboardEvent, 'key' | 'target' | 'altKey' | 'ctrlKey' | 'metaKey' | 'defaultPrevented'>): boolean {
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return true
   const target = event.target instanceof Element ? event.target : null
-  return Boolean(target?.closest(event.key === ' ' ? ownsSpace : ownsArrows) || target?.closest(ownsAllKeys))
+  const owners = event.key === ' ' ? ownsSpace : event.key === 'ArrowUp' || event.key === 'ArrowDown' ? ownsVerticalArrows : ownsArrows
+  return Boolean(target?.closest(owners) || target?.closest(ownsAllKeys))
 }
 
 /**

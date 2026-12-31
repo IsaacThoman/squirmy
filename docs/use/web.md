@@ -109,7 +109,8 @@ Press **`?`** outside any text field or menu for the full list. On Mac, use `⌘
 | `Space` | Play or pause |
 | `←` / `→` | Seek back / forward 5 seconds |
 | `Shift+←` / `Shift+→` | Previous / next song |
-| `↑` / `↓` | Volume up / down (5%) on playing device |
+| `↑` / `↓` | Volume up / down (5%) on playing device. In a song list, or after you select a song, previous / next row |
+| `Shift+↑` / `Shift+↓` | Select a range of songs |
 | `M` | Mute or unmute |
 | `S` / `R` | Toggle shuffle / cycle repeat |
 | `L` | Toggle lyrics in full screen, or save or remove the current song outside full screen |
