@@ -1,4 +1,32 @@
-const { withMod, withPodfileProperties, withXcodeProject } = require('expo/config-plugins');
+const { createRunOncePlugin, withMod, withPodfile, withPodfileProperties, withXcodeProject } = require('expo/config-plugins');
+
+const devClientPackages = [
+  'expo-dev-client',
+  'expo-dev-launcher',
+  'expo-dev-menu',
+  'expo-dev-menu-interface',
+  'expo-manifests',
+  'expo-updates-interface',
+];
+
+// @expo/prebuild-config auto-applies expo-dev-client/launcher/menu whenever expo-dev-client is
+// installed in package.json (ignoring autolinking excludes). No-op run-once plugins prevent that
+// in non-development builds so release builds never gain exp+ schemes, _expo._tcp, or dev phases.
+const skipDevClientPlugins = ['expo-dev-client', 'expo-dev-launcher', 'expo-dev-menu'].map(
+  name => createRunOncePlugin(config => config, name, '0.0.0'),
+);
+
+const withExcludedExpoModules = excluded => config => withPodfile(config, mod => {
+  const pattern = /^([ \t]*)use_expo_modules!(?:\([^)]*\))?[ \t]*$/m;
+  if (!pattern.test(mod.modResults.contents)) {
+    throw new Error('Could not find use_expo_modules! in Podfile.');
+  }
+  const call = excluded.length
+    ? `use_expo_modules!(exclude: [${excluded.map(name => `'${name}'`).join(', ')}])`
+    : 'use_expo_modules!';
+  mod.modResults.contents = mod.modResults.contents.replace(pattern, `$1${call}`);
+  return mod;
+});
 
 const iosDeploymentTarget = '26.0';
 // The TV app's system context menus and menu buttons need tvOS 17, which every Apple TV that ran 16 can run.
@@ -74,10 +102,21 @@ const withCleanPlainIosSplash = config => withMod(config, {
 module.exports = ({ config }) => {
   const variant = process.env.SQUIRMY_APP_VARIANT;
   const development = variant === 'development';
+  const bench = variant === 'bench' || process.env.EXPO_PUBLIC_SQUIRMY_BENCH === '1';
   // Xcode's bundling phase does not pass EXPO_TV on, but names the platform it builds for.
   const tv = process.env.EXPO_TV === '1' || /^appletv/.test(process.env.PLATFORM_NAME ?? '');
+  const excludedModules = [
+    ...(bench ? [] : ['bench']),
+    ...(development ? [] : devClientPackages),
+  ];
   // The native audio engine's Info.plist keys, for the phone and the TV alike.
-  const plugins = [...config.plugins, ['expo-dev-client', { addGeneratedScheme: false }], './modules/audio-engine/app.plugin.js'];
+  // Keep expo-dev-client out of non-development builds and SquirmyBench out of non-bench builds.
+  const plugins = [
+    ...config.plugins,
+    ...(development ? [['expo-dev-client', { addGeneratedScheme: false }]] : skipDevClientPlugins),
+    withExcludedExpoModules(excludedModules),
+    './modules/audio-engine/app.plugin.js',
+  ];
 
   if (tv) {
     return {
