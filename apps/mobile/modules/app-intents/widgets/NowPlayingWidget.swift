@@ -345,10 +345,9 @@ struct NowPlayingView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(entry.live ? "Pause" : "Play")
       } else {
-        Image(systemName: "music.note")
-          .font(.title2.weight(.semibold))
-          .widgetAccentable()
+        WormBadge()
           .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .accessibilityElement()
           .accessibilityLabel("Open Squirmy")
       }
     }

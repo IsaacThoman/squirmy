@@ -11,6 +11,7 @@ into place:
 | `apps/mobile/assets/icon.png` | Flattened close-up of the head on the violet floor. Expo's default icon. |
 | `apps/mobile/assets/adaptive-icon.png` | Android adaptive icon foreground: the same view with the floor, framed wider so the safe zone shows the iOS crop. It is opaque, so the `#9d99d6` background is only a fallback. |
 | `apps/mobile/assets/splash-icon.png`, `squirmy-mark.png` | iOS splash screen and in-app logo: the close-up as a rounded tile, transparent outside it. |
+| `apps/mobile/modules/app-intents/widgets/Assets.xcassets/WormBadge.imageset` | The round Lock Screen widget: the close-up in gray, transparent around the worm. iOS keeps only light and dark there, and the pink worm's pale body would swallow its eyes. |
 | `apps/web/public/squirmy-mark.png`, `squirmy-mark-64.png` | In-app logo: the head alone as a rounded tile, transparent outside it. The web shows the logo at 30 to 40 px, where the head keeps the eyes readable. |
 | `apps/web/public/favicon.ico` | 16, 32 and 48 px, from the head alone on the violet floor. |
 | `apps/web/public/icon-192.png`, `icon-512.png`, `apple-touch-icon.png` | The close-up on the violet floor. |

@@ -204,6 +204,17 @@ struct WormMark: View {
   }
 }
 
+/// Squirmy for the round Lock Screen widget, rendered in gray so its eyes survive losing their color.
+struct WormBadge: View {
+  var body: some View {
+    Image("WormBadge")
+      .resizable()
+      .scaledToFit()
+      .background(Color.primary.opacity(0.14))
+      .clipShape(Circle())
+  }
+}
+
 /// A widget with nothing to show yet: Squirmy across all of it, coming in from the leading edge, and a line of text.
 struct WormScene: View {
   let title: String
