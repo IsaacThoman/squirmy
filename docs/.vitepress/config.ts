@@ -5,7 +5,7 @@ const repository = 'https://github.com/IsaacThoman/squirmy'
 // GitHub Pages serves a project site under /<repository>/ unless a custom domain is set.
 const rawBase = process.env.DOCS_BASE ?? '/'
 const base = (rawBase.endsWith('/') ? rawBase : `${rawBase}/`).replace(/^\/+/, '/')
-const hostname = process.env.DOCS_HOSTNAME?.replace(/\/$/, '')
+const hostname = process.env.DOCS_HOSTNAME?.trim().replace(/\/+$/, '')
 // Docker builds omit .git to keep the context small; VitePress shells out to git when enabled.
 const hasGit = existsSync(new URL('../../.git', import.meta.url))
 
@@ -102,7 +102,8 @@ export default defineConfig({
   ],
   // Dead links fail the build, so a broken link fails CI.
   ignoreDeadLinks: false,
-  ...(hostname ? { sitemap: { hostname } } : {}),
+  // Trailing slash preserves any path prefix (e.g. GitHub Pages /<repo>/) when sitemap resolves relative page URLs.
+  ...(hostname ? { sitemap: { hostname: `${hostname}/` } } : {}),
   head,
   themeConfig: {
     logo: '/squirmy-mark.png',

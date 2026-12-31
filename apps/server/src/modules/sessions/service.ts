@@ -1,6 +1,6 @@
 import {
   type AnySessionCommand, bringSession, diffQueue, forkSession, leftBehind,
-  withoutJam, positionAt, queueChanged, queuedCount, queueLengths, reduceParsedSession, type Session, splitSession, upcomingEntries,
+  withoutJam, playheadRevisionOf, positionAt, queueChanged, queuedCount, queueLengths, reduceParsedSession, type Session, splitSession, upcomingEntries,
 } from '@squirmy/client-core'
 import {
   COMMAND_TRACK_LIMIT, CommandEnvelope, DEVICE_GRACE_MS, EngineReport, QUEUE_LIMIT, SessionAttach, SessionDetach, SessionHandoff, SessionHandoffCancel, SignalReport,
@@ -85,7 +85,7 @@ const graceTimers = new Map<string, unknown>()
  * Active devices that went away while playing, by the grace timer's key: when, and where
  * the music was then. The session's clock stops meanwhile (see `startGrace`).
  */
-const awayClocks = new Map<string, { at: number; positionMs: number; entryId: string; anchorAt: number }>()
+const awayClocks = new Map<string, { at: number; positionMs: number; entryId: string; anchorAt: number; rateChanged?: true }>()
 /**
  * Shared sessions whose active output was released by automatic disconnect grace (`deviceLost`)
  * with no subsequent playback change, keyed by live session record. Lets automatic jam presence
@@ -353,6 +353,8 @@ function withRevisions(
   lastTransferCommandId?: string,
   sleepTimerCommandId?: string,
   lastPlaybackCommandId?: string,
+  rateBasePlayback?: Session['rateBasePlayback'],
+  playheadRevision?: Session['playheadRevision'],
 ): Session {
   if (
     session.sleepTimerRevision === sleepTimerRevision
@@ -361,6 +363,8 @@ function withRevisions(
     && session.playbackRevision === playbackRevision
     && session.lastTransferCommandId === lastTransferCommandId
     && session.lastPlaybackCommandId === lastPlaybackCommandId
+    && session.rateBasePlayback === rateBasePlayback
+    && session.playheadRevision === playheadRevision
   ) return session
   const rest = { ...session }
   if (sleepTimerRevision === undefined) delete rest.sleepTimerRevision
@@ -375,6 +379,10 @@ function withRevisions(
   else rest.lastTransferCommandId = lastTransferCommandId
   if (lastPlaybackCommandId === undefined) delete rest.lastPlaybackCommandId
   else rest.lastPlaybackCommandId = lastPlaybackCommandId
+  if (rateBasePlayback === undefined) delete rest.rateBasePlayback
+  else rest.rateBasePlayback = rateBasePlayback
+  if (playheadRevision === undefined) delete rest.playheadRevision
+  else rest.playheadRevision = playheadRevision
   return rest
 }
 
@@ -420,6 +428,8 @@ function commit(
     playback?: 'rotate' | 'preserve'
     playbackCommandId?: string
     transferCommandId?: string
+    rateBasePlayback?: Session['rateBasePlayback']
+    rateOnly?: boolean
   },
 ): Change | null {
   const previous = record.session
@@ -438,8 +448,19 @@ function commit(
   // Keep proof of a successful playback edit or reclaim only for the revision that it established.
   const lastTransferCommandId = rotatePlayback ? options?.transferCommandId : previous.lastTransferCommandId
   const lastPlaybackCommandId = rotatePlayback ? options?.playbackCommandId : previous.lastPlaybackCommandId
+  const rateBasePlayback = rotatePlayback ? options?.rateBasePlayback : previous.rateBasePlayback
+  const rateOnly = rotatePlayback && options?.rateOnly === true
+    && previous.activeDeviceId === next.activeDeviceId
+    && previous.playing === next.playing
+    && previous.current?.id === next.current?.id
+  // A speed change and the first timed countdown on an old session change the
+  // command revision without changing which position the listener is hearing.
+  const firstTimer = !rotatePlayback && previous.playbackRevision === undefined && playbackRevision !== undefined
+  const playheadRevision = rateOnly || firstTimer
+    ? playheadRevisionOf(previous)
+    : rotatePlayback ? undefined : previous.playheadRevision
   next = withRevisions(
-    next, sleepTimerRevision, sleepTimerClearedBy, playbackRevision, lastTransferCommandId, sleepTimerCommandId, lastPlaybackCommandId,
+    next, sleepTimerRevision, sleepTimerClearedBy, playbackRevision, lastTransferCommandId, sleepTimerCommandId, lastPlaybackCommandId, rateBasePlayback, playheadRevision,
   )
   // Sleep, catalog changes and remote controls can change what the receiver was asked to play.
   const moving = handoffs.get(record.key)
@@ -466,8 +487,17 @@ function commit(
     graceTimers.delete(key)
     awayClocks.delete(key)
   } else if (rotatePlayback && next.activeDeviceId) {
-    // A controller can seek in the same millisecond as the disconnect, leaving anchorAt unchanged.
-    awayClocks.delete(`${record.key}#${next.activeDeviceId}`)
+    const key = `${record.key}#${next.activeDeviceId}`
+    const away = awayClocks.get(key)
+    if (rateOnly && away && previous.anchorAt === away.at && previous.stalled && next.stalled) {
+      // Speed reanchors a frozen clock without moving it. Keep the original
+      // position for a player that can confirm it continued on this timeline.
+      away.at = next.anchorAt
+      away.rateChanged = true
+    } else {
+      // A seek in the same millisecond as the disconnect can leave anchorAt unchanged.
+      awayClocks.delete(key)
+    }
   }
   emitPlaybackWebhook(record.userId, previous, next, now)
   if (next.current?.state === 'ready') {
@@ -633,6 +663,7 @@ function applyServer(record: SessionRecord, command: AnySessionCommand, now = se
     ? {
         ...(expiredRevision ? { clearedBy: { expiredRevision } } : {}),
         ...(playback ? { playback } : {}),
+        ...(command.type === 'setRate' ? { rateOnly: true } : {}),
       }
     : undefined
   const change = commit(record, reduceParsedSession(record.session, { command, now, commandId: newId() }), now, options)
@@ -1090,10 +1121,12 @@ function stopClock(record: SessionRecord, key: string, at: number): void {
 
 /**
  * The device the clock was stopped for is back within the grace period. When its hello
- * says its player played on through the song (only the connection dropped), the clock
- * goes on from the player's position; otherwise (an app relaunched, a player that stopped)
- * from where it stopped, so nothing of the song is skipped. The device's next report
- * corrects what is left. Return the anchor before the freeze so the device can
+ * says its player played on through the song (only the connection dropped) and its
+ * reported playback revision still belongs to the session's current playhead, the clock
+ * goes on from the player's position; otherwise (an app relaunched, a player that stopped,
+ * or a stale revision superseded by another playback edit) from where it stopped, so
+ * nothing of the song is skipped and missed remote seeks are not overwritten. The device's
+ * next report corrects what is left. Return the anchor before the freeze so the device can
  * distinguish a newer seek from this restart. Do nothing if the session changed.
  */
 function restartClock(record: SessionRecord, deviceId: string, heard: SessionHello['playing']): number | undefined {
@@ -1107,7 +1140,13 @@ function restartClock(record: SessionRecord, deviceId: string, heard: SessionHel
     && session.anchorAt === away.at
   if (!unchanged) return
   const now = settings.now()
-  const positionMs = heard?.entryId === away.entryId ? heard.positionMs + Math.max(0, now - Math.min(heard.at, now)) * session.rate : away.positionMs
+  const trusted = heard?.entryId === away.entryId
+    && (heard.revision === undefined || heard.revision === playheadRevisionOf(session))
+  // Without a confirmed player position, leave a remotely edited clock alone.
+  if (away.rateChanged && (!trusted || heard.revision === undefined)) return
+  const positionMs = trusted
+    ? heard.positionMs + Math.max(0, now - Math.min(heard.at, now)) * session.rate
+    : away.positionMs
   applyServer(record, { type: 'syncPosition', entryId: away.entryId, positionMs, stalled: false }, now)
   return away.anchorAt
 }
@@ -1204,6 +1243,8 @@ export function greet(userId: string, socketId: string, hello: SessionHello, rep
     reply({
       ...helloAck(record, device.id),
       ...(restartedFromAnchorAt !== undefined ? { restartedFromAnchorAt } : {}),
+      ...(hello.playing?.revision !== undefined && hello.playing.revision !== playheadRevisionOf(record.session)
+        ? { playheadChanged: true } : {}),
       ...(ended ? { detachedEnded: ended } : {}),
     })
   }).catch(report)
@@ -1669,6 +1710,14 @@ async function applyCommand(
   const clearedBy = expiredRevision ? { expiredRevision } : (clear || consumed) && deviceId ? { commandId } : undefined
   const armed = deviceId && command.type === 'setSleepTimer' && next.sleepTimer && next.sleepTimer !== record.session.sleepTimer
   const playback: 'rotate' | 'preserve' | undefined = consumed ? 'preserve' : rotatesPlayback(command) ? 'rotate' : undefined
+  // An owner rate change leaves playhead ownership intact, so record the exact revision it built on.
+  const rateBasePlayback = deviceId && playback === 'rotate' && command.type === 'setRate'
+    && record.session.playbackRevision !== undefined
+    ? {
+        revision: record.session.playbackRevision,
+        ...(record.session.lastPlaybackCommandId !== undefined ? { commandId: record.session.lastPlaybackCommandId } : {}),
+      }
+    : undefined
   const change = commit(
     record,
     next,
@@ -1681,6 +1730,8 @@ async function applyCommand(
           ...(playback ? { playback } : {}),
           ...(deviceId && playback === 'rotate' ? { playbackCommandId: commandId } : {}),
           ...(command.type === 'transfer' && command.deviceId === deviceId ? { transferCommandId: commandId } : {}),
+          ...(rateBasePlayback ? { rateBasePlayback } : {}),
+          ...(command.type === 'setRate' ? { rateOnly: true } : {}),
         }
       : undefined,
   )

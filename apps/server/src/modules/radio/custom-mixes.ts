@@ -110,6 +110,8 @@ function shuffleInPlace<T>(items: T[], random: () => number): T[] {
 }
 
 export type GenerateMixOptions = {
+  /** Reuse the preview sample only when the personalized sources yielded no eligible songs. */
+  discoveryFallback?: (requester: boolean) => Promise<{ id: string; albumId: string }[]>
   cooldownTrackIds?: ReadonlySet<string>
   seed?: string
   /** `strict` (default): require analyzed tracks strictly inside sonic bounds. `soft`: score & guardrails for presets so on-demand tracks stay eligible. */
@@ -194,7 +196,7 @@ export async function generateCustomMixTracks(
     }
   }
   const allRefs = [...refMap.entries()].map(([id, albumId]) => ({ id, albumId }))
-  const surviving = await filterMixCandidates(userId, allRefs, config.filters, {
+  const filter = (refs: typeof allRefs) => filterMixCandidates(userId, refs, config.filters, {
     requester,
     allowsExplicit,
     sonicMode: options.sonicMode ?? 'strict',
@@ -204,6 +206,17 @@ export async function generateCustomMixTracks(
     excludeNonSongs: options.excludeNonSongs,
     allowInstrumental: options.allowInstrumental,
   })
+
+  let surviving = await filter(allRefs)
+  if (surviving.size === 0 && options.discoveryFallback) {
+    const discovery = effectiveSources.findIndex(source => source.kind === 'discover')
+    if (discovery >= 0) {
+      // Cached previews are shared. Recheck coverage, listener restrictions and year bounds.
+      const refs = (await options.discoveryFallback(requester)).filter(ref => !options.excludeTrackIds?.has(ref.id))
+      surviving = await filter(refs)
+      perSourceRaw[discovery] = refs.map(({ id, albumId }) => ({ recordingId: id, albumId, score: 0 }))
+    }
+  }
 
   if (surviving.size === 0) {
     return { artistIds: [], tracks: [], storedTracks: [] }
