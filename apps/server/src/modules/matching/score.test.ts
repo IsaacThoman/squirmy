@@ -159,6 +159,12 @@ describe('evaluate', () => {
     expect(evaluate(twentyThree, original).score).toBeLessThan(0.9)
   })
 
+  it('prefers the smallest edition that has the files when half the album is missing', () => {
+    const evidence = album(files(okComputer.filter((_, index) => index % 2 === 0), () => ({ track: null })), { year: null })
+    const ranked = rank([deluxe, original].map((one) => ({ release: { ...one, title: 'OK Computer' }, evaluation: evaluate(evidence, { ...one, title: 'OK Computer' }) })))
+    expect(ranked[0]!.release.trackCount).toBe(12)
+  })
+
   it('prefers the pressing whose discs match the files', () => {
     const all = [...okComputer.map((track) => ({ ...track, disc: 1 })), ...bonus.map((track) => ({ ...track, disc: 2 }))]
     const evidence = album(files(all, (track, index) => ({ track: index < 12 ? index + 1 : index - 11, disc: track.disc! })))
