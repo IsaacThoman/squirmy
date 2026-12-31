@@ -9,7 +9,7 @@ public class WatchAppDelegate: ExpoAppDelegateSubscriber {
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
   ) -> Bool {
     if application.applicationState == .background {
-      WatchBridge.shared.start()
+      WatchBridge.shared.startSynchronously()
     }
     return true
   }
@@ -21,8 +21,11 @@ public class WatchAppDelegate: ExpoAppDelegateSubscriber {
  * (`setContext`) and download and sign-out messages (`send`).
  */
 public class WatchModule: Module {
+  private let attachmentToken = UUID()
+
   public func definition() -> ModuleDefinition {
     let bridge = WatchBridge.shared
+    let token = attachmentToken
     Name("SquirmyWatch")
     Events("onState", "onRequest")
 
@@ -31,12 +34,12 @@ public class WatchModule: Module {
 
     OnCreate {
       bridge.queue.async {
-        bridge.attach { [weak self] name, body in self?.sendEvent(name, body) }
+        bridge.attach(token: token) { [weak self] name, body in self?.sendEvent(name, body) }
       }
     }
 
     OnDestroy {
-      bridge.queue.async { bridge.detach() }
+      bridge.queue.async { bridge.detach(token: token) }
     }
 
     AsyncFunction("getState") {

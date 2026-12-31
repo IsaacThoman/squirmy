@@ -84,6 +84,8 @@ describe('watch delivery', () => {
     expect([...pendingDownloadActions(watch({ deliveries: [queued] }), key)]).toEqual([[watchKey(album), 'remove']]);
     expect([...pendingDownloadActions(watch({ deliveries: [{ ...queued, state: 'unconfirmed' }] }), key)]).toEqual([[watchKey(album), 'remove']]);
     expect([...pendingDownloadActions(watch({ deliveries: [{ ...queued, state: 'accepted' }] }), key)]).toEqual([]);
+    const newerAdd: WatchDelivery = { ...queued, t: 'download.add', deliveryId: 'add-2', sentAt: 10 };
+    expect([...pendingDownloadActions(watch({ deliveries: [newerAdd, queued] }), key)]).toEqual([[watchKey(album), 'add']]);
   });
 
   it('offers recovery for queued, unconfirmed and failed items only', () => {
