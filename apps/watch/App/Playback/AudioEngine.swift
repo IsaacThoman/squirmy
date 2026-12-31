@@ -35,12 +35,19 @@ final class AudioEngine: PlayerEngine {
   private var next: Slot?
   private var state: EngineState = .idle
   private var wantsPlay = false
+  private var seekState = AudioSeekState()
   /// The loaded item finished preparing (status ready and any initial seek done).
-  private var itemPrepared = false
+  private var itemPrepared: Bool {
+    get { seekState.isPrepared }
+    set { seekState.reset(prepared: newValue) }
+  }
   /// Whether remote streams may use cellular data.
   var allowsCellular: (@MainActor () -> Bool)?
   /// A seek asked for before the item could take it.
-  private var pendingSeekMs: Double?
+  private var pendingSeekMs: Double? {
+    get { seekState.pendingSeekMs }
+    set { seekState.setPendingSeek(newValue) }
+  }
   private var endedAtMs: Double = 0
   private enum Activation {
     case idle
@@ -70,8 +77,7 @@ final class AudioEngine: PlayerEngine {
   func resetPlayer() {
     invalidateActivation()
     wantsPlay = false
-    itemPrepared = false
-    pendingSeekMs = nil
+    seekState.reset(prepared: false)
     endedAtMs = 0
     clearSlots()
     detachObservers()
@@ -137,8 +143,7 @@ final class AudioEngine: PlayerEngine {
   func load(_ request: EngineLoad) {
     invalidateActivation()
     wantsPlay = request.autoplay
-    itemPrepared = false
-    pendingSeekMs = request.startMs > 0 ? request.startMs : nil
+    seekState.beginLoad(startMs: request.startMs)
     if let next, next.entryId == request.entryId, next.url == request.url, next.item.status != .failed, player.items().contains(next.item) {
       // The preloaded item (a takeover, or a song chosen just as it was preloaded): its buffer is ready.
       current?.statusObservation?.invalidate()
@@ -186,8 +191,9 @@ final class AudioEngine: PlayerEngine {
   }
 
   func play() {
+    guard current != nil, state != .error else { return }
     wantsPlay = true
-    guard current != nil, state != .playing else { return }
+    guard state != .playing else { return }
     if state == .loading, !itemPrepared {
       activateSession()
       return
@@ -198,6 +204,7 @@ final class AudioEngine: PlayerEngine {
   func pause() {
     // An activation can be in flight while the prepared item still reports paused.
     wantsPlay = false
+    seekState.pause()
     if activation != .idle { invalidateActivation() }
     guard current != nil, state != .paused || player.timeControlStatus != .paused else { return }
     player.pause()
@@ -205,17 +212,20 @@ final class AudioEngine: PlayerEngine {
   }
 
   func seek(_ positionMs: Double) {
-    guard let current else { return }
+    guard let current, state != .error else { return }
+    if current.item.status == .failed {
+      fail(current.entryId, message: current.item.error?.localizedDescription ?? "This song can’t play.")
+      return
+    }
     let target = max(0, positionMs)
+    let action = seekState.seek(to: target, itemReady: current.item.status == .readyToPlay, wantsPlay: wantsPlay)
     if state == .ended {
       endedAtMs = target
       set(.paused)
     }
-    guard current.item.status == .readyToPlay else {
-      pendingSeekMs = target
-      return
+    if case .startSeek(let token, let targetMs) = action {
+      performSeek(to: targetMs, token: token, itemId: ObjectIdentifier(current.item))
     }
-    player.seek(to: time(target), toleranceBefore: .zero, toleranceAfter: .zero)
   }
 
   func setGain(_ gain: Double) {
@@ -226,8 +236,7 @@ final class AudioEngine: PlayerEngine {
   func stop() {
     invalidateActivation()
     wantsPlay = false
-    itemPrepared = false
-    pendingSeekMs = nil
+    seekState.reset(prepared: false)
     endedAtMs = 0
     player.pause()
     player.removeAllItems()
@@ -265,8 +274,10 @@ final class AudioEngine: PlayerEngine {
   private func itemStatusChanged(_ id: ObjectIdentifier) {
     if let current, ObjectIdentifier(current.item) == id {
       switch current.item.status {
-      case .readyToPlay: if state == .loading { itemReady() }
-      case .failed: fail(current.entryId, message: current.item.error?.localizedDescription ?? "This song can’t play.")
+      case .readyToPlay:
+        if state == .loading || (state != .error && !seekState.isPrepared) { itemReady() }
+      case .failed:
+        fail(current.entryId, message: current.item.error?.localizedDescription ?? "This song can’t play.")
       default: break
       }
     } else if let next, ObjectIdentifier(next.item) == id, next.item.status == .failed {
@@ -276,26 +287,54 @@ final class AudioEngine: PlayerEngine {
   }
 
   private func itemReady() {
-    guard let current else { return }
-    let start = pendingSeekMs
-    pendingSeekMs = nil
+    guard let current, state != .error else { return }
     let itemId = ObjectIdentifier(current.item)
-    if let start {
-      current.item.seek(to: time(start), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
-        guard finished else { return }
-        Task { @MainActor [weak self] in
-          guard let self, let item = self.current?.item, ObjectIdentifier(item) == itemId, self.state == .loading else { return }
-          self.ready()
-        }
-      }
-    } else {
-      ready()
+    switch seekState.itemBecameReady() {
+    case .ignore:
+      return
+    case .startInitialSeek(let token, let targetMs):
+      performSeek(to: targetMs, token: token, itemId: itemId)
+    case .finishPreparation:
+      if state == .loading { ready() }
     }
   }
 
   private func ready() {
-    itemPrepared = true
     if wantsPlay { start() } else { set(.paused) }
+  }
+
+  private func performSeek(to targetMs: Double, token: Int, itemId: ObjectIdentifier) {
+    player.seek(to: time(targetMs), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.seekCompleted(token: token, itemId: itemId)
+      }
+    }
+  }
+
+  private func seekCompleted(token: Int, itemId: ObjectIdentifier) {
+    guard let current, ObjectIdentifier(current.item) == itemId, state != .error else { return }
+    guard seekState.matchesActiveSeek(token: token) else { return }
+    if current.item.status == .failed {
+      fail(current.entryId, message: current.item.error?.localizedDescription ?? "This song can’t play.")
+      return
+    }
+    switch seekState.completeSeek(token: token) {
+    case .ignore:
+      return
+    case .finishPreparation:
+      guard state == .loading else { return }
+      ready()
+    case .resumePlayback:
+      guard wantsPlay, activation == .idle else {
+        if !wantsPlay, state == .buffering { set(.paused) }
+        return
+      }
+      player.defaultRate = Float(rate)
+      player.play()
+      set(player.timeControlStatus == .playing ? .playing : .buffering)
+    case .settle:
+      break
+    }
   }
 
   private func invalidateActivation() {
@@ -312,7 +351,7 @@ final class AudioEngine: PlayerEngine {
       guard self?.activationAttempt == attempt else { return }
       let activated = await prepareToPlay()
       guard let self, self.activationAttempt == attempt else { return }
-      guard self.current != nil else {
+      guard self.current != nil, self.state != .error else {
         self.activation = .idle
         return
       }
@@ -331,6 +370,7 @@ final class AudioEngine: PlayerEngine {
       } else {
         self.activation = .idle
         self.wantsPlay = false
+        self.seekState.pause()
         self.player.pause()
         if self.itemPrepared, self.state == .loading || self.state == .buffering { self.set(.paused) }
         self.onActivationFailed?()
@@ -352,28 +392,29 @@ final class AudioEngine: PlayerEngine {
   }
 
   private func beginPlaying() {
-    player.defaultRate = Float(rate)
-    if state == .ended {
-      let itemId = current.map { ObjectIdentifier($0.item) }
-      player.seek(to: .zero) { [weak self] finished in
-        guard finished else { return }
-        Task { @MainActor [weak self] in
-          guard let self, self.wantsPlay, let current = self.current, ObjectIdentifier(current.item) == itemId else { return }
-          self.player.play()
-          self.set(self.player.timeControlStatus == .playing ? .playing : .buffering)
-        }
-      }
-      set(.buffering)
+    guard let current, state != .error else { return }
+    if current.item.status == .failed {
+      fail(current.entryId, message: current.item.error?.localizedDescription ?? "This song can’t play.")
       return
     }
-    // Use `play()` with `defaultRate` so `automaticallyWaitsToMinimizeStalling` buffers before rendering.
-    player.play()
-    // `followPlayer` moves to playing once sound starts; until then it buffers.
-    set(player.timeControlStatus == .playing ? .playing : .buffering)
+    player.defaultRate = Float(rate)
+    switch seekState.beginPlayback(fromEnded: state == .ended) {
+    case .startReplaySeek(let token):
+      set(.buffering)
+      performSeek(to: 0, token: token, itemId: ObjectIdentifier(current.item))
+    case .waitForActiveSeek:
+      set(.buffering)
+    case .playNow:
+      // Use `play()` with `defaultRate` so `automaticallyWaitsToMinimizeStalling` buffers before rendering.
+      player.play()
+      // `followPlayer` moves to playing once sound starts; until then it buffers.
+      set(player.timeControlStatus == .playing ? .playing : .buffering)
+    }
   }
 
   private func followPlayer() {
-    guard current != nil, wantsPlay, state != .loading, state != .error, state != .ended, activation != .activating else { return }
+    guard current != nil, wantsPlay, state != .loading, state != .error, state != .ended,
+          activation != .activating, !seekState.awaitingPlaybackStart else { return }
     switch player.timeControlStatus {
     case .playing: set(.playing)
     case .waitingToPlayAtSpecifiedRate: set(.buffering)
@@ -390,7 +431,7 @@ final class AudioEngine: PlayerEngine {
       current.statusObservation?.invalidate()
       self.current = next
       self.next = nil
-      self.itemPrepared = next.item.status == .readyToPlay
+      seekState.reset(prepared: next.item.status == .readyToPlay)
       player.actionAtItemEnd = .pause
       applyGain()
       if next.item.status == .failed {
@@ -402,6 +443,8 @@ final class AudioEngine: PlayerEngine {
       listeners.emit(.ended(entryId: endedId))
       listeners.emit(.status(status))
     } else {
+      seekState.reset(prepared: true)
+      wantsPlay = false
       endedAtMs = Double(current.media.durationMs > 0 ? current.media.durationMs : Int(positionMs()))
       state = .ended
       listeners.emit(.ended(entryId: endedId))
@@ -416,6 +459,7 @@ final class AudioEngine: PlayerEngine {
   private func fail(_ entryId: String, message: String) {
     guard state != .error else { return }
     invalidateActivation()
+    seekState.reset(prepared: false)
     player.pause()
     state = .error
     listeners.emit(.error(entryId: entryId, message: message))
@@ -444,7 +488,7 @@ final class AudioEngine: PlayerEngine {
   private func positionMs() -> Double {
     guard let current else { return 0 }
     if state == .ended { return endedAtMs }
-    if state == .loading, let pendingSeekMs { return pendingSeekMs }
+    if let targetMs = seekState.activeTargetMs { return targetMs }
     let seconds = current.item.currentTime().seconds
     return seconds.isFinite ? max(0, seconds * 1000) : 0
   }
