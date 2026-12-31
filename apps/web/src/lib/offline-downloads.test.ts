@@ -6,7 +6,7 @@ import { createAccountStorage } from '@/auth/external-storage'
 import { createExternalFetch, createExternalMediaFetch } from '@/auth/external-url'
 import { albumDetail, lyricsFor, summary, track } from '@/fixtures/catalog'
 import { OfflinePlayback, offlineAudioBlob } from '@/offline/playback'
-import { downloadedTrack, downloadKey, emptyDownloads, offlineTrackKey, OfflineDownloadStore, type DownloadStorage, type DownloadTarget } from './offline-downloads'
+import { DownloadInterruptedError, downloadedTrack, downloadKey, emptyDownloads, offlineTrackKey, OfflineDownloadStore, type DownloadStorage, type DownloadTarget } from './offline-downloads'
 
 const song = track('night-swimming')
 const nextSong = track('blue-in-the-dark')
@@ -667,5 +667,192 @@ describe('offline downloads', () => {
     expect(migrated.lyrics).toBeNull()
     expect(migrated.hasStoredLyrics).toBe(true)
     expect(await store.lyrics(migrated)).toEqual(storedLyrics)
+  })
+})
+
+describe('unfinished downloads', () => {
+  /** Locks shared by every store in the test, as tabs share them. */
+  function tabs() {
+    let tail: Promise<unknown> = Promise.resolve()
+    const locks = { request: (_name: string, work: () => Promise<unknown>) => {
+      const result = tail.then(work)
+      tail = result.catch(() => {})
+      return result
+    } }
+    vi.stubGlobal('navigator', { locks, onLine: true })
+  }
+  const songs = [song, nextSong, track('amber'), track('soft-signal'), track('blue-in-the-dark')]
+    .map((item, i) => ({ ...item, id: `00000000-0000-4000-8000-00000000000${i}`, hasLyrics: false }))
+  const keys = songs.map(item => offlineTrackKey(item.id, item.album?.id))
+  const audio = () => new Response('music', { headers: { 'content-type': 'audio/flac' } })
+  const live = () => new AbortController().signal
+  const query = { codecs: 'flac', quality: 'original' } as const
+
+  /** One tab of an account, over storage the tabs share. */
+  function tab(storage: DownloadStorage, fetch: (url: string, init?: RequestInit) => Promise<Response> = async () => audio(), account = 'alice') {
+    const playback = vi.fn(async (id: string) => ({ ...descriptor, trackId: id, url: '/stream/' + id }))
+    const api = { streaming: { playback } } as unknown as ApiClient
+    const store = new OfflineDownloadStore(account, storage)
+    return {
+      store, playback,
+      download: (signal = live()) => store.download(collection, () => songs, api, query, signal, fetch),
+      resume: async (signal = live()) => { await store.load(); return store.resume(api, signal, fetch) },
+    }
+  }
+
+  /** Two songs arrive, then the tab goes away. */
+  async function interrupted(storage: DownloadStorage) {
+    const closing = new AbortController()
+    let served = 0
+    const first = tab(storage, async (_url, init) => {
+      if (++served <= 2) return audio()
+      return new Promise((_, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason)))
+    })
+    const work = first.download(closing.signal)
+    await vi.waitFor(() => expect(Object.keys(first.store.getIndex().tracks)).toHaveLength(2))
+    closing.abort()
+    await expect(work).rejects.toThrow()
+    return Object.keys(first.store.getIndex().tracks)
+  }
+
+  it('fetches only the missing songs on the next visit, in the quality first asked for', async () => {
+    tabs()
+    const { storage } = memory()
+    const done = await interrupted(storage)
+    const next = tab(storage)
+    await expect(next.resume()).resolves.toBe(false)
+    expect(next.playback.mock.calls.map(([id]) => id).sort()).toEqual(songs.filter((_, i) => !done.includes(keys[i]!)).map(item => item.id).sort())
+    expect(next.playback).toHaveBeenCalledWith(expect.any(String), expect.objectContaining(query))
+    expect(Object.keys(next.store.getIndex().tracks).sort()).toEqual([...keys].sort())
+    expect(next.store.hasUnfinished()).toBe(false)
+  })
+
+  it('fetches each missing song once when several tabs resume', async () => {
+    tabs()
+    const { storage } = memory()
+    await interrupted(storage)
+    const both = [tab(storage), tab(storage)]
+    await Promise.all(both.map(item => item.resume()))
+    expect(both[0]!.playback.mock.calls.length + both[1]!.playback.mock.calls.length).toBe(3)
+  })
+
+  it('does not resume without locks between tabs', async () => {
+    tabs()
+    const { storage } = memory()
+    await interrupted(storage)
+    vi.stubGlobal('navigator', { onLine: true })
+    const next = tab(storage)
+    await expect(next.resume()).resolves.toBe(false)
+    expect(next.playback).not.toHaveBeenCalled()
+  })
+
+  it('stops trying once the server is unreachable and continues when it is back', async () => {
+    tabs()
+    const { storage } = memory()
+    let up = false
+    const only = tab(storage, async () => { if (up) return audio(); throw new TypeError('Failed to fetch') })
+    await expect(only.download()).rejects.toBeInstanceOf(DownloadInterruptedError)
+    expect(only.playback).toHaveBeenCalledTimes(3)
+    await expect(only.resume()).resolves.toBe(true)
+    up = true
+    await expect(only.resume()).resolves.toBe(false)
+    expect(Object.keys(only.store.getIndex().tracks)).toHaveLength(5)
+  })
+
+  it('does not retry songs the server refused', async () => {
+    tabs()
+    const { storage } = memory()
+    const only = tab(storage, async url => url.includes(songs[1]!.id) ? new Response('no', { status: 404 }) : audio())
+    await expect(only.download()).rejects.toThrow('One song couldn’t be downloaded.')
+    expect(only.store.hasUnfinished()).toBe(false)
+  })
+
+  it('stops at a full disk instead of trying again by itself', async () => {
+    tabs()
+    const { storage, cache } = memory()
+    await interrupted(storage)
+    cache.put.mockRejectedValue(new DOMException('Full', 'QuotaExceededError'))
+    const next = tab(storage)
+    await expect(next.resume()).rejects.toThrow('Offline storage is full')
+    expect(next.store.hasUnfinished()).toBe(false)
+    expect(Object.keys(next.store.getIndex().tracks)).toHaveLength(2)
+  })
+
+  it('does not bring back a removed download or a removed song', async () => {
+    tabs()
+    const { storage } = memory()
+    await interrupted(storage)
+    const next = tab(storage)
+    await next.store.removeTrack(songs[0]!)
+    await next.resume()
+    expect(Object.keys(next.store.getIndex().tracks).sort()).toEqual(keys.slice(1).sort())
+
+    await next.store.remove()
+    await interrupted(storage)
+    await next.store.remove(downloadKey(collection))
+    next.playback.mockClear()
+    await next.resume()
+    expect(next.playback).not.toHaveBeenCalled()
+    expect(next.store.getIndex()).toEqual({ tracks: {}, groups: {} })
+  })
+
+  it('stops the download running now when it is removed, here or in another tab', async () => {
+    tabs()
+    const peers = new Set<{ onmessage: ((event: { data: unknown }) => void) | null }>()
+    vi.stubGlobal('BroadcastChannel', class {
+      onmessage: ((event: { data: unknown }) => void) | null = null
+      constructor() { peers.add(this) }
+      postMessage(data: unknown) { for (const peer of peers) if (peer !== this) peer.onmessage?.({ data }) }
+      close() { peers.delete(this) }
+    })
+    const hang = (_url: string, init?: RequestInit) => new Promise<Response>((_, reject) =>
+      init!.signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError'))))
+    for (const from of ['here', 'another tab']) {
+      const { storage } = memory()
+      const downloading = tab(storage, hang)
+      const other = tab(storage)
+      const stop = downloading.store.startWatching()
+      const work = downloading.download()
+      await vi.waitFor(() => expect(downloading.playback).toHaveBeenCalledTimes(3))
+      await (from === 'here' ? downloading : other).store.remove(downloadKey(collection))
+      await expect(work).resolves.toBe(false)
+      await other.resume()
+      expect(other.playback).not.toHaveBeenCalled()
+      stop()
+    }
+  })
+
+  it('drops pending metadata when removing the last remaining track or after partial saves, and releases no-op removal locks', async () => {
+    tabs()
+    const peers = new Set<{ onmessage: ((event: { data: unknown }) => void) | null }>()
+    vi.stubGlobal('BroadcastChannel', class {
+      onmessage: ((event: { data: unknown }) => void) | null = null
+      constructor() { peers.add(this) }
+      postMessage(data: unknown) { for (const peer of peers) if (peer !== this) peer.onmessage?.({ data }) }
+      close() { peers.delete(this) }
+    })
+    const { storage } = memory()
+    let served = 0
+    const first = tab(storage, async () => {
+      if (++served <= 1) return audio()
+      throw new TypeError('Failed to fetch')
+    })
+    await expect(first.download()).rejects.toBeInstanceOf(DownloadInterruptedError)
+    // Already-saved track is excluded from pending.tracks.
+    const pendingIds = first.store.getIndex().groups[downloadKey(collection)]!.pending!.tracks.map(t => t.id)
+    expect(pendingIds).toHaveLength(4)
+
+    // Removing an absent key in a peer tab must not keep the download suppressed.
+    const stop = first.store.startWatching()
+    const peer = tab(storage)
+    await peer.store.remove('album:does-not-exist')
+    // Remove all remaining pending tracks: pending clears and hasUnfinished becomes false.
+    for (const id of pendingIds) {
+      const target = songs.find(s => s.id === id)!
+      await first.store.removeTrack(target)
+    }
+    expect(first.store.getIndex().groups[downloadKey(collection)]!.pending).toBeUndefined()
+    expect(first.store.hasUnfinished()).toBe(false)
+    stop()
   })
 })

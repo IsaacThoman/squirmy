@@ -42,7 +42,7 @@ export function useDownloadMenu(target: DownloadTarget, load: () => TrackSummary
     onSelect: () => target.kind === 'track' ? downloads.store.removeTrack(target.summary) : downloads.store.remove(key),
   }
   // Keep the selected item's position while the menu is showing its own progress.
-  if (count < 0 || progress) return available && downloads.canDownload ? [download] : []
-  if (count === 0) return [{ ...remove, icon: <DownloadCloud /> }]
-  return downloads.canDownload ? [download, remove] : [remove]
+  if (count < 0) return available && downloads.canDownload ? [download] : []
+  if (count === 0 && !progress) return [{ ...remove, icon: <DownloadCloud /> }]
+  return downloads.canDownload && (available || !progress) ? [download, remove] : [remove]
 }
