@@ -184,7 +184,7 @@ export function DownloadsPanel({ onPlay, search }: DownloadsPanelProps) {
   if (!downloads) return <p className="text-sm text-muted-foreground">{isDesktopRuntime() ? 'Offline storage isn’t available on this computer.' : 'Offline storage requires a supported browser on HTTPS or localhost.'}</p>
   if (downloads.error) return <FormError message={downloads.error} />
 
-  const empty = !tracks.length && !progress
+  const empty = !tracks.length && !collections.length && !progress
   const isBusy = !!progress || !!busy
   const playable = (track: TrackSummary) => !explicitBlocked(track, user) && !isTrackBlocked(track, user)
   const virtualItems = virtualizer.getVirtualItems()
@@ -203,7 +203,7 @@ export function DownloadsPanel({ onPlay, search }: DownloadsPanelProps) {
               ? plural(visibleTracks.length + visibleCollections.length, 'match', 'matches')
               : `${formatBytes(bytes)} used · ${plural(tracks.length, 'song')}`}
           </p>
-          {!term && hasGroups && <Button variant="outline" size="sm" disabled={isBusy} onClick={() => setConfirm(true)}>Clear all downloads</Button>}
+          {!term && hasGroups && <Button variant="outline" size="sm" disabled={!!busy} onClick={() => setConfirm(true)}>Clear all downloads</Button>}
         </div>
       )}
       <div role="status" className="text-sm text-muted-foreground empty:hidden">
@@ -214,7 +214,7 @@ export function DownloadsPanel({ onPlay, search }: DownloadsPanelProps) {
           </div>
         )}
       </div>
-      <FormError message={error ?? undefined} />
+      <FormError message={error ?? downloads.resumeError ?? undefined} />
       {empty && (
         <EmptyState icon={<Download />} title={`No downloads ${localStorageLocation()}`} headingLevel={search ? 2 : 3}
           description={downloads.canDownload
@@ -237,7 +237,8 @@ export function DownloadsPanel({ onPlay, search }: DownloadsPanelProps) {
                 key={collection.key}
                 collection={collection}
                 playable={collection.songs.some(playable)}
-                busy={isBusy}
+                // The one downloading can be removed: that stops it.
+                busy={!!busy || (!!progress && progress.key !== collection.key)}
                 onPlay={playCollection}
                 onRemove={removeCollection}
               />

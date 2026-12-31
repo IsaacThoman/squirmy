@@ -1,5 +1,5 @@
 import { isDesktopRuntime, runtimeServerUrl, runtimeTransportUrl } from '@/lib/desktop'
-import { streamUrl, type ApiClient } from '@squirmy/client-core/api-unvalidated'
+import { ApiError, streamUrl, type ApiClient } from '@squirmy/client-core/api-unvalidated'
 import type { ExternalStorage } from '@squirmy/client-core/external'
 import type { AlbumSummary, Lyrics, PlaybackDescriptor, PlaybackQuery, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
 import { ActionError } from '@/api/errors'
@@ -13,6 +13,44 @@ const READ_STORES = ['tracks', 'groups', 'meta'] as const
 const ALL_STORES = ['tracks', 'groups', 'lyrics', 'meta'] as const
 const DOWNLOAD_CONCURRENCY = 3
 const LYRICS_CACHE_LIMIT = 32
+/** This many songs in a row that never reached the server mean it is gone, so the rest are not tried. */
+const LOST_CONNECTION_AFTER = 3
+
+/** Offline storage is full: trying again only helps once something is removed. */
+class StorageFullError extends ActionError {}
+
+/** The server could not be reached, so what is left of the download stays pending. */
+export class DownloadInterruptedError extends ActionError {}
+
+type MediaFetch = (url: string, init?: RequestInit) => Promise<Response>
+
+/** A network failure, an ended session, or a proxy answering for a busy or restarting server: worth trying again later. */
+const isUnreachable = (error: unknown) =>
+  error instanceof DownloadInterruptedError || (error instanceof ApiError && [0, 401, 429, 502, 503, 504].includes(error.status))
+
+const unreachable = (cause?: unknown) => new DownloadInterruptedError('Can’t reach the server. The download will continue when it’s back.', { cause })
+
+async function fetchAudio(fetchImpl: MediaFetch, url: string, signal: AbortSignal): Promise<Blob> {
+  let response: Response
+  let blob: Blob
+  try {
+    response = await fetchImpl(url, { signal })
+    blob = await response.blob()
+  } catch (error) {
+    // Browsers report every network failure, before or during the body, as a TypeError.
+    throw error instanceof TypeError ? unreachable(error) : error
+  }
+  if (response.status !== 200) throw new ApiError(response.status, 'audio_unavailable', 'Expected a complete audio response')
+  return blob
+}
+
+function webLocksAvailable() {
+  try {
+    return Boolean(globalThis.navigator?.locks)
+  } catch {
+    return false
+  }
+}
 
 export type DownloadTarget =
   | { kind: 'track'; summary: TrackSummary }
@@ -30,12 +68,23 @@ export type OfflineTrack = {
   remoteIds?: SavedIds
 }
 
-export type DownloadGroup = { target: DownloadTarget; keys: string[]; remoteIds?: SavedIds }
+export type DownloadGroup = {
+  target: DownloadTarget
+  keys: string[]
+  remoteIds?: SavedIds
+  /**
+   * The songs to save, kept until all of them have been tried. A tab that closes or loses the
+   * connection leaves it, so the download can continue. A song the server refused or the user
+   * removed is taken out, and a full disk ends it.
+   */
+  pending?: { tracks: TrackSummary[]; query: Partial<PlaybackQuery> }
+}
 export type DownloadIndex = { tracks: Record<string, OfflineTrack>; groups: Record<string, DownloadGroup> }
 export const emptyDownloads: DownloadIndex = { tracks: {}, groups: {} }
 
 export const offlineTrackKey = (id: string, albumId?: string | null) => JSON.stringify([id, albumId ?? null])
 const keyOf = (track: TrackSummary) => offlineTrackKey(track.id, track.album?.id)
+const titleOf = (target: DownloadTarget) => target.kind === 'playlist' ? target.summary.name : target.summary.title
 export const downloadKey = (target: DownloadTarget) =>
   target.kind === 'track' ? 'track:' + keyOf(target.summary) : target.kind + ':' + target.summary.id
 
@@ -309,7 +358,10 @@ export function offlineStorageAvailable() {
 
 export type DownloadProgress = { key: string; title: string; done: number; total: number }
 
-type ChannelMessage = { type: 'changed'; revision: number }
+type ChannelMessage =
+  | { type: 'changed'; revision: number }
+  | { type: 'removing'; key: string | null }
+  | { type: 'removed'; key: string | null }
 
 export class OfflineDownloadStore {
   private tracks: Record<string, OfflineTrack> = {}
@@ -330,6 +382,11 @@ export class OfflineDownloadStore {
   private remoteDirty = false
   private channel: BroadcastChannel | null = null
   private watchCount = 0
+  /** The download running in this tab. */
+  private active: { key: string; controller: AbortController } | null = null
+  /** Downloads being removed, here or in another tab: they stop now and do not resume. Null is all of them. */
+  private readonly removing = new Set<string | null>()
+  private resuming: Promise<boolean> | null = null
 
   constructor(account: string, storage = browserDownloadStorage(account), external?: ExternalStorage) {
     this.account = account
@@ -341,6 +398,7 @@ export class OfflineDownloadStore {
 
   getIndex = () => this.index
   getProgress = () => this.progress
+  hasUnfinished = () => Object.values(this.groups).some(group => Boolean(group.pending?.tracks.length))
   subscribe = (callback: () => void) => {
     this.listeners.add(callback)
     return () => { this.listeners.delete(callback) }
@@ -402,8 +460,11 @@ export class OfflineDownloadStore {
   private notifyPeers(revision?: number | void) {
     if (typeof revision === 'number') this.knownRevision = revision
     else if (this.knownRevision >= 0) this.knownRevision += 1
+    this.broadcast({ type: 'changed', revision: this.knownRevision })
+  }
+
+  private broadcast(message: ChannelMessage) {
     if (typeof BroadcastChannel === 'undefined') return
-    const message: ChannelMessage = { type: 'changed', revision: this.knownRevision }
     if (this.channel) {
       try { this.channel.postMessage(message) } catch { /* channel closed */ }
       return
@@ -417,6 +478,15 @@ export class OfflineDownloadStore {
     }
   }
 
+  private stopForRemoval(key: string | null) {
+    this.removing.add(key)
+    if (this.active && this.isRemoving(this.active.key)) this.active.controller.abort()
+  }
+
+  private isRemoving(key: string) {
+    return this.removing.has(key) || this.removing.has(null)
+  }
+
   /** Listens for offline storage writes from other tabs so `syncOnFocus` can be a 0 ms no-op. */
   startWatching(): () => void {
     this.watchCount += 1
@@ -424,6 +494,11 @@ export class OfflineDownloadStore {
       try {
         const channel = new BroadcastChannel(this.channelName)
         channel.onmessage = (event: MessageEvent<ChannelMessage>) => {
+          if (event.data?.type === 'removing') return this.stopForRemoval(event.data.key)
+          if (event.data?.type === 'removed') {
+            this.removing.delete(event.data.key)
+            return
+          }
           if (event.data?.type !== 'changed') return
           if (typeof event.data.revision === 'number' && event.data.revision > 0 && event.data.revision <= this.knownRevision) return
           this.remoteDirty = true
@@ -660,216 +735,347 @@ export class OfflineDownloadStore {
     return loaded
   }
 
+  /** Resolves to false when the download was removed before it finished. */
   download(
     target: DownloadTarget,
     loadTracks: () => TrackSummary[] | Promise<TrackSummary[]>,
     api: ApiClient,
     query: Partial<PlaybackQuery>,
     signal: AbortSignal,
-    fetchImpl: (url: string, init?: RequestInit) => Promise<Response> = fetch,
-  ): Promise<void> {
+    fetchImpl: MediaFetch = fetch,
+  ): Promise<boolean> {
     const key = downloadKey(target)
-    const title = target.kind === 'playlist' ? target.summary.name : target.summary.title
-    return this.run(async () => {
-      signal.throwIfAborted()
-      this.progress = { key, title, done: 0, total: 0 }
-      this.publish()
-      try {
-        const candidates = (await loadTracks()).filter(track => track.availability === 'server')
-        const unique = [...new Map(candidates.map(track => [keyOf(track), track])).entries()]
-        if (!unique.length) throw new ActionError('There are no songs available to download.')
-        await this.refresh()
-        const cache = await this.storage.openCache()
-        await import('@/zod-config')
-        const { AlbumSummary, PlaylistSummary, TrackSummary } = await import('@squirmy/contracts')
-        const summary = target.kind === 'album' ? { ...target, summary: AlbumSummary.parse(target.summary) }
-          : target.kind === 'playlist' ? { ...target, summary: PlaylistSummary.parse(target.summary) }
-            : { ...target, summary: TrackSummary.parse(target.summary) }
-        const group: DownloadGroup = {
-          target: summary, keys: candidates.map(keyOf),
-          ...(this.external && target.kind !== 'track' && { remoteIds: savedIds(this.external, summary.summary) }),
-        }
-        // Refresh the metadata of older downloads without fetching their audio again.
-        const repairedTracks: [string, OfflineTrack, Lyrics | null | undefined][] = []
-        if (this.external) {
-          for (const [trackKey] of unique) {
-            const saved = this.tracks[trackKey]
-            if (saved && !saved.remoteIds?.[saved.track.id]) {
-              repairedTracks.push([trackKey, { ...saved, remoteIds: savedIds(this.external, saved.track) }, undefined])
-            }
-          }
-        }
-        // Keep the ordered snapshot (including repeated playlist songs). Successful files are
-        // committed individually, so interruption or a full disk leaves what finished playable.
-        await this.upsertGroupAndPrune(key, group, repairedTracks, cache)
-
-        let done = 0
-        let failed = 0
-        let fatalError: unknown = null
-        this.progress = { key, title, done, total: unique.length }
-        this.publish()
-
-        const batchController = new AbortController()
-        const onAbort = () => batchController.abort(signal.reason)
-        if (signal.aborted) batchController.abort(signal.reason)
-        else signal.addEventListener('abort', onAbort, { once: true })
-
-        // Keep same-recording alternates serialized so first-copy preference is deterministic,
-        // while downloading distinct tracks with bounded concurrency in O(1) queue dequeue.
-        let cursor = 0
-        const deferred: [string, TrackSummary][] = []
-        const inFlightIds = new Set<string>()
-        const waiters: (() => void)[] = []
-        let legacyCommitTail: Promise<unknown> = Promise.resolve()
-        const wakeWaiters = () => {
-          while (waiters.length > 0) waiters.shift()!()
-        }
-        const nextTask = async (): Promise<[string, TrackSummary] | null> => {
-          while (cursor < unique.length || deferred.length > 0) {
-            if (batchController.signal.aborted || fatalError) return null
-            for (let i = 0; i < deferred.length; i++) {
-              if (!inFlightIds.has(deferred[i]![1].id)) {
-                const task = deferred.splice(i, 1)[0]!
-                inFlightIds.add(task[1].id)
-                return task
-              }
-            }
-            while (cursor < unique.length) {
-              const candidate = unique[cursor++]!
-              if (!inFlightIds.has(candidate[1].id)) {
-                inFlightIds.add(candidate[1].id)
-                return candidate
-              }
-              deferred.push(candidate)
-            }
-            if (deferred.length === 0) return null
-            await new Promise<void>(resolve => { waiters.push(resolve) })
-          }
-          return null
-        }
-
-        const commitTrack = async (trackKey: string, item: OfflineTrack, lyrics: Lyrics | null) => {
-          if (this.storage.putTrack) {
-            const storedItem = this.storage.readLyrics ? stripInlineLyrics(item, lyrics) : item
-            const rev = await this.storage.putTrack(trackKey, storedItem, lyrics)
-            this.tracks[trackKey] = storedItem
-            this.indexAdd(trackKey, storedItem)
-            if (this.storage.readLyrics) this.rememberLyrics(trackKey, lyrics)
-            this.setSnapshot(this.tracks, this.groups)
-            this.emitTrackChanges([storedItem.track.id])
-            this.notifyPeers(rev)
-            return
-          }
-          const runCommit = async () => {
-            const nextTracks = { ...this.tracks, [trackKey]: item }
-            await this.saveFull({ tracks: nextTracks, groups: this.groups }, [item.track.id])
-          }
-          const committed = legacyCommitTail.then(runCommit)
-          legacyCommitTail = committed.catch(() => {})
-          await committed
-        }
-
-        const worker = async () => {
-          while (true) {
-            const task = await nextTask()
-            if (!task) return
-            const [trackKey, track] = task
-            try {
-              batchController.signal.throwIfAborted()
-              const existing = this.tracks[trackKey]
-              if (existing && await cache.match(existing.cacheKey)) {
-                done++
-              } else {
-                try {
-                  // Fetch lyrics in parallel with playback descriptor + audio bytes to eliminate a serial RTT per track.
-                  const lyricsPromise = track.hasLyrics === false || !api.catalog?.lyrics
-                    ? Promise.resolve(null)
-                    : api.catalog.lyrics(track.id).catch(() => null)
-                  const descriptor = await api.streaming.playback(track.id, {
-                    ...query, albumId: track.album?.id, download: true, intent: 'download',
-                  })
-                  batchController.signal.throwIfAborted()
-                  const response = await fetchImpl(streamUrl(runtimeTransportUrl(), descriptor), { signal: batchController.signal })
-                  if (response.status !== 200) throw new Error('Expected a complete audio response')
-                  const blob = await response.blob()
-                  const mime = blob.type.split(';')[0]!.trim().toLowerCase()
-                  const validAudio = mime.startsWith('audio/') || mime === 'application/ogg'
-                    || ((mime === '' || mime === 'application/octet-stream') && descriptor.mime.startsWith('audio/'))
-                  if (!blob.size || !validAudio || (descriptor.bytes != null && descriptor.bytes !== blob.size)) {
-                    throw new Error('Incomplete audio download')
-                  }
-                  const contentType = mime.startsWith('audio/') || mime === 'application/ogg' ? blob.type : descriptor.mime
-                  // Lyrics still being looked up are kept as none: the copy is taken now.
-                  const fetched = await lyricsPromise
-                  const lyrics = fetched && !fetched.pending && (fetched.instrumental || Boolean(fetched.plain) || fetched.lines.length > 0) ? fetched : null
-                  batchController.signal.throwIfAborted()
-                  const cacheKey = this.prefix + crypto.randomUUID()
-                  await cache.put(cacheKey, new Response(blob, contentType ? { headers: { 'content-type': contentType } } : undefined))
-                  try {
-                    const parsed = TrackSummary.parse(track)
-                    const item: OfflineTrack = {
-                      track: parsed, descriptor: { ...descriptor, url: '' }, bytes: blob.size, lyrics, cacheKey,
-                      ...(this.external && { remoteIds: savedIds(this.external, parsed) }),
-                    }
-                    await commitTrack(trackKey, item, lyrics)
-                  } catch (error) {
-                    await cache.delete(cacheKey).catch(() => {})
-                    throw error
-                  }
-                  done++
-                } catch (error) {
-                  if (signal.aborted) {
-                    fatalError ??= error
-                    return
-                  }
-                  if (batchController.signal.aborted) return
-                  if (error instanceof DOMException && error.name === 'QuotaExceededError') {
-                    fatalError = new ActionError('Offline storage is full. Remove a download and try again.')
-                    batchController.abort(fatalError)
-                    return
-                  }
-                  failed++
-                }
-              }
-              this.progress = { key, title, done, total: unique.length }
-              this.publish()
-            } finally {
-              inFlightIds.delete(track.id)
-              wakeWaiters()
-            }
-          }
-        }
-
-        try {
-          const workerCount = Math.min(DOWNLOAD_CONCURRENCY, unique.length)
-          await Promise.all(Array.from({ length: workerCount }, () => worker()))
-        } finally {
-          signal.removeEventListener('abort', onAbort)
-        }
-
-        if (fatalError) throw fatalError
-        signal.throwIfAborted()
-        if (failed) throw new ActionError(failed === 1 ? 'One song couldn’t be downloaded. Try again.' : `${failed} songs couldn’t be downloaded. Try again.`)
-      } finally {
-        this.progress = null
-        this.publish()
+    this.removing.delete(key)
+    this.removing.delete(null)
+    return this.run(() => this.runDownload(key, target, signal, async active => {
+      const candidates = (await loadTracks()).filter(track => track.availability === 'server')
+      const unique = [...new Map(candidates.map(track => [keyOf(track), track])).entries()]
+      if (!unique.length) throw new ActionError('There are no songs available to download.')
+      await this.refresh()
+      const cache = await this.storage.openCache()
+      await import('@/zod-config')
+      const { AlbumSummary, PlaylistSummary, TrackSummary } = await import('@squirmy/contracts')
+      const summary = target.kind === 'album' ? { ...target, summary: AlbumSummary.parse(target.summary) }
+        : target.kind === 'playlist' ? { ...target, summary: PlaylistSummary.parse(target.summary) }
+          : { ...target, summary: TrackSummary.parse(target.summary) }
+      const pending = unique.flatMap(([trackKey, track]) => this.tracks[trackKey] ? [] : TrackSummary.safeParse(track).data ?? [])
+      const group: DownloadGroup = {
+        target: summary, keys: candidates.map(keyOf),
+        ...(pending.length > 0 && { pending: { tracks: pending, query } }),
+        // Songs still to come need their server IDs after a restart too.
+        ...(this.external && (target.kind !== 'track' || pending.length > 0) && { remoteIds: savedIds(this.external, [summary.summary, pending]) }),
       }
-    })
+      // Refresh the metadata of older downloads without fetching their audio again.
+      const repairedTracks: [string, OfflineTrack, Lyrics | null | undefined][] = []
+      if (this.external) {
+        for (const [trackKey] of unique) {
+          const saved = this.tracks[trackKey]
+          if (saved && !saved.remoteIds?.[saved.track.id]) {
+            repairedTracks.push([trackKey, { ...saved, remoteIds: savedIds(this.external, saved.track) }, undefined])
+          }
+        }
+      }
+      active.throwIfAborted()
+      // Keep the ordered snapshot (including repeated playlist songs). Successful files are
+      // committed individually, so interruption or a full disk leaves what finished playable.
+      await this.upsertGroupAndPrune(key, group, repairedTracks, cache)
+      await this.fetchTracks(key, target, unique, api, query, active, fetchImpl)
+    }))
+  }
+
+  /**
+   * Continues the downloads an earlier visit or a lost connection left unfinished, one at a time.
+   * Every tab may ask: each waits for the account's lock and then reads what is still missing, so a
+   * song is fetched once, and another tab takes over when the one downloading closes. Resolves to
+   * whether some are still waiting for the server.
+   */
+  resume(api: ApiClient, signal: AbortSignal, fetchImpl: MediaFetch = fetch): Promise<boolean> {
+    // Without locks two tabs would fetch the same songs.
+    if (!webLocksAvailable()) return Promise.resolve(false)
+    this.resuming ??= this.resumeAll(api, signal, fetchImpl).finally(() => { this.resuming = null })
+    return this.resuming
+  }
+
+  private async resumeAll(api: ApiClient, signal: AbortSignal, fetchImpl: MediaFetch): Promise<boolean> {
+    const tried = new Set<string>()
+    let waiting = false
+    const next = () => Object.keys(this.groups).find(key => Boolean(this.groups[key]!.pending?.tracks.length) && !tried.has(key) && !this.isRemoving(key))
+    // One lock per download, so anything else the user does to their downloads gets a turn in between.
+    while (next() && !signal.aborted) {
+      try {
+        await this.run(async () => {
+          signal.throwIfAborted()
+          await this.refreshIfChanged()
+          const key = next()
+          if (!key) return
+          tried.add(key)
+          const { target, pending } = this.groups[key]!
+          const { tracks, query } = pending!
+          await this.runDownload(key, target, signal, active =>
+            this.fetchTracks(key, target, tracks.map(track => [keyOf(track), track]), api, query, active, fetchImpl))
+        })
+      } catch (error) {
+        if (signal.aborted) return false
+        if (error instanceof DownloadInterruptedError) {
+          waiting = true
+          if (!navigator.onLine) break
+        }
+        // A full disk stops the rest as well. Songs the server refused do not.
+        if (error instanceof StorageFullError) throw error
+      }
+    }
+    return waiting
+  }
+
+  private async runDownload(key: string, target: DownloadTarget, signal: AbortSignal, work: (signal: AbortSignal) => Promise<void>): Promise<boolean> {
+    signal.throwIfAborted()
+    const controller = new AbortController()
+    const onAbort = () => controller.abort(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    this.active = { key, controller }
+    this.progress = { key, title: titleOf(target), done: 0, total: 0 }
+    this.publish()
+    try {
+      await work(controller.signal)
+      return true
+    } catch (error) {
+      if (controller.signal.aborted && !signal.aborted) return false
+      throw error
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+      this.active = null
+      this.progress = null
+      this.publish()
+    }
+  }
+
+  /** Records what a download still has to save; nothing ends it. */
+  private async savePending(key: string, tracks: TrackSummary[]) {
+    const group = this.groups[key]
+    if (!group?.pending) return
+    const { pending, ...rest } = group
+    const next: DownloadGroup = tracks.length ? { ...rest, pending: { ...pending, tracks } } : rest
+    if (this.storage.commitBatch) {
+      const rev = await this.storage.commitBatch({ putGroups: [[key, next]] })
+      this.groups[key] = next
+      this.setSnapshot(this.tracks, this.groups)
+      this.notifyPeers(rev)
+    } else {
+      await this.saveFull({ tracks: this.tracks, groups: { ...this.groups, [key]: next } })
+    }
+  }
+
+  private async fetchTracks(
+    key: string,
+    target: DownloadTarget,
+    unique: [string, TrackSummary][],
+    api: ApiClient,
+    query: Partial<PlaybackQuery>,
+    signal: AbortSignal,
+    fetchImpl: MediaFetch,
+  ) {
+    const title = titleOf(target)
+    const cache = await this.storage.openCache()
+    const { TrackSummary } = await import('@squirmy/contracts')
+    let done = 0
+    let failed = 0
+    let unreached = 0
+    const refused = new Set<string>()
+    let fatalError: unknown = null
+    this.progress = { key, title, done, total: unique.length }
+    this.publish()
+
+    const batchController = new AbortController()
+    const onAbort = () => batchController.abort(signal.reason)
+    if (signal.aborted) batchController.abort(signal.reason)
+    else signal.addEventListener('abort', onAbort, { once: true })
+
+    // Keep same-recording alternates serialized so first-copy preference is deterministic,
+    // while downloading distinct tracks with bounded concurrency in O(1) queue dequeue.
+    let cursor = 0
+    const deferred: [string, TrackSummary][] = []
+    const inFlightIds = new Set<string>()
+    const waiters: (() => void)[] = []
+    let legacyCommitTail: Promise<unknown> = Promise.resolve()
+    const wakeWaiters = () => {
+      while (waiters.length > 0) waiters.shift()!()
+    }
+    const nextTask = async (): Promise<[string, TrackSummary] | null> => {
+      while (cursor < unique.length || deferred.length > 0) {
+        if (batchController.signal.aborted || fatalError) return null
+        for (let i = 0; i < deferred.length; i++) {
+          if (!inFlightIds.has(deferred[i]![1].id)) {
+            const task = deferred.splice(i, 1)[0]!
+            inFlightIds.add(task[1].id)
+            return task
+          }
+        }
+        while (cursor < unique.length) {
+          const candidate = unique[cursor++]!
+          if (!inFlightIds.has(candidate[1].id)) {
+            inFlightIds.add(candidate[1].id)
+            return candidate
+          }
+          deferred.push(candidate)
+        }
+        if (deferred.length === 0) return null
+        await new Promise<void>(resolve => { waiters.push(resolve) })
+      }
+      return null
+    }
+
+    const commitTrack = async (trackKey: string, item: OfflineTrack, lyrics: Lyrics | null) => {
+      if (this.storage.putTrack) {
+        const storedItem = this.storage.readLyrics ? stripInlineLyrics(item, lyrics) : item
+        const rev = await this.storage.putTrack(trackKey, storedItem, lyrics)
+        this.tracks[trackKey] = storedItem
+        this.indexAdd(trackKey, storedItem)
+        if (this.storage.readLyrics) this.rememberLyrics(trackKey, lyrics)
+        this.setSnapshot(this.tracks, this.groups)
+        this.emitTrackChanges([storedItem.track.id])
+        this.notifyPeers(rev)
+        return
+      }
+      const runCommit = async () => {
+        const nextTracks = { ...this.tracks, [trackKey]: item }
+        await this.saveFull({ tracks: nextTracks, groups: this.groups }, [item.track.id])
+      }
+      const committed = legacyCommitTail.then(runCommit)
+      legacyCommitTail = committed.catch(() => {})
+      await committed
+    }
+
+    const worker = async () => {
+      while (true) {
+        const task = await nextTask()
+        if (!task) return
+        const [trackKey, track] = task
+        try {
+          batchController.signal.throwIfAborted()
+          const existing = this.tracks[trackKey]
+          if (existing && await cache.match(existing.cacheKey)) {
+            done++
+          } else {
+            try {
+              // Fetch lyrics in parallel with playback descriptor + audio bytes to eliminate a serial RTT per track.
+              const lyricsPromise = track.hasLyrics === false || !api.catalog?.lyrics
+                ? Promise.resolve(null)
+                : api.catalog.lyrics(track.id).catch(() => null)
+              const descriptor = await api.streaming.playback(track.id, {
+                ...query, albumId: track.album?.id, download: true, intent: 'download',
+              })
+              batchController.signal.throwIfAborted()
+              const blob = await fetchAudio(fetchImpl, streamUrl(runtimeTransportUrl(), descriptor), batchController.signal)
+              const mime = blob.type.split(';')[0]!.trim().toLowerCase()
+              const validAudio = mime.startsWith('audio/') || mime === 'application/ogg'
+                || ((mime === '' || mime === 'application/octet-stream') && descriptor.mime.startsWith('audio/'))
+              if (!blob.size || !validAudio || (descriptor.bytes != null && descriptor.bytes !== blob.size)) {
+                throw new Error('Incomplete audio download')
+              }
+              const contentType = mime.startsWith('audio/') || mime === 'application/ogg' ? blob.type : descriptor.mime
+              // Lyrics still being looked up are kept as none: the copy is taken now.
+              const fetched = await lyricsPromise
+              const lyrics = fetched && !fetched.pending && (fetched.instrumental || Boolean(fetched.plain) || fetched.lines.length > 0) ? fetched : null
+              batchController.signal.throwIfAborted()
+              const cacheKey = this.prefix + crypto.randomUUID()
+              await cache.put(cacheKey, new Response(blob, contentType ? { headers: { 'content-type': contentType } } : undefined))
+              try {
+                const parsed = TrackSummary.parse(track)
+                const item: OfflineTrack = {
+                  track: parsed, descriptor: { ...descriptor, url: '' }, bytes: blob.size, lyrics, cacheKey,
+                  ...(this.external && { remoteIds: savedIds(this.external, parsed) }),
+                }
+                await commitTrack(trackKey, item, lyrics)
+              } catch (error) {
+                await cache.delete(cacheKey).catch(() => {})
+                throw error
+              }
+              done++
+              unreached = 0
+            } catch (error) {
+              if (signal.aborted) {
+                fatalError ??= error
+                return
+              }
+              if (batchController.signal.aborted) return
+              if (error instanceof DOMException && error.name === 'QuotaExceededError') {
+                fatalError = new StorageFullError('Offline storage is full. Remove a download and try again.')
+                batchController.abort(fatalError)
+                return
+              }
+              if (isUnreachable(error)) {
+                // Songs not tried yet stay pending with this one.
+                if (++unreached >= LOST_CONNECTION_AFTER || !navigator.onLine) {
+                  fatalError ??= unreachable(error)
+                  batchController.abort(fatalError)
+                  return
+                }
+              } else {
+                failed++
+                refused.add(trackKey)
+              }
+            }
+          }
+          this.progress = { key, title, done, total: unique.length }
+          this.publish()
+        } finally {
+          inFlightIds.delete(track.id)
+          wakeWaiters()
+        }
+      }
+    }
+
+    try {
+      const workerCount = Math.min(DOWNLOAD_CONCURRENCY, unique.length)
+      await Promise.all(Array.from({ length: workerCount }, () => worker()))
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+    }
+
+    signal.throwIfAborted()
+    const remaining = unique.filter(([trackKey]) => !refused.has(trackKey) && !this.tracks[trackKey])
+    const unfinished = remaining.length > 0 && !(fatalError instanceof StorageFullError)
+    // Losing this write only means that the next visit looks at finished songs again.
+    await this.savePending(key, unfinished ? remaining.map(([, track]) => track) : []).catch(() => {})
+    if (fatalError) throw fatalError
+    if (unfinished) throw unreachable()
+    if (failed) throw new ActionError(failed === 1 ? 'One song couldn’t be downloaded. Try again.' : `${failed} songs couldn’t be downloaded. Try again.`)
+  }
+
+  /** Stops the download being removed, in whichever tab it runs, instead of waiting for it to finish. */
+  private async runRemoval(key: string | null, work: () => Promise<void>) {
+    this.stopForRemoval(key)
+    this.broadcast({ type: 'removing', key })
+    try {
+      await this.run(work)
+    } finally {
+      this.removing.delete(key)
+      this.broadcast({ type: 'removed', key })
+    }
   }
 
   removeTrack(track: TrackSummary) {
-    return this.run(async () => {
+    const groupKey = downloadKey({ kind: 'track', summary: track })
+    return this.runRemoval(groupKey, async () => {
       await this.refresh()
       const key = keyOf(track)
       const item = this.tracks[key]
-      const groupKey = downloadKey({ kind: 'track', summary: track })
       const hasGroup = Boolean(this.groups[groupKey])
-      if (!item && !hasGroup) return
+      // An unfinished album or playlist must not bring the song back.
+      const trimmed = Object.entries(this.groups).flatMap(([id, group]): [string, DownloadGroup][] => {
+        const { pending, ...rest } = group
+        if (id === groupKey || !pending?.tracks.some(song => keyOf(song) === key)) return []
+        const remaining = pending.tracks.filter(song => keyOf(song) !== key)
+        return [[id, remaining.length > 0 ? { ...rest, pending: { ...pending, tracks: remaining } } : rest]]
+      })
+      if (!item && !hasGroup && !trimmed.length) return
       if (this.storage.commitBatch) {
         const rev = await this.storage.commitBatch({
           deleteTracks: item ? [key] : undefined,
           deleteGroups: hasGroup ? [groupKey] : undefined,
+          putGroups: trimmed,
         })
+        Object.assign(this.groups, Object.fromEntries(trimmed))
         if (hasGroup) delete this.groups[groupKey]
         if (item) {
           this.indexDelete(key, item)
@@ -880,7 +1086,7 @@ export class OfflineDownloadStore {
         if (item) this.emitTrackChanges([item.track.id])
         this.notifyPeers(rev)
       } else {
-        const groups = { ...this.groups }
+        const groups = { ...this.groups, ...Object.fromEntries(trimmed) }
         const tracks = { ...this.tracks }
         delete groups[groupKey]
         delete tracks[key]
@@ -892,7 +1098,7 @@ export class OfflineDownloadStore {
   }
 
   remove(key?: string) {
-    return this.run(async () => {
+    return this.runRemoval(key ?? null, async () => {
       await this.refresh()
       const cache = await this.storage.openCache()
       if (!key) {

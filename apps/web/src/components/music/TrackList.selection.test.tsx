@@ -90,6 +90,47 @@ describe('TrackList selection', () => {
     expect(picked()).toEqual(['Amber', 'Passing Glass'])
   })
 
+  it.each([false, true])('goes on from the clicked row with the arrow keys (virtual: %s)', async virtual => {
+    renderList({ virtual })
+    const taken = vi.fn((event: KeyboardEvent) => event.defaultPrevented)
+    window.addEventListener('keydown', taken)
+    clickRow(1)
+    expect(document.body).toHaveFocus()
+    await userEvent.keyboard('{ArrowDown}')
+    expect(screen.getByRole('button', { name: 'Play Passing Glass' })).toHaveFocus()
+    clickRow(1)
+    ;(document.activeElement as HTMLElement).blur()
+    await userEvent.keyboard('{Shift>}{ArrowDown}{ArrowDown}{/Shift}')
+    expect(picked()).toEqual(['Amber', 'Passing Glass', 'Riverside'])
+    expect(taken.mock.results.filter((_, index) => taken.mock.calls[index]![0].key === 'ArrowDown').every(result => result.value)).toBe(true)
+    window.removeEventListener('keydown', taken)
+  })
+
+  it('leaves the arrow keys to the player with nothing picked, and past Escape', async () => {
+    renderList()
+    const arrow = () => fireEvent.keyDown(document.body, { key: 'ArrowDown' })
+    expect(arrow()).toBe(true)
+    clickRow(1)
+    expect(arrow()).toBe(false)
+    ;(document.activeElement as HTMLElement).blur()
+    await userEvent.keyboard('{Escape}')
+    expect(arrow()).toBe(true)
+    // In its last row the key is still the list's.
+    clickRow(3)
+    expect(arrow()).toBe(false)
+  })
+
+  it('continues from the remaining picked row after Ctrl-deselecting another row', async () => {
+    renderList()
+    clickRow(0)
+    clickRow(2, { ctrlKey: true })
+    clickRow(2, { ctrlKey: true })
+    expect(picked()).toEqual(['Soft Signal'])
+    await userEvent.keyboard('{Shift>}{ArrowDown}{/Shift}')
+    expect(picked()).toEqual(['Soft Signal', 'Amber'])
+    expect(screen.getByRole('button', { name: 'Play Amber' })).toHaveFocus()
+  })
+
   it('lets go when the page is pressed elsewhere', () => {
     renderList()
     clickRow(1)

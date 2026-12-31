@@ -31,6 +31,7 @@ import { placeholderArtist, playArtist, tastePlay, uuidArray } from '../catalog/
 import { servable } from '../catalog/summaries.js'
 import { sonicPoints } from '../sonic/index.js'
 import { generateCustomMixTracks } from './custom-mixes.js'
+import { decadeSamples, visibleDecadeAlbums, type DecadeAlbum } from './decade.js'
 import { mixDetailOf, seededRandom, smoothOrder, summaries, type MixTrack, type PresetMixRow } from './mix-shared.js'
 import { listMixes } from './mixes.js'
 import {
@@ -86,7 +87,7 @@ type CatalogGenreStat = {
 type CatalogDecadeStat = {
   decade: number
   albumCount: number
-  sampleAlbums: SampleAlbum[]
+  sampleAlbums: (SampleAlbum & DecadeAlbum)[]
 }
 
 type CatalogSignals = {
@@ -232,32 +233,6 @@ async function loadCatalogSignals(requester: boolean): Promise<CatalogSignals> {
         order by count(distinct al.id) desc, lower(trim(g.genre))
         limit 250`
 
-  const decadeQuery = requester
-    ? sql`
-        select (floor(al.year / 10.0) * 10)::int as decade,
-          count(*)::int as "albumCount",
-          (array_agg(al.id order by al.created_at desc))[1:${SAMPLE_ALBUMS_PER_BUCKET}] as "sampleAlbumIds"
-        from albums al
-        where al.merged_into_id is null
-          and al.year between 1950 and 2029
-          and (al.primary_artist_id is not null or ${ownedAlbumProbe})
-        group by 1
-        order by 1 desc`
-    : sql`
-        with owned_albums as materialized (
-          select distinct f.album_id as id
-          from media_files f
-          where f.album_id is not null and (f.missing_since is null or f.remote)
-        )
-        select (floor(al.year / 10.0) * 10)::int as decade,
-          count(*)::int as "albumCount",
-          (array_agg(al.id order by al.created_at desc))[1:${SAMPLE_ALBUMS_PER_BUCKET}] as "sampleAlbumIds"
-        from owned_albums oa
-        join albums al on al.id = oa.id and al.merged_into_id is null
-        where al.year between 1950 and 2029
-        group by 1
-        order by 1 desc`
-
   const [
     genreRows,
     decadeRows,
@@ -271,7 +246,7 @@ async function loadCatalogSignals(requester: boolean): Promise<CatalogSignals> {
     longRows,
   ] = await Promise.all([
     db.execute<{ genre: string; albumCount: number; sampleAlbumIds: string[] }>(genreQuery),
-    db.execute<{ decade: number; albumCount: number; sampleAlbumIds: string[] }>(decadeQuery),
+    decadeSamples(requester, SAMPLE_ALBUMS_PER_BUCKET),
     // Single-pass FILTER aggregates over `media_files` and `sonic_analyses` (no per-column sorts).
     db.execute<{
       totalTracks: number
@@ -345,7 +320,7 @@ async function loadCatalogSignals(requester: boolean): Promise<CatalogSignals> {
 
   const allSampleIds = [...new Set([
     ...genreRows.flatMap((row) => row.sampleAlbumIds ?? []),
-    ...decadeRows.flatMap((row) => row.sampleAlbumIds ?? []),
+    ...decadeRows.flatMap(row => row.sampleAlbums.map(album => album.id)),
     ...lowEnergyRows.map((row) => row.id),
     ...highEnergyRows.map((row) => row.id),
     ...danceableRows.map((row) => row.id),
@@ -384,7 +359,7 @@ async function loadCatalogSignals(requester: boolean): Promise<CatalogSignals> {
     decades: decadeRows.map((row) => ({
       decade: row.decade,
       albumCount: row.albumCount,
-      sampleAlbums: (row.sampleAlbumIds ?? []).map(toSample),
+      sampleAlbums: row.sampleAlbums.map(album => ({ ...toSample(album.id), trackIds: album.trackIds })),
     })),
     lowEnergyAlbums: lowEnergyRows.map((row) => toSample(row.id)),
     highEnergyAlbums: highEnergyRows.map((row) => toSample(row.id)),
@@ -419,14 +394,15 @@ async function getCatalogSignals(requester: boolean): Promise<CatalogSignals> {
 }
 
 /** Applies per-user blocked-artist filtering and user listening slices onto cached catalog signals. */
-function buildLibrarySignals(
+async function buildLibrarySignals(
   catalog: CatalogSignals,
   requester: boolean,
+  decadeListener: string | null,
   blockedArtists: ReadonlySet<string>,
   playedGenreRows: readonly { genre: string; plays: number }[],
   userCounts: { likedTracks: number; playCount: number },
   userAlbums: { likedAlbumIds: string[]; playedAlbumIds: string[] } = { likedAlbumIds: [], playedAlbumIds: [] },
-): LibrarySignals {
+): Promise<LibrarySignals> {
   const isUnblocked = (album: SampleAlbum) =>
     blockedArtists.size === 0 || !album.artistIds.some((id) => blockedArtists.has(id))
   const pickAlbums = (list: readonly SampleAlbum[]) => list.filter(isUnblocked).slice(0, 4).map((album) => album.id)
@@ -447,8 +423,12 @@ function buildLibrarySignals(
   }
 
   const decades: DecadeStat[] = []
+  const playableAlbums = decadeListener
+    ? await visibleDecadeAlbums(decadeListener, catalog.decades.flatMap(d => d.sampleAlbums).filter(isUnblocked))
+    : new Set<string>()
   for (const stat of catalog.decades) {
-    const visible = stat.sampleAlbums.filter(isUnblocked)
+    const visible = stat.sampleAlbums.filter(album => playableAlbums.has(album.id))
+    if (!visible.length) continue
     const albumCount = blockedArtists.size > 0 && stat.albumCount <= stat.sampleAlbums.length
       ? visible.length
       : stat.albumCount
@@ -542,7 +522,7 @@ async function readUserDiscoveryAlbums(userId: string): Promise<{ likedAlbumIds:
 }
 
 /** Reads server-wide catalog signals (cached for 60s outside tests) plus lightweight per-user slices. */
-async function readLibrarySignals(userId: string, knownRequester?: boolean): Promise<LibrarySignals> {
+async function readLibrarySignals(userId: string, knownRequester?: boolean, includeDecades = true): Promise<LibrarySignals> {
   const requester = knownRequester ?? await isRequester(userId)
   const [catalog, blockedList, playedGenreRows, userCounts, userAlbums] = await Promise.all([
     getCatalogSignals(requester),
@@ -551,7 +531,7 @@ async function readLibrarySignals(userId: string, knownRequester?: boolean): Pro
     readUserCounts(userId),
     readUserDiscoveryAlbums(userId),
   ])
-  return buildLibrarySignals(catalog, requester, new Set(blockedList), playedGenreRows, userCounts, userAlbums)
+  return buildLibrarySignals(catalog, requester, includeDecades ? userId : null, new Set(blockedList), playedGenreRows, userCounts, userAlbums)
 }
 
 type EvaluatedPreset = {
@@ -606,7 +586,7 @@ function evaluatePreset(preset: MixPresetDefinition, signals: LibrarySignals): E
         }
       }
     }
-    const eligible = count > 0 || signals.requester
+    const eligible = albums.length > 0
     return { preset, eligible, relevance: count * 2, sampleAlbumIds: albums }
   }
 
@@ -702,7 +682,7 @@ function matchesPresetText(preset: MixPresetDefinition, queryKey: string): boole
 export async function discoverMixes(userId: string, query: MixDiscoverQuery = {}): Promise<MixDiscoverResponse> {
   const [daily, signals, storedPresets] = await Promise.all([
     !query.category || query.category === 'daily' ? madeForYouMixes(userId) : Promise.resolve([]),
-    readLibrarySignals(userId),
+    readLibrarySignals(userId, undefined, !query.category || query.category === 'decade'),
     db.select().from(presetMixes).where(eq(presetMixes.userId, userId)),
   ])
 
@@ -904,8 +884,14 @@ function remakePreset(
   const invalidateRoute = options.invalidateRoute ?? false
   const run = (async () => {
     const seed = `${userId}:preset:${preset.slug}:${day}`
+    const era = preset.decade
     const primary = await generateCustomMixTracks(userId, preset.config, {
       seed,
+      discoveryFallback: era ? async (requester) => {
+        const decades = getCachedCatalogSignals(requester)?.decades ?? await decadeSamples(requester, SAMPLE_ALBUMS_PER_BUCKET, era)
+        return decades.filter(d => d.decade >= era.from && d.decade <= era.to)
+          .flatMap(d => d.sampleAlbums.flatMap(album => album.trackIds.map(id => ({ id, albumId: album.id }))))
+      } : undefined,
       sonicMode: preset.sonic ? 'soft' : 'strict',
       calibrateSonic: Boolean(preset.sonic),
       topicGenres: preset.genres,
@@ -1451,6 +1437,7 @@ export async function searchMixesForQuery(
   }
 
   let candidatePresetHits: { preset: MixPresetDefinition; score: number }[] = [...curatedHits]
+  const includeDecades = curatedHits.some(entry => entry.preset.category === 'decade')
   let signals: LibrarySignals | null = null
 
   if (cachedCatalog) {
@@ -1463,7 +1450,7 @@ export async function searchMixesForQuery(
         needsPlayedGenres ? readUserPlayedGenres(userId) : Promise.resolve([]),
         needsUserCounts ? readUserCounts(userId) : Promise.resolve({ likedTracks: 0, playCount: 0 }),
       ])
-      signals = buildLibrarySignals(cachedCatalog, requester, new Set(blockedList), playedGenreRows, userCounts)
+      signals = await buildLibrarySignals(cachedCatalog, requester, includeDecades ? userId : null, new Set(blockedList), playedGenreRows, userCounts)
     }
   } else {
     let hasDynamicMatch = false
@@ -1472,7 +1459,7 @@ export async function searchMixesForQuery(
       hasDynamicMatch = dynamicPresetHits(distinctGenres).length > 0
     }
     if (candidatePresetHits.length > 0 || hasDynamicMatch) {
-      signals = await readLibrarySignals(userId, requester)
+      signals = await readLibrarySignals(userId, requester, includeDecades)
       const allDynamic = allPresetsFor(signals).slice(CURATED_PRESETS.length)
       for (const preset of allDynamic) {
         const score = scorePresetForSearch(preset, topic, explicitMix)

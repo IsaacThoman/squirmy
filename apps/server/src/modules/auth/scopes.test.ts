@@ -1,10 +1,14 @@
 import { eq } from 'drizzle-orm'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
 import { appPasswords, users } from '../../database/schema.js'
-import { signIn } from '../../test/api.js'
+import { SESSION_COOKIE } from '../../lib/auth.js'
+import * as cryptoLib from '../../lib/crypto.js'
+import { newId } from '../../lib/ids.js'
+import { errorCode, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
+import * as authService from './service.js'
 import { createAppPassword, hashPassword } from './service.js'
 
 describe('scoped API tokens', () => {
@@ -54,5 +58,39 @@ describe('scoped API tokens', () => {
     expect((await app.inject({ url: '/api/v1/me/session', headers: control })).statusCode).toBe(200)
     expect((await app.inject({ method: 'POST', url: '/api/v1/me/session/command', headers: control, payload: { type: 'pause' } })).statusCode).toBe(409)
     expect((await app.inject({ url: '/api/v1/library/tracks', headers: control })).statusCode).toBe(403)
+  })
+
+  it('authenticates a bearer session whose token starts with sq_ while keeping invalid API keys rejected without session fallback', async () => {
+    const syntheticSessionToken = `sq_${'A'.repeat(40)}`
+    const randomTokenSpy = vi.spyOn(cryptoLib, 'randomToken').mockReturnValueOnce(syntheticSessionToken)
+    let member: Awaited<ReturnType<typeof signIn>>
+    try {
+      member = await signIn({ username: 'sq-prefix-session' })
+    } finally {
+      randomTokenSpy.mockRestore()
+    }
+    expect(member.headers.authorization).toBe(`Bearer ${syntheticSessionToken}`)
+
+    const me = await app.inject({ url: '/api/v1/auth/me', headers: member.headers })
+    expect(me.statusCode, me.body).toBe(200)
+    expect(me.json().id).toBe(member.id)
+    expect(errorCode(await app.inject({
+      method: 'PUT',
+      url: `/api/v1/me/pins/playlist/${newId()}`,
+      headers: member.headers,
+    }), 404)).toBe('playlist_not_found')
+
+    const sessionLookupSpy = vi.spyOn(authService, 'authenticateToken')
+    onTestFinished(() => sessionLookupSpy.mockRestore())
+    const unknownApiKey = `sq_${'B'.repeat(43)}`
+    const rejected = await app.inject({
+      url: '/api/v1/auth/me',
+      headers: {
+        authorization: `Bearer ${unknownApiKey}`,
+        cookie: `${SESSION_COOKIE}=${syntheticSessionToken}`,
+      },
+    })
+    expect(errorCode(rejected, 401)).toBe('unauthorized')
+    expect(sessionLookupSpy).not.toHaveBeenCalled()
   })
 })
