@@ -17,6 +17,7 @@ const sidebar = [
       { text: 'Install Squirmy Server', link: '/server/desktop' },
       { text: 'Install with Docker', link: '/server/quick-start' },
       { text: 'Troubleshooting', link: '/server/troubleshooting' },
+      { text: 'Privacy policy', link: '/privacy' },
     ],
   },
   {
