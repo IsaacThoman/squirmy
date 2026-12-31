@@ -216,7 +216,11 @@ function SyncedLyrics({ lines, credit, live, middle, active, controls, awake, on
     // Adjacent lines are already visible. Only snap on first placement or a long jump back to the song.
     const animated = blurs && lastTarget.current !== null && (!moveFocus || Math.abs(target - lastTarget.current) <= 1);
     lastTarget.current = target;
-    scroll.current?.scrollTo({ y: Math.max(0, box.top - sungLineTop(box.height, 0, centre)), animated });
+    const y = Math.max(0, box.top - sungLineTop(box.height, 0, centre));
+    // An immediate jump can precede the native scroll listener, leaving the visible lines
+    // faded out until the next cue (indefinitely while paused or on the last line).
+    if (!animated) frame.scrollY.setValue(y);
+    scroll.current?.scrollTo({ y, animated });
     if (!moveFocus) return;
     const previous = focused.current;
     const next = requestAnimationFrame(() => {
@@ -229,7 +233,7 @@ function SyncedLyrics({ lines, credit, live, middle, active, controls, awake, on
       }
     });
     return () => cancelAnimationFrame(next);
-  }, [blurs, centre, following, live, placed, target]);
+  }, [blurs, centre, following, frame.scrollY, live, placed, target]);
 
   return <>
     {active && alternates.length > 0 && <Animated.View style={[styles.alternates, { opacity: controls }]}>

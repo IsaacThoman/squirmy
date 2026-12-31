@@ -1,9 +1,16 @@
 import type { PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { sleepTimerChoices } from '@squirmy/client-core';
+import { ratingAction } from '../library/trackActionList';
 import { choicesMenu, chosenCredit, chosenOption, chosenPlaylist, chosenSleepTimer, creditsSubmenu, playlistSubmenu, rowMenu, sleepTimerSubmenu, tileMenu, trackMenuEntry, tvTrackActions } from './menuModel';
 
 const playlist = (id: string, name: string) => ({ id, name }) as PlaylistSummary;
+
+it('leaves the checkmark to tvOS on the selected star rating', () => {
+  const choices = trackMenuEntry(ratingAction({ rating: 4 })).children!;
+  expect(choices[0]).toMatchObject({ title: '5 stars', checked: false, image: 'star' });
+  expect(choices[1]).toMatchObject({ title: '4 stars', checked: true, image: 'star.fill' });
+});
 
 it('carries the shared similar songs page into the native TV menu', () => {
   const page = { page: 'songs', id: 'similar-track~t' } as const;

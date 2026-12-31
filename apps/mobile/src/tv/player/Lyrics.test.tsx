@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   plain: '',
   layouts: [] as ((event: { nativeEvent: { layout: { y: number; height: number } } }) => void)[],
   scrollTo: vi.fn(),
+  setScrollY: vi.fn(),
   tvHandler: null as ((event: { eventType: string }) => void) | null,
   exit: vi.fn(),
   activeLine: 0,
@@ -40,6 +41,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('react-native', () => {
   const host = (tag: string) => ({ children }: { children?: ReactNode }) => createElement(tag, null, children);
   class AnimatedValue {
+    setValue = mocks.setScrollY;
     interpolate() { return 1; }
   }
   return {
@@ -131,6 +133,7 @@ describe('TV Lyrics', () => {
     mocks.lyrics.isError = false;
     mocks.layouts = [];
     mocks.scrollTo.mockClear();
+    mocks.setScrollY.mockClear();
     mocks.exit.mockClear();
     mocks.seek.mockClear();
     mocks.tvHandler = null;
@@ -203,6 +206,14 @@ describe('TV Lyrics', () => {
     expect(mocks.exit).toHaveBeenCalledOnce();
   });
 
+  it('shows the current cue immediately when opened mid-song without an initial scroll event', () => {
+    mocks.activeLine = 1;
+    render(createElement(Lyrics, props));
+    act(() => mocks.layouts.slice(-2).forEach((layout, index) => layout({ nativeEvent: { layout: { y: 540 + index * 100, height: 80 } } })));
+    expect(mocks.scrollTo).toHaveBeenLastCalledWith({ y: 280, animated: false });
+    expect(mocks.setScrollY).toHaveBeenLastCalledWith(280);
+  });
+
   it('animates the next sung line even when focus is following playback', () => {
     const screen = render(createElement(Lyrics, props));
     fireEvent.click(screen.getByRole('button', { name: 'Browse lyrics' }));
@@ -214,6 +225,7 @@ describe('TV Lyrics', () => {
     mocks.activeLine = 1;
     screen.rerender(createElement(Lyrics, { ...props, height: 810 }));
     expect(mocks.scrollTo).toHaveBeenLastCalledWith({ y: 140, animated: true });
+    expect(mocks.setScrollY).toHaveBeenCalledTimes(1);
   });
 
   it('reports when Up can reach lyrics or a retry button instead of the cover', () => {
