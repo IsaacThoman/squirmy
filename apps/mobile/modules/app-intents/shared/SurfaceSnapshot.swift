@@ -48,6 +48,10 @@ struct SurfaceItem: Codable, Equatable, Identifiable {
   var subtitle: String?
   var artwork: String?
   var color: String?
+  /// The covers of a list's drawn cover, `artwork` first: a playlist's mosaic (four), a mix's row (three).
+  var covers: [String]?
+  /// The one color of a mix's drawn cover, `#rrggbb`.
+  var tone: String?
   /// The page it opens, as a path under the app's URL scheme (`album/<id>`).
   var link: String
 }

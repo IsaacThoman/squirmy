@@ -13,7 +13,8 @@ draws its own shadow, and its glass edges turn soft alpha into hard artifacts.
 worm-mark is worm-icon as a rounded tile on a transparent background, for the
 mobile app's logo and splash screen. worm-mark-bg is a tighter crop of the
 head, for favicons, and worm-head-mark is that crop as a rounded tile, for the
-web app's logo. See README.md for the full commands.
+web app's logo. worm-badge is the close-up in gray on a transparent background, for
+the Lock Screen widget, where iOS keeps only light and dark. See README.md for the full commands.
 """
 
 import argparse
@@ -251,6 +252,34 @@ def rounded_tile(source, destination, radius=0.224):
     tile.save()
 
 
+def gray_badge(scene, path, plush, lights, floor, head, head_radius, direction):
+    """The close-up for places that keep only light and dark: a mid-gray body, so the eyes stand out."""
+    scene.view_settings.view_transform = 'Standard'
+    scene.view_settings.look = 'None'
+    for node in scene.world.node_tree.nodes:
+        if node.type == 'BACKGROUND':
+            node.inputs['Color'].default_value = (1, 1, 1, 1)
+            node.inputs['Strength'].default_value = 0.35
+    bsdf = plush.node_tree.nodes['Principled BSDF']
+    bsdf.inputs['Base Color'].default_value = linear('#6a6a6a')
+    bsdf.inputs['Sheen Weight'].default_value = 0.6
+    for light, energy in zip(lights, (420, 120, 300)):
+        light.data.energy = energy
+        light.data.color = (1, 1, 1)
+    floor.hide_render = True
+    data = bpy.data.cameras.new('Badge camera')
+    data.type = 'ORTHO'
+    data.ortho_scale = 4.7 * head_radius
+    cam = link(bpy.data.objects.new('Badge camera', data))
+    cam.rotation_euler = (-direction).to_track_quat('-Z', 'Y').to_euler()
+    cam.location = head + cam.rotation_euler.to_matrix() @ Vector((-0.42, -0.12, 0)) * head_radius + direction * 10
+    scene.camera = cam
+    scene.render.film_transparent = True
+    scene.render.image_settings.color_mode = 'RGBA'
+    scene.render.filepath = str(path.resolve())
+    bpy.ops.render.render(write_still=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--size', type=int, default=2048)
@@ -279,9 +308,11 @@ def main():
     floor.location.z = -0.02
     floor_mesh.materials.append(material('floor', VIOLET, 0.9, sheen=0.5))
 
-    area('Key', (-3.5, -3.0, 5.5), 1000, 4.5, (1.0, 0.96, 0.92))
-    area('Fill', (4.5, -2.0, 3.0), 350, 5, (0.9, 0.9, 1.0))
-    area('Rim', (1.0, 4.5, 3.5), 600, 3)
+    lights = [
+        area('Key', (-3.5, -3.0, 5.5), 1000, 4.5, (1.0, 0.96, 0.92)),
+        area('Fill', (4.5, -2.0, 3.0), 350, 5, (0.9, 0.9, 1.0)),
+        area('Rim', (1.0, 4.5, 3.5), 600, 3),
+    ]
 
     # The view the icon was chosen from: 34 degrees off vertical, close on the head.
     tilt, distance = math.radians(34), 2.9
@@ -306,6 +337,7 @@ def main():
     }
     only = {s for s in args.only.split(',') if s}
     figure = body_parts + eyes
+    scene.render.resolution_x = scene.render.resolution_y = args.size
     for filename, cfg in renders.items():
         if only and filename not in only:
             continue
@@ -319,7 +351,6 @@ def main():
         for obj in figure:
             obj.hide_render = obj in cfg.get('hide', ())
             obj.is_holdout = obj in cfg.get('holdout', ())
-        scene.render.resolution_x = scene.render.resolution_y = args.size
         scene.render.filepath = str((args.output / f'{filename}.png').resolve())
         print(f'Rendering {filename}', flush=True)
         bpy.ops.render.render(write_still=True)
@@ -333,6 +364,14 @@ def main():
 
     bpy.context.preferences.filepaths.save_version = 0
     bpy.ops.wm.save_as_mainfile(filepath=str(HERE / 'worm.blend'))
+
+    # Last, since it turns the scene gray.
+    if not only or 'worm-badge' in only:
+        print('Rendering worm-badge', flush=True)
+        for obj in figure:
+            obj.hide_render = obj.is_holdout = False
+        gray_badge(scene, args.output / 'worm-badge.png', plush, lights, floor, head, head_radius,
+                   (location - target).normalized())
 
 
 if __name__ == '__main__':
