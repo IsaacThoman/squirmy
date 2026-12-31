@@ -50,4 +50,4 @@ Because Squirmy does not collect personal data from users, it does not knowingly
 
 ## Changes and contact
 
-Updates to this policy are published on this page and tracked in the public repository. If you have questions or need support, please open an issue or discussion at [github.com/IsaacThoman/squirmy](https://github.com/IsaacThoman/squirmy/issues).
+Updates to this policy are published on this page and tracked in the public repository. If you have questions or need support, email [help@squirmy.fm](mailto:help@squirmy.fm) or open an issue at [github.com/IsaacThoman/squirmy](https://github.com/IsaacThoman/squirmy/issues).
