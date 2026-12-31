@@ -1,11 +1,11 @@
 import { queryKeys } from '@squirmy/contracts/runtime'
 import type { Page as ListPage } from '@squirmy/contracts'
 import { useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { Suspense, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { usePlaylistFolders } from '@/api/playlist-folders'
 import {
-  itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useCollectionList, useCustomMixes, useDailyMixes, useDiscoverMixes, useLibraryList, useLibraryMatches, useLikedMixes, useLikedTracks, useNextPage, usePlaylists, useUserSettings,
+  firstLoadFailure, itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useCollectionList, useCustomMixes, useDailyMixes, useDiscoverMixes, useLibraryList, useLibraryMatches, useLikedMixes, useLikedTracks, useNextPage, usePlaylists, useUserSettings,
 } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { useExternalSession, useIsExternal } from '@/auth/external'
@@ -17,6 +17,7 @@ import {
 } from '@/components/views/library-state'
 import { usePageTitle } from '@/lib/document-title'
 import { plural } from '@/lib/format'
+import { lazy } from '@/lib/lazy'
 import { useUrlDraft } from '@/lib/use-url-draft'
 import { useLibraryCommands } from '@/player/library-context'
 import { usePlayerControls } from '@/player/player-context'
@@ -159,14 +160,14 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       })
       .filter(section => section.items.length > 0)
   }, [filter, discover.data, savedMixes, query])
-  const mixList = likedMixList.error ? likedMixList : customMixList
   const retryMixes = () => {
-    if (likedMixList.error) void likedMixList.refetch()
-    if (customMixList.error) void customMixList.refetch()
+    if (likedMixList.error || likedMixList.fetchStatus === 'paused') void likedMixList.refetch()
+    if (customMixList.error || customMixList.fetchStatus === 'paused') void customMixList.refetch()
   }
   // Without the playlists, Liked Songs and the albums still show; the page says the rest failed.
   // Under All the server lists them, so only a search of All (which lists them here) needs them.
-  const playlistsFailed = showsPlaylists && (filter === 'playlists' || searchesServer(query)) && !playlists && Boolean(playlistList.error)
+  const playlistsFailure = showsPlaylists && (filter === 'playlists' || searchesServer(query)) ? firstLoadFailure(playlistList) : undefined
+  const playlistsFailed = Boolean(playlistsFailure)
   const liked = useLikedTracks()
 
   const searchText = filter === 'playlists' || filter === 'mixes' ? '' : query
@@ -177,9 +178,11 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const searchFailed = searching && !found.pending && found.data === undefined && Boolean(found.error)
   const matched = searching ? found.data : undefined
   const listed = filter === 'all' ? all : filter === 'artists' ? artists : filter === 'songs' ? songs : filter === 'albums' ? albums : null
-  const mixesFailed = filter === 'mixes' && !savedMixes && Boolean(likedMixList.error || customMixList.error)
+  const mixesFailure = filter === 'mixes' && !savedMixes ? (firstLoadFailure(likedMixList) ?? firstLoadFailure(customMixList)) : undefined
+  const mixesFailed = Boolean(mixesFailure)
   // The list's first answer failed. The page stays: the chips, and under All the playlists, are still usable.
-  const listFailed = Boolean(listed?.error && !listed.data) || mixesFailed
+  const listFailure = listed ? firstLoadFailure(listed) : undefined
+  const listFailed = Boolean(listFailure) || mixesFailed
   const albumsFailed = showsAlbums && listFailed
 
   const items = useMemo((): LibraryItem[] | undefined => {
@@ -299,9 +302,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       onClearGenre={() => setParam('genre', undefined)}
       items={items}
       madeForYou={madeForYou}
-      madeForYouFailure={filter === 'mixes' && daily.error && !daily.data && !discover.data?.sections.length
-        ? { error: daily.error, retrying: daily.isFetching, onRetry: () => void daily.refetch() }
-        : undefined}
+      madeForYouFailure={filter === 'mixes' && !daily.data && !discover.data?.sections.length ? firstLoadFailure(daily) : undefined}
       discoverSections={discoverSections}
       playlistFolders={filter === 'playlists' && folders && (
         <Suspense fallback={null}>
@@ -313,10 +314,10 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       tracks={tracks}
       // All lists collections; a search also finds songs, which follow them rather than going unsaid.
       songMatches={filter === 'all' ? matched?.tracks : undefined}
-      playlistsFailure={playlistsFailed ? { error: playlistList.error, onRetry: () => void playlistList.refetch() } : undefined}
-      listFailure={listFailed ? (mixesFailed
-        ? { error: mixList.error, retrying: likedMixList.isFetching || customMixList.isFetching, onRetry: retryMixes }
-        : { error: listed!.error, retrying: listed!.isFetching, onRetry: () => void listed!.refetch() }) : undefined}
+      playlistsFailure={playlistsFailure}
+      listFailure={listFailed ? (mixesFailure
+        ? { error: mixesFailure.error, retrying: likedMixList.isFetching || customMixList.isFetching, onRetry: retryMixes }
+        : listFailure) : undefined}
       searchFailure={searchFailed ? { error: found.error, onRetry: () => void found.refetch() } : undefined}
       count={count}
       likedCount={liked.data ? listCount(liked, 'song') : undefined}
@@ -376,7 +377,8 @@ function ServerMusic({ filter }: { filter: ServerFilter }) {
   const searchFailed = searching && !found.pending && found.data === undefined && Boolean(found.error)
   const matched = searching ? found.data : undefined
   const listed = filter === 'artists' ? artists : filter === 'songs' ? songs : albums
-  const listFailed = Boolean(listed.error && !listed.data)
+  const listFailure = firstLoadFailure(listed)
+  const listFailed = Boolean(listFailure)
 
   const items = useMemo((): LibraryItem[] | undefined => {
     if (filter === 'songs') return undefined
@@ -429,7 +431,7 @@ function ServerMusic({ filter }: { filter: ServerFilter }) {
       onClearGenre={() => setParam('genre', undefined)}
       items={items}
       tracks={tracks}
-      listFailure={listFailed ? { error: listed.error, retrying: listed.isFetching, onRetry: () => void listed.refetch() } : undefined}
+      listFailure={listFailure}
       searchFailure={searchFailed ? { error: found.error, onRetry: () => void found.refetch() } : undefined}
       count={count}
       pending={searching && found.pending}

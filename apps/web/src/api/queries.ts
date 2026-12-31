@@ -4,7 +4,7 @@ import type {
   AlbumSummary, ArtistSectionKey, ArtistSummary, CreateCustomMixRequest, HomeResponse, LibraryItem, LibraryItemsSort, LibraryQuery, MixDetail, MixDiscoverResponse, MixSeed,
   MixSnapshotRequest, MixSummary, Page, SearchFacets, SearchKind, TrackSummary, UpdateCustomMixRequest, UploaderFilter,
 } from '@squirmy/contracts'
-import { infiniteQueryOptions, keepPreviousData, useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData, type InfiniteQueryObserverResult, type QueryClient, type QueryFilters } from '@tanstack/react-query'
+import { type QueryObserverResult, infiniteQueryOptions, keepPreviousData, useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData, type InfiniteQueryObserverResult, type QueryClient, type QueryFilters } from '@tanstack/react-query'
 import { awaitsTrackList } from '@/lib/catalog'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useDebounced } from '@/lib/use-debounced'
@@ -652,6 +652,16 @@ type PagedQuery = Pick<InfiniteQueryObserverResult, 'hasNextPage' | 'isPlacehold
 
 /** A page past the first that failed, and a way to ask for it again. */
 export type MoreFailure = { error: unknown; retrying: boolean; onRetry: () => void }
+
+/**
+ * Why a list has no first answer, for its `LoadError`: the request failed, or it waits for the
+ * browser to be online again. Undefined while it loads and once anything is cached.
+ */
+export function firstLoadFailure(query: Pick<QueryObserverResult, 'data' | 'error' | 'fetchStatus' | 'refetch'>): MoreFailure | undefined {
+  const waiting = query.fetchStatus === 'paused'
+  if (query.data !== undefined || (!query.error && !waiting)) return undefined
+  return { error: query.error ?? new ApiError(0, 'offline', 'Offline'), retrying: query.fetchStatus === 'fetching', onRetry: () => void query.refetch() }
+}
 
 /**
  * Loads a paged list's next page as its end comes into view (`onEndReached`). A page that fails

@@ -1,7 +1,7 @@
 import { artistSongEmpty, artistSongKinds, artistSongTitles } from '@squirmy/client-core'
 import { useParams } from 'react-router'
 import { useCachedSummary } from '@/api/prefetch'
-import { isNotFound, itemsOf, useArtist, useArtistReleases, useArtistSongs, useNextPage } from '@/api/queries'
+import { firstLoadFailure, isNotFound, itemsOf, useArtist, useArtistReleases, useArtistSongs, useNextPage } from '@/api/queries'
 import { useIsExternal } from '@/auth/external'
 import { mixMenuEntries } from '@/components/music/mix-menu'
 import { CollectionSkeleton } from '@/components/music/Skeletons'
@@ -71,7 +71,8 @@ export function ArtistReleasesPage() {
   const releases = useArtistReleases(id, known ? section : 'album', known)
   const next = useNextPage(releases)
   if (!known || isNotFound(artist.error) || isNotFound(releases.error)) return <NotFoundPage />
-  if (releases.error && !releases.data) return <ErrorPage error={releases.error} retrying={releases.isFetching} onRetry={() => void releases.refetch()} />
+  const failure = firstLoadFailure(releases)
+  if (failure) return <ErrorPage error={failure.error} retrying={failure.retrying} onRetry={failure.onRetry} />
   return (
     <ArtistReleasesView
       key={`${id}/${section}`}
