@@ -11,7 +11,7 @@ import { useArtworkImage } from '../data/artwork';
 import { usePlaybackActions } from '../playback';
 import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
 import { useOverridesBackdrop } from '../backgroundColor';
-import { ArtworkSurface, createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
+import { ArtworkSurface, SolidCollectionSurface, createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
 import { Icon } from '../ui';
 import { AlbumNavButton, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
 import { AlbumMetadata, titleFitsBeside, type AlbumMetadataProps, type DetailLine } from './AlbumMetadata';
@@ -128,7 +128,9 @@ export type DetailProps = {
 export function DetailPage(props: DetailProps) {
   const overrideBackdrop = useOverridesBackdrop();
   if (overrideBackdrop) {
-    return <DetailPageContent {...props} backdrop={undefined} tint={null} />;
+    return <SolidCollectionSurface>
+      <DetailPageContent {...props} backdrop={undefined} tint={null} />
+    </SolidCollectionSurface>;
   }
   // The backdrop's palette reaches everything on the page, the floating buttons included.
   return props.backdrop !== undefined

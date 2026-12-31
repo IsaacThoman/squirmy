@@ -14,7 +14,7 @@ vi.mock('react-native', () => ({
 
 vi.mock('./data/accountStorage', () => ({ accountItem: () => ({ read: () => null, write: () => undefined }) }));
 
-const { palettesFor } = await import('./theme');
+const { palettesFor, solidCollectionPalettes } = await import('./theme');
 const { accentColors, blendShades } = await import('./accentShades');
 const { backgroundPresets } = await import('./backgroundShades');
 
@@ -41,6 +41,13 @@ describe('the iPhone palette', () => {
   describe.each(accentColors)('with %s as the accent', accent => {
     const plain = palettesFor(false, false, accent);
     const high = palettesFor(true, false, accent);
+
+    it('keeps the pale heart on black collection pages without recoloring other controls', () => {
+      const solid = solidCollectionPalettes(plain);
+      expect(solid.dark).toEqual({ ...plain.dark, liked: plain.darkArtwork.liked });
+      expect(solid.light).toBe(plain.light);
+      expect(solidCollectionPalettes(high).dark.liked).toBe(high.dark.nowPlaying);
+    });
 
     it('fills a liked heart in it everywhere, a pale one over a dark cover where the accent turns white', () => {
       for (const palettes of [plain, high]) {
