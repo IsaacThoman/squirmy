@@ -19,7 +19,7 @@ import type { InfoMenu } from './InfoMenuButton';
 import { planNavGroup } from './headerActions';
 import { NavDone, NavGroup, navGroupSlot } from './NavGroup';
 import { CollectionGridRow } from './BrowseControls';
-import { gridLayout } from './gridLayout';
+import { gridLayout, wrapGridScale } from './gridLayout';
 import { useLibraryView } from './libraryView';
 import {
   CollectionCover, contentUnderTitle, EmptyState, gutter, nearEnd, OfflineBadge, pushedNavGap, QueryState, SectionTitle,
@@ -39,7 +39,7 @@ import { ArtworkViewer, viewableArtwork } from './ArtworkViewer';
 import { madeCover } from './madeArt';
 import { artworkTap, type Rect } from './artworkZoom';
 import { useTransitionStarted } from './useSettled';
-import { SpreadSongs, useContentWidth } from './contentWidth';
+import { SpreadSongs, useBrowseFrame, useContentWidth } from './contentWidth';
 import { collectionCover, heroBannerHeight, heroFocus, similarSongColumns, twoColumnWidth } from './regularLayout';
 
 /**
@@ -145,9 +145,8 @@ function DetailPageContent({
   const styles = useStyles();
   const floatingNav = useFloatingNav(pushedNavGap);
   const { contentTop: top } = floatingNav;
-  const { height: windowHeight, fontScale } = useWindowDimensions();
-  // The page's width: the window's (`useContentWidth`).
-  const width = useContentWidth();
+  const { width: windowWidth, height: windowHeight, fontScale } = useWindowDimensions();
+  const { width, margins } = useBrowseFrame();
   // One glass group in the trailing corner; Done alone while a playlist is reordered.
   const navPlan = planNavGroup(nav);
   const tablet = Platform.OS === 'ios' && Platform.isPad;
@@ -158,7 +157,7 @@ function DetailPageContent({
   const inTabBar = floatingNav.inTabBar && actionsWidth <= floatingNav.side - gutter;
   const navTop = inTabBar === floatingNav.inTabBar ? floatingNav.top : top + pushedNavGap;
   const banner = hero && Boolean(item.artwork);
-  const bannerHeight = heroBannerHeight(width, windowHeight);
+  const bannerHeight = heroBannerHeight(windowWidth, windowHeight);
   // What the header keeps clear over the cover for the floating buttons; none when they are in the tab bar's row.
   // Over a banner, how far the page scrolls before the banner's foot reaches the buttons.
   const navSpace = banner ? bannerHeight - top - albumNavSize : inTabBar ? 0 : tablet ? navHeight : albumNavSize;
@@ -219,7 +218,7 @@ function DetailPageContent({
     </ArtworkButton>
   </ZoomTarget>;
   const viewer = viewing && <ArtworkViewer item={item} title={title} subtitle={artist} origin={viewing.origin}
-    originRadius={banner ? 0 : artRadius} originSize={banner ? Math.max(width, bannerHeight) : artSize}
+    originRadius={banner ? 0 : artRadius} originSize={banner ? Math.max(windowWidth, bannerHeight) : artSize}
     onShown={() => setViewing(shown => shown && { ...shown, hidden: true })} onClose={() => setViewing(null)} />;
   // Beside a wide window's cover a playlist's description goes under the title, as Apple Music's does,
   // rather than in lines across the whole window.
@@ -229,7 +228,7 @@ function DetailPageContent({
     wide={Boolean(wideCover)} details={download ? [...details ?? [], download] : details} style={descriptionBeside && styles.metadataOverDescription} />;
   const descriptionBlock = description ? <ExpandableText text={description} lines={descriptionBeside ? 4 : 6} beside={descriptionBeside} /> : null;
   const header = hero ? <>
-    {banner ? <HeroBanner artwork={item.artwork!} dim={Boolean(item.dim)} title={title} width={width} height={bannerHeight} top={top}
+    {banner ? <HeroBanner artwork={item.artwork!} dim={Boolean(item.dim)} title={title} width={windowWidth} height={bannerHeight} top={top}
       scrim={onArtwork ? backdropColors.top : colors.background} scrollOffset={scrollOffset} pictureRef={coverRef} hidden={Boolean(viewing?.hidden)} onPress={viewable ? openViewer : undefined} />
       : <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}
         style={[styles.heroTitle, styles.heroTitleAlone, { marginTop: top + navSpace + 18 }]}>{title}</Text>}
@@ -282,7 +281,7 @@ function DetailPageContent({
     {onArtwork && <ArtworkBackdrop artwork={backdrop} />}
     {songs ? songList : (
       <Animated.ScrollView contentInsetAdjustmentBehavior="never" onScroll={onScroll} onScrollBeginDrag={onScrollBegin} scrollEventThrottle={16}
-        contentContainerStyle={{ paddingBottom: bottomInset }} showsVerticalScrollIndicator={false}>
+        contentContainerStyle={{ paddingBottom: bottomInset, paddingLeft: margins.marginLeft, paddingRight: margins.marginRight }} showsVerticalScrollIndicator={false}>
         {header}
       </Animated.ScrollView>
     )}
@@ -290,7 +289,7 @@ function DetailPageContent({
     {!onArtwork && !nativeEdge && <Animated.View pointerEvents="none" style={[styles.overscrollFill, { backgroundColor: headerColor }, overscrollStyle]} />}
     {!nativeEdge && scrolledEdge}
     {/* No title here: the header's own, an accessibility header, names the page for VoiceOver. */}
-    <View pointerEvents="box-none" style={[styles.nav, tablet && styles.tabletNav, { top: navTop }]}
+    <View pointerEvents="box-none" style={[styles.nav, margins, tablet && styles.tabletNav, { top: navTop }]}
       onLayout={tablet ? event => setNavHeight(event.nativeEvent.layout.height) : undefined}>
       <View pointerEvents="box-none" style={styles.navStart}>{navPlan.done?.cancel
         // Reordering: ✕ leaves it, putting the order back; no Back, which would leave it unclear whether the order is kept.
@@ -333,12 +332,14 @@ function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffs
 }) {
   const styles = useStyles();
   const image = useArtworkImage(artwork, Math.max(width, height));
+  const { margins } = useBrowseFrame();
   const fade = height < width ? wideBannerFade : bannerFade;
   const stretch = useAnimatedStyle(() => {
     const pull = Math.max(0, -scrollOffset.value);
     return { transform: [{ translateY: -pull / 2 }, { scale: (height + pull) / height }] };
   });
-  return <View style={{ width, height }}>
+  // The picture extends under the system controls. Its title stays aligned with the songs.
+  return <View style={{ width, height, marginLeft: -margins.marginLeft }}>
     {/* Under the name, which stays the page's header for VoiceOver. */}
     <ArtworkButton pictureRef={pictureRef} onPress={onPress} disabled={!onPress} accessible={Boolean(onPress)}
       accessibilityRole="imagebutton" accessibilityLabel={`Picture of ${title}`} accessibilityHint="Shows the picture larger" style={StyleSheet.absoluteFill} />
@@ -355,7 +356,7 @@ function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffs
         <LinearGradient colors={[`${scrim}99`, `${scrim}00`]} style={[styles.heroScrim, { height: top + albumNavSize + 40 }]} />
       </MaskedView>
     </Animated.View>
-    <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={2} style={[styles.heroTitle, styles.heroTitleOver]}>{title}</Text>
+    <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={2} style={[styles.heroTitle, styles.heroTitleOver, margins]}>{title}</Text>
   </View>;
 }
 
@@ -387,9 +388,10 @@ export function PageFallback({ query, what, onBack }: { query: Parameters<typeof
   const styles = useStyles();
   const floatingNav = useFloatingNav(pushedNavGap);
   const { contentTop: top } = floatingNav;
+  const { margins } = useBrowseFrame();
   const back = <><BrowseBackButton onPress={onBack} /><OfflineBadge /></>;
   // In the tab bar's row on iPad; above the message everywhere else.
-  return <View style={[styles.page, { paddingTop: top + pushedNavGap }]}>
+  return <View style={[styles.page, margins, { paddingTop: top + pushedNavGap }]}>
     {floatingNav.inTabBar
       ? <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}><View pointerEvents="box-none" style={styles.navStart}>{back}</View></View>
       : <View style={[styles.fallbackNav, styles.navStart]}>{back}</View>}
@@ -515,11 +517,11 @@ export function CollectionGridPage({ title, detail, sections, header, footer, lo
   const list = useAnimatedRef<Animated.FlatList<GridEntry<Collection>>>();
   const scrollOffset = useScrollOffset(list);
   const { fontScale } = useWindowDimensions();
-  const width = useContentWidth();
+  const { width, margins } = useBrowseFrame();
   const collectionDim = useCollectionDim();
   const actionsFor = useCollectionActions();
   // The size chosen in the Library, so its grids and these match.
-  const { columns, tileSize: size, gap } = gridLayout(width, fontScale, useLibraryView().size);
+  const { columns, tileSize: size, gap } = gridLayout(width, wrapGridScale(fontScale), useLibraryView().size);
   const entries = useMemo(() => gridSections(sections.map(section => ({ ...section, items: section.items.map(collectionDim) })), columns),
     [sections, columns, collectionDim]);
   const renderEntry = useCallback(({ item: entry }: { item: GridEntry<Collection> }) => 'heading' in entry
@@ -530,7 +532,7 @@ export function CollectionGridPage({ title, detail, sections, header, footer, lo
     }))} />, [actionsFor, gap, size, styles]);
   // The tiles scroll on under the status bar and the floating back button, as on the other pages.
   const showSkeleton = loading && entries.length === 0;
-  return <View style={styles.page}>
+  return <View style={[styles.page, margins]}>
     <Animated.FlatList ref={list} data={entries} renderItem={renderEntry} keyExtractor={gridEntryKey}
       initialNumToRender={listBatch} maxToRenderPerBatch={listBatch} windowSize={listWindow}
       contentInsetAdjustmentBehavior="never"

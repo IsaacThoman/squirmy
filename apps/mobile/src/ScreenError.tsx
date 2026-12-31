@@ -4,6 +4,7 @@ import { Component, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import { closeSheet } from './closeSheet';
 import { BrowseBackButton } from './library/AlbumButtons';
+import { useBrowseFrame } from './library/contentWidth';
 import { EmptyState, gutter } from './library/shared';
 import { SheetAction, SheetFrame, SheetNote } from './SheetUI';
 import { useFloatingNav } from './tabChrome';
@@ -35,6 +36,7 @@ export function canGoBackInStack(state: { routes: readonly { key: string }[] } |
  */
 export function PageError({ error, retry }: ErrorBoundaryProps) {
   const styles = useStyles();
+  const { margins } = useBrowseFrame();
   const router = useRouter();
   const route = useRoute();
   const floatingNav = useFloatingNav(8);
@@ -43,7 +45,7 @@ export function PageError({ error, retry }: ErrorBoundaryProps) {
   // Read the page's own stack state via `useNavigationState` rather than `navigation.canGoBack()`,
   // which warns during render and walks up to the parent tab navigator on a root tab.
   const back = useNavigationState(state => canGoBackInStack(state, route.key));
-  return <View style={[styles.page, { paddingTop: top + 8 }]}>
+  return <View style={[styles.page, margins, { paddingTop: top + 8 }]}>
     {/* In the tab bar's row on iPad, as on the pages; above the message everywhere else. */}
     {back && <View style={[styles.nav, floatingNav.inTabBar && [styles.inTabBar, { top: floatingNav.top }]]}>
       <BrowseBackButton onPress={() => router.back()} />

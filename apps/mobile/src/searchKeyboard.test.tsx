@@ -99,7 +99,7 @@ vi.mock('./library/MaterialTab', () => ({
   },
   TabSection: ({ title }: { title: string }) => <h2>{title}</h2>,
 }));
-vi.mock('./library/contentWidth', () => ({ useContentWidth: () => 834 }));
+vi.mock('./library/contentWidth', () => ({ useBrowseFrame: () => ({ width: 834, margins: {} }) }));
 vi.mock('./library/useAfter', () => ({ useAfter: (value: boolean) => value }));
 vi.mock('./playback', () => ({
   usePlaybackActions: () => ({ playTracks, restartIfCurrent }),

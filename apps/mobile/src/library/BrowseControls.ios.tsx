@@ -9,7 +9,7 @@ import { BrowseButtonView, GenreGridView, SearchFieldView, SortMenuView, TitleMe
 import { artTone, headingTitle } from '@squirmy/client-core';
 import { useArtworkSources } from '../data/artwork';
 import { useGenrePreviews } from '../data/artworkPreview';
-import { displayFontScale, isAccessibilitySize } from '../fontScale';
+import { displayFontScale } from '../fontScale';
 import { ActionMenu } from '../native/ActionMenu';
 import { findRowAction, rowMenuEntries } from '../native/menuEntries';
 import { Symbol, hitShape, plainButton } from '../native/Controls';
@@ -18,7 +18,7 @@ import type {
   SearchFieldProps, TileActionProps, TitleMenuProps,
 } from './BrowseControls';
 import { collectionLabel } from './collectionLabel';
-import { libraryViewIcons, libraryViewTitles, type LibraryViewOption } from './gridLayout';
+import { largeTextScale, libraryViewIcons, libraryViewTitles, wrapGridScale, type LibraryViewOption } from './gridLayout';
 import { iosTileLines } from './tileLines';
 import { radii, unavailableOpacity, useColors } from '../theme';
 import { onKeyboardDismiss } from '../keyboard';
@@ -242,7 +242,7 @@ function Subtitle({ subtitle, pinned, lines }: { subtitle: string; pinned?: bool
 }
 
 function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, actions, disabled: off, zoom }: TileActionProps & { zoom?: boolean }) {
-  const lines = iosTileLines(isAccessibilitySize(useWindowDimensions().fontScale));
+  const lines = iosTileLines(wrapGridScale(useWindowDimensions().fontScale) >= largeTextScale);
   const button = <Button modifiers={[plainButton, accessibilityLabel(collectionLabel({ title, subtitle, pinned })), disabled(Boolean(off))]} onPress={onPress}>
     <VStack alignment="leading" spacing={tileSpacing} modifiers={[frame({ width: size, alignment: 'leading' }), hitShape]}>
       <HostedCover cover={cover} size={size} zoom={zoom} dim={dim} />

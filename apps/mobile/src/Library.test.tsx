@@ -356,6 +356,15 @@ describe('Library navigation', () => {
     expect(screen.queryByText('Tides elsewhere')).toBeNull();
   });
 
+  it('keeps Find above playlist folders when the keyboard opens on iOS', () => {
+    folders = Array.from({ length: 7 }, (_, i) => ({ id: String(i), name: `Folder ${i}` }));
+    render(<LibraryScreen link={() => '/'} onOpen={vi.fn()} onTrackMenu={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Playlists' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Search library' }));
+    const firstFolder = screen.getByRole('button', { name: 'Open folder Folder 0' });
+    expect(screen.getByRole('textbox').compareDocumentPosition(firstFolder) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('opens Find above the folders and handles Back from search, then the folder, then the tab', () => {
     android = true;
     folders = [{ id: 'f', name: 'Evenings' }];

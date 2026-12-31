@@ -20,10 +20,13 @@ const recentTileMin = 100;
  */
 export function recentGrid(width: number, fontScale: number): { columns: number; size: number; gap: number; limit: number } {
   const room = width - gutter * 2;
-  const fit = wrapGridScale(fontScale) >= largeTextScale ? 2 : Math.max(3, Math.floor((room + tileGap) / (recentTileWidth + tileGap)));
+  const large = wrapGridScale(fontScale) >= largeTextScale;
+  // At larger sizes allow room for two lines, even when a fold adds more columns.
+  const target = large ? 180 : recentTileWidth;
+  const fit = Math.max(large ? 2 : 3, Math.floor((room + tileGap) / (target + tileGap)));
   const rows = fit * 2 <= recentLimit ? 2 : 1;
   const sized = (count: number) => Math.floor((room - tileGap * (count - 1)) / count);
-  const columns = rows === 1 && (fit > recentLimit || sized(recentLimit) >= recentTileMin) ? recentLimit : fit;
+  const columns = rows === 1 && !large && sized(recentLimit) >= recentTileMin ? recentLimit : Math.min(fit, recentLimit);
   const size = sized(columns);
   // As in gridLayout, put the remainder between whole-point tiles so the last one ends on the gutter.
   const gap = (room - columns * size) / (columns - 1);
