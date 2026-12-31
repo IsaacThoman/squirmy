@@ -1089,12 +1089,14 @@ struct HTTPPerformanceTests {
     #expect(!socket.lastFailureWasOffline)
 
     // Stopping inside a pending ack callback during disconnect must not schedule a stray retry.
+    // Wait for the command POST to start and cancel so URLProtocol cannot record it after stop.
     socket.request("cmd", true, timeoutMs: 5000) { _ in
       socket.stop()
     }
+    let cmdPost = try await http.request(1, method: "POST")
     let heldPoll = try await http.request(3)
     heldPoll.fail(URLError(.networkConnectionLost))
-    try await waitUntil { socket.status == .stopped }
+    try await waitUntil { socket.status == .stopped && cmdPost.stopped }
     let countAfterStop = http.requestCount
     await clock.advance(30_000)
     #expect(socket.status == .stopped)
