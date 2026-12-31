@@ -156,18 +156,24 @@ type Candidate = { trackId: string; albumId: string | null; title: string; key: 
 
 /**
  * The key of a song whichever edition its title names: "Low Tide - Remastered 2009" is "Low Tide".
- * A clean edit is a different recording, so it stays apart, as live takes and remixes do.
+ * A clean edit is a different recording, so it stays apart, as live takes and remixes do, while
+ * still matching across remasters ("Low Tide (Clean) - 2011 Remaster" matches "Low Tide (Clean)").
  */
+function songBaseKey(artistKey: string, title: string) {
+  return `${artistKey}|${matchKey(editionFreeTitle(title))}`
+}
+
 function songKey(artistKey: string, title: string) {
   const plain = editionFreeTitle(title)
   const edited = /\b(clean|edited)\b/i.test(title.slice(plain.length))
-  return `${artistKey}|${matchKey(edited ? title : plain)}`
+  return `${artistKey}|${matchKey(plain)}${edited ? '|clean' : ''}`
 }
 
 async function matchEntries(entries: Entry[]) {
   const keyFor = (entry: Entry) => entry.artist && entry.title ? songKey(matchKey(entry.artist), entry.title) : ''
+  const baseKeyFor = (entry: Entry) => entry.artist && entry.title ? songBaseKey(matchKey(entry.artist), entry.title) : ''
   const pathsFor = (entry: Entry) => (entry.paths ?? []).flatMap((path) => libraryPath(path) ?? [])
-  const keys = [...new Set(entries.map(keyFor).filter((key) => key && !key.startsWith('|') && !key.endsWith('|')))]
+  const keys = [...new Set(entries.map(baseKeyFor).filter((key) => key && !key.startsWith('|') && !key.endsWith('|')))]
   const paths = [...new Set(entries.flatMap(pathsFor))]
   const relative = paths.filter((path) => !path.startsWith('/'))
   const absolute = paths.filter((path) => path.startsWith('/'))

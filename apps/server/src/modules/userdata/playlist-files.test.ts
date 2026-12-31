@@ -60,7 +60,9 @@ describe('playlist files', () => {
       }
       return album.tracks.map((track) => track.recordingId)
     }
-    const [lowTide, ropes, both, bothRemaster] = await own('Harbour', ['Low Tide', 'Ropes - 2011 Remaster', 'Two Bells', 'Two Bells - Remastered 2009'])
+    const [lowTide, ropes, both, bothRemaster, cleanSong] = await own('Harbour', [
+      'Low Tide', 'Ropes - 2011 Remaster', 'Two Bells', 'Two Bells - Remastered 2009', 'Clear Sky (Clean)',
+    ])
     // Another song of one name on a compilation: the album in the file decides.
     const [compiled] = await own('Collected', ['Low Tide'])
     // The catalog lists the remaster too, without a file.
@@ -74,11 +76,12 @@ describe('playlist files', () => {
       'Ropes - Remastered 2009,Mara Finch,',
       'Two Bells,Mara Finch,',
       'Two Bells - Remastered 2009,Mara Finch,',
+      'Clear Sky (Clean) - 2011 Remaster,Mara Finch,',
     ].join('\n')
     const result = await importPlaylist(user.id, 'Editions.csv', new TextEncoder().encode(csv))
     expect(result.unmatched).toEqual([])
     const detail = await getPlaylist(user.id, result.playlist.id)
-    expect(detail.items.map((item) => item.track.id)).toEqual([lowTide, compiled, ropes, ropes, both, bothRemaster])
+    expect(detail.items.map((item) => item.track.id)).toEqual([lowTide, compiled, ropes, ropes, both, bothRemaster, cleanSong])
   })
 
   it('matches a remastered label beside a path, and keeps other versions of a song apart', async () => {
