@@ -41,7 +41,7 @@ struct RootMenu: View {
         }
         .accessibilityIdentifier("root-downloads")
       }
-      if let remote = remoteDevice, let current = currentEntry {
+      if let remote = remoteDevice, let current = currentEntry, app.connection == .online, app.disconnectedOutput == nil {
         Button { navigator.openPlayer() } label: { ElsewhereRow(device: remote, entry: current) }
           .accessibilityIdentifier("root-elsewhere")
       }
@@ -58,8 +58,10 @@ struct RootMenu: View {
     .onChange(of: [app.currentEntryId, app.currentTrackId], initial: true) { currentEntry = app.snapshot.session.current }
     .onDisappear { placed = true }
     .onScrollPhaseChange { _, phase in
-      if phase == .interacting || phase == .tracking { placed = true }
-      if phase != .idle { app.userInteracted() }
+      if phase == .interacting || phase == .tracking {
+        placed = true
+        app.userInteracted()
+      }
     }
     // Made just after the onboarding's stack left, the bar's large title arrives after the list's
     // first layout and the list keeps its offset: it opens scrolled, the title collapsed under
@@ -103,7 +105,7 @@ private struct ElsewhereRow: View {
 
   var body: some View {
     let summary = app.summary(of: entry)
-    let playing = app.isSessionPlaying
+    let playing = app.playingNow
     let stacked = typeSize.isAccessibilitySize && ScreenSize.isSmallOrRegular
     let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
     layout {
@@ -133,7 +135,7 @@ private struct RootFooter: View {
     VStack(spacing: 6) {
       WormMark(size: 26)
       if let account = app.account {
-        Text("\(app.user?.displayName ?? (account.displayName.isEmpty ? account.username : account.displayName)) · \(account.serverURL.host() ?? account.serverURL.absoluteString)")
+        Text("\(app.user?.name ?? (account.displayName.isEmpty ? account.username : account.displayName)) · \(account.serverURL.host() ?? account.serverURL.absoluteString)")
           .font(.caption2)
           .foregroundStyle(Theme.quiet)
           .multilineTextAlignment(.center)

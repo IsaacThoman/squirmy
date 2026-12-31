@@ -1,4 +1,4 @@
-import { createContext, createElement, useContext, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, createElement, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { AccessibilityInfo, Platform, useColorScheme } from 'react-native';
 import { artworkText } from '@squirmy/client-core';
 import { useAccentColor } from './accentColor';
@@ -208,7 +208,7 @@ export const useAccessibilityLook: () => Accessibility = phone
 
 /**
  * Android's Material palettes (`MaterialThemeProvider`, src/material): the wallpaper's scheme, or the
- * brand's, or a cover's, in the keys below. iOS never provides one and keeps the palettes above.
+ * brand's, or a cover's, in the keys below. iOS uses a local override for solid collection pages.
  */
 export const PaletteOverride = createContext<Palettes | null>(null);
 
@@ -262,6 +262,18 @@ function usePalettes(): Palettes {
   const accent = useAccentColor();
   const background = useContext(AppBackground);
   return useContext(PaletteOverride) ?? palettesFor(high, reduceTransparency, accent, background);
+}
+
+/** Keep the pale accent of the playing indicator on dark solid pages, including custom
+ * backgrounds where nowPlaying has already been adjusted for contrast. */
+export function solidCollectionPalettes(palettes: Palettes): Palettes {
+  return { ...palettes, dark: { ...palettes.dark, liked: palettes.dark.nowPlaying } };
+}
+
+export function SolidCollectionSurface({ children }: { children: ReactNode }) {
+  const palettes = usePalettes();
+  const value = useMemo(() => solidCollectionPalettes(palettes), [palettes]);
+  return createElement(PaletteOverride.Provider, { value }, children);
 }
 
 export function useColors(): Palette {

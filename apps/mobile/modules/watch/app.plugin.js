@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { addCopyPhase, addGroup, addTarget, findTarget, settingsByConfiguration, syncConfigurations } = require('../apple-target');
+const { addCopyPhase, addGroup, addTarget, findTarget, pruneFileReferences, settingsByConfiguration, syncConfigurations, syncGroup, syncPhaseFiles, unquote } = require('../apple-target');
 const plist = require('@expo/plist').default;
 const { IOSConfig, withInfoPlist, withXcodeProject } = require('expo/config-plugins');
 
@@ -67,9 +67,15 @@ module.exports = (config, { enabled = true, widgets = true } = {}) => {
     // The copied files may no longer contain entitlements after the widgets flag changes.
     if (existing.length) {
       if (existing.length !== targets.length) throw new Error('Run prebuild with --clean to update the watch targets.');
+      const { references, staleRefs } = syncGroup(project, folder, [...files.values()].flat());
       for (const target of targets) {
-        syncConfigurations(project, project.pbxTargetByName(target.name), settingsFor(target), { removeIfMissing: ['CODE_SIGN_ENTITLEMENTS'] });
+        const found = findTarget(project, target.name);
+        if (!found) throw new Error(`Could not find the ${target.name} target.`);
+        syncConfigurations(project, found.target, settingsFor(target), { removeIfMissing: ['CODE_SIGN_ENTITLEMENTS', 'DEVELOPMENT_TEAM'] });
+        const sources = target.spec.sources.flatMap(source => files.get(sourcePath(source)));
+        syncPhaseFiles(project, references, sources, buildPhasesFor(project, found.target));
       }
+      pruneFileReferences(project, staleRefs);
       return mod;
     }
     const group = addGroup(project, folder, [...files.values()].flat());
@@ -218,12 +224,26 @@ function writeEntitlements(targets, projectRoot, destination, naming, widgets) {
     const properties = { ...fs.existsSync(source) ? plist.parse(fs.readFileSync(source, 'utf8')) : {}, ...declared?.properties ?? {} };
     const entitlements = renameValues(properties, naming.rename);
     if (!widgets) delete entitlements[groupEntitlement];
-    if (!Object.keys(entitlements).length) continue;
-    fs.mkdirSync(path.dirname(path.join(destination, file)), { recursive: true });
-    fs.writeFileSync(path.join(destination, file), plist.build(entitlements));
+    const targetPath = path.join(destination, file);
+    if (!Object.keys(entitlements).length) {
+      fs.rmSync(targetPath, { force: true });
+      continue;
+    }
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, plist.build(entitlements));
     written.set(target.name, `${folder}/${file}`);
   }
   return written;
+}
+
+function buildPhasesFor(project, target) {
+  const objects = project.hash.project.objects;
+  const phases = {};
+  for (const { value } of target.buildPhases ?? []) {
+    if (objects.PBXSourcesBuildPhase?.[value]) phases.Sources = objects.PBXSourcesBuildPhase[value];
+    else if (objects.PBXResourcesBuildPhase?.[value]) phases.Resources = objects.PBXResourcesBuildPhase[value];
+  }
+  return phases;
 }
 
 /** The project's and the target's settings from the spec, then what follows the phone app, per configuration. */
@@ -236,7 +256,11 @@ function configurationsFor(spec, target, { mod, appSettings, naming, entitlement
     delete from.CODE_SIGN_ENTITLEMENTS;
     const settings = Object.fromEntries(Object.entries(from).map(([key, value]) => [key, typeof value === 'string' ? naming.rename(value) : value]));
     for (const key of ['INFOPLIST_FILE']) if (settings[key]) settings[key] = `${folder}/${settings[key]}`;
-    if (settings.INFOPLIST_KEY_CFBundleDisplayName) settings.INFOPLIST_KEY_CFBundleDisplayName = mod.name;
+    if (settings.INFOPLIST_KEY_CFBundleDisplayName) {
+      settings.INFOPLIST_KEY_CFBundleDisplayName = mod.ios?.infoPlist?.CFBundleDisplayName ?? mod.name;
+    }
+    const marketingVersion = mod.version || unquote(app.MARKETING_VERSION);
+    const buildNumber = mod.ios?.buildNumber ?? (unquote(app.CURRENT_PROJECT_VERSION) || '1');
     configurations[name] = {
       ...settings,
       PRODUCT_NAME: '$(TARGET_NAME)',
@@ -244,13 +268,13 @@ function configurationsFor(spec, target, { mod, appSettings, naming, entitlement
       SUPPORTED_PLATFORMS: 'watchos watchsimulator',
       TARGETED_DEVICE_FAMILY: '4',
       WATCHOS_DEPLOYMENT_TARGET: spec.options?.deploymentTarget?.watchOS ?? settings.WATCHOS_DEPLOYMENT_TARGET,
-      MARKETING_VERSION: mod.version,
-      CURRENT_PROJECT_VERSION: mod.ios.buildNumber ?? '1',
+      MARKETING_VERSION: marketingVersion,
+      CURRENT_PROJECT_VERSION: buildNumber,
       CODE_SIGN_STYLE: settings.CODE_SIGN_STYLE ?? 'Automatic',
       // Installed inside the phone app, never on its own.
       SKIP_INSTALL: 'YES',
       LD_RUNPATH_SEARCH_PATHS: extension ? '$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks' : '$(inherited) @executable_path/Frameworks',
-      SWIFT_ACTIVE_COMPILATION_CONDITIONS: [debug && 'DEBUG', settings.SWIFT_ACTIVE_COMPILATION_CONDITIONS].filter(Boolean).join(' ') || '$(inherited)',
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: ['$(inherited)', debug && 'DEBUG', settings.SWIFT_ACTIVE_COMPILATION_CONDITIONS].filter(Boolean).join(' '),
       SWIFT_OPTIMIZATION_LEVEL: debug ? '-Onone' : '-O',
       SWIFT_COMPILATION_MODE: debug ? 'singlefile' : 'wholemodule',
       ENABLE_TESTABILITY: debug ? 'YES' : 'NO',

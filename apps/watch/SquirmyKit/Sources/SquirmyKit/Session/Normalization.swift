@@ -39,13 +39,14 @@ public func appliedGain(_ mode: NormalizationMode, _ normalization: Normalizatio
   let whole = (gainDb: normalization.albumGainDb, peak: normalization.albumPeak, source: "album")
   let (preferred, fallback) = album ? (whole, track) : (track, whole)
   let chosen = preferred.gainDb != nil ? preferred : fallback
-  guard let gainDb = chosen.gainDb else { return AppliedGain(gain: 1, applied: nil) }
+  guard let gainDb = chosen.gainDb, gainDb.isFinite, context.targetLufs.isFinite else { return AppliedGain(gain: 1, applied: nil) }
   var gain = pow(10, (gainDb + context.targetLufs - referenceLufs) / 20)
   if !context.limiter {
-    if let peak = chosen.peak, peak > 0 { gain = min(gain, 1 / peak) }
+    if let peak = chosen.peak, peak.isFinite, peak > 0 { gain = min(gain, 1 / peak) }
     else if chosen.source == "track" && normalization.estimated == true { gain = min(gain, 1) }
   }
   if !context.canBoost { gain = min(gain, 1) }
+  guard gain.isFinite, gain >= 0 else { return AppliedGain(gain: 1, applied: nil) }
   return AppliedGain(gain: gain, applied: chosen.source)
 }
 
@@ -63,7 +64,12 @@ public func signalReport(entryId: String, descriptor: PlaybackDescriptor, mode: 
       channels: descriptor.transcoded ? (descriptor.source.channels == 1 ? 1 : 2) : descriptor.source.channels,
       reason: descriptor.transcoded ? descriptor.transcodeReason : nil, local: local
     ),
-    normalization: .init(mode: mode, applied: applied, gainDb: applied != nil ? tenths(20 * log10(gain.gain)) : nil, targetLufs: applied != nil ? targetLufs : nil),
+    normalization: .init(
+      mode: mode,
+      applied: applied,
+      gainDb: applied != nil && gain.gain.isFinite && gain.gain > 0 ? tenths(20 * log10(gain.gain)) : nil,
+      targetLufs: applied != nil && targetLufs.isFinite ? targetLufs : nil
+    ),
     deviceId: nil
   )
 }

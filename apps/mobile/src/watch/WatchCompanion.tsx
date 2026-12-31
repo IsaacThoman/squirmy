@@ -65,13 +65,26 @@ function Companion({ native }: { native: Native }) {
   useEffect(() => waiters.notify());
 
   useEffect(() => {
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const releases = new Set<() => void>();
     const wake = async () => {
       const release = holdOpen();
+      releases.add(release);
       const online = await waiters.until(() => live.current.runtime !== null && live.current.connection === 'online', connectWaitMs);
+      if (!online) {
+        releases.delete(release);
+        release();
+        return null;
+      }
       // Held a little longer: the watch transfers playback here next.
-      setTimeout(release, awakeMs);
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        releases.delete(release);
+        release();
+      }, awakeMs);
+      timers.add(timer);
       const device = live.current.device ?? await clientDevice();
-      return online ? { deviceId: device.id, name: device.name } : null;
+      return { deviceId: device.id, name: device.name };
     };
     const subscription = native.addListener('onRequest', ({ id, message }) => {
       void answerWatch(message, {
@@ -86,6 +99,10 @@ function Companion({ native }: { native: Native }) {
     return () => {
       native.setListening(false);
       subscription.remove();
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      for (const release of releases) release();
+      releases.clear();
     };
   }, [holdOpen, native, waiters]);
 

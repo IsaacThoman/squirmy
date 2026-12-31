@@ -15,7 +15,16 @@ struct SquirmyWatchApp: App {
     .onChange(of: scenePhase) { _, phase in
       switch phase {
       case .active: app.becameActive()
-      case .background: Task { await app.enteredBackground() }
+      case .background:
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "Save session") { expired in
+          guard !expired else { return }
+          let semaphore = DispatchSemaphore(value: 0)
+          Task { @MainActor in
+            await app.enteredBackground()
+            semaphore.signal()
+          }
+          _ = semaphore.wait(timeout: .now() + .seconds(5))
+        }
       default: break
       }
     }

@@ -70,29 +70,35 @@ enum Route: Hashable, Sendable {
   }
 
   var url: URL {
-    let path: String = switch self {
-    case .home: "home"
-    case .library: "library"
-    case .search(let query): query.map { "search?q=\($0.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")" } ?? "search"
-    case .downloads: "downloads"
-    case .settings: "settings"
-    case .nowPlaying: "now-playing"
-    case .queue: "queue"
-    case .devices: "devices"
-    case .lyrics: "lyrics"
-    case .likedSongs: "liked"
-    case .playlists: "playlists"
-    case .artists: "artists"
-    case .albums: "albums"
-    case .songs: "songs"
-    case .album(let id): "album/\(id)"
-    case .artist(let id): "artist/\(id)"
-    case .playlist(let id): "playlist/\(id)"
-    case .mix(let id): "mix/\(id)"
-    case .signIn: "sign-in"
-    case .browse(let route): route.path
+    var components = URLComponents()
+    components.scheme = "squirmy-watch"
+    switch self {
+    case .home: components.host = "home"
+    case .library: components.host = "library"
+    case .search(let query):
+      components.host = "search"
+      if let query { components.queryItems = [URLQueryItem(name: "q", value: query)] }
+    case .downloads: components.host = "downloads"
+    case .settings: components.host = "settings"
+    case .nowPlaying: components.host = "now-playing"
+    case .queue: components.host = "queue"
+    case .devices: components.host = "devices"
+    case .lyrics: components.host = "lyrics"
+    case .likedSongs: components.host = "liked"
+    case .playlists: components.host = "playlists"
+    case .artists: components.host = "artists"
+    case .albums: components.host = "albums"
+    case .songs: components.host = "songs"
+    case .album(let id): components.host = "album"; components.path = "/\(id)"
+    case .artist(let id): components.host = "artist"; components.path = "/\(id)"
+    case .playlist(let id): components.host = "playlist"; components.path = "/\(id)"
+    case .mix(let id): components.host = "mix"; components.path = "/\(id)"
+    case .signIn: components.host = "sign-in"
+    case .browse(let route):
+      if let parsed = URL(string: "squirmy-watch://\(route.path)") { return parsed }
+      components.host = "home"
     }
-    return URL(string: "squirmy-watch://\(path)")!
+    return components.url ?? URL(string: "squirmy-watch://home")!
   }
 }
 

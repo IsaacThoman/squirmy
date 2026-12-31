@@ -1,34 +1,193 @@
 import Foundation
+import Synchronization
+
+/**
+ * Reports whether completed HTTP network transactions used the cellular radio.
+ * On watchOS (Apple TN3135), `NWPathMonitor` stays `.unsatisfied` outside active audio
+ * sessions and cannot see the companion iPhone proxy, whereas `URLSessionTaskTransactionMetrics`
+ * reports the real interface taken by each request.
+ */
+public final class NetworkMetricsDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+  private let onCellular: @Sendable (Bool) -> Void
+
+  public init(onCellular: @escaping @Sendable (Bool) -> Void) {
+    self.onCellular = onCellular
+  }
+
+  public func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+    guard let metric = metrics.transactionMetrics.last(where: { $0.resourceFetchType == .networkLoad && $0.response != nil }) else {
+      return
+    }
+    onCellular(metric.isCellular)
+  }
+}
 
 /**
  * The native API over HTTP: sends an `Endpoint` with the account's token and decodes its
  * answer, or throws an `APIError` with the server's code. Safe to use from any task.
  */
 public final class APIClient: Sendable {
+  private final class RequestGate: Sendable {
+    private let continuation: Mutex<CheckedContinuation<(Data, URLResponse), any Error>?>
+
+    init(_ continuation: CheckedContinuation<(Data, URLResponse), any Error>) {
+      self.continuation = Mutex(continuation)
+    }
+
+    func resume(returning value: (Data, URLResponse)) {
+      let pending = continuation.withLock { slot in
+        let current = slot
+        slot = nil
+        return current
+      }
+      pending?.resume(returning: value)
+    }
+
+    func resume(throwing error: any Error) {
+      let pending = continuation.withLock { slot in
+        let current = slot
+        slot = nil
+        return current
+      }
+      pending?.resume(throwing: error)
+    }
+  }
+
+  private struct ActiveRequest: Sendable {
+    var task: URLSessionDataTask
+    var gate: RequestGate
+  }
+
+  private struct RequestState: Sendable {
+    var closed = false
+    var activeTasks: [UUID: ActiveRequest] = [:]
+  }
+
   /// The server root (`https://music.example.com`), without `/api/v1`.
   public let baseURL: URL
   private let token: @Sendable () -> String?
   private let session: URLSession
+  private let ownsSession: Bool
   private let onUnauthorized: @Sendable () -> Void
   private let client: String
+  private let state = Mutex(RequestState())
 
-  public init(baseURL: URL, token: @escaping @Sendable () -> String?, session: URLSession = APIClient.defaultSession, client: String = "watch", onUnauthorized: @escaping @Sendable () -> Void = {}) {
+  public init(
+    baseURL: URL,
+    token: @escaping @Sendable () -> String?,
+    session: URLSession = APIClient.defaultSession,
+    ownsSession: Bool = false,
+    client: String = "watch",
+    onUnauthorized: @escaping @Sendable () -> Void = {}
+  ) {
     self.baseURL = baseURL
     self.token = token
     self.session = session
+    // Other clients still use the shared session for sign-in and logout.
+    self.ownsSession = ownsSession && session !== Self.defaultSession
     self.client = client
     self.onUnauthorized = onUnauthorized
   }
 
-  public static let defaultSession: URLSession = {
+  deinit {
+    // Invalidate an owned URLSession only once no APIClient reference remains anywhere, so a
+    // lingering request can never hit an invalidated session (which throws NSGenericException).
+    if ownsSession { session.invalidateAndCancel() }
+  }
+
+  /**
+   * Stops accepting new requests and cancels every in-flight request started through this client.
+   * Any owned `URLSession` is invalidated in `deinit` once no caller can still reach it.
+   */
+  public func cancelAll() {
+    let active = state.withLock { state -> [ActiveRequest] in
+      state.closed = true
+      let current = Array(state.activeTasks.values)
+      state.activeTasks.removeAll()
+      return current
+    }
+    for request in active {
+      request.task.cancel()
+      request.gate.resume(throwing: APIError.cancelled)
+    }
+  }
+
+  /**
+   * Returns a client for revoking only the departing account's session over an independent
+   * `URLSession`, snapshotting the current token and dropping `onUnauthorized`. Returns `nil`
+   * when there is no token to revoke.
+   */
+  public func logoutClient(session: URLSession = APIClient.defaultSession) -> APIClient? {
+    guard let snapshotToken = token(), !snapshotToken.isEmpty else { return nil }
+    return APIClient(baseURL: baseURL, token: { snapshotToken }, session: session, client: client)
+  }
+
+  private var isClosed: Bool { state.withLock { $0.closed } }
+
+  private func finishTask(_ id: UUID) {
+    _ = state.withLock { $0.activeTasks.removeValue(forKey: id) }
+  }
+
+  private func cancelTask(_ id: UUID) {
+    let active = state.withLock { $0.activeTasks.removeValue(forKey: id) }
+    active?.task.cancel()
+    active?.gate.resume(throwing: APIError.cancelled)
+  }
+
+  private func perform(_ request: URLRequest) async throws -> (Data, URLResponse) {
+    let id = UUID()
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        let gate = RequestGate(continuation)
+        withExtendedLifetime(self) {
+          let shouldStart = state.withLock { state -> Bool in
+            !state.closed && !Task.isCancelled
+          }
+          guard shouldStart else {
+            gate.resume(throwing: APIError.cancelled)
+            return
+          }
+          let task = session.dataTask(with: request) { [weak self] data, response, error in
+            self?.finishTask(id)
+            if let error {
+              gate.resume(throwing: error)
+            } else if let response {
+              gate.resume(returning: (data ?? Data(), response))
+            } else {
+              gate.resume(throwing: APIError.network())
+            }
+          }
+          let registered = state.withLock { state -> Bool in
+            guard !state.closed, !Task.isCancelled else { return false }
+            state.activeTasks[id] = ActiveRequest(task: task, gate: gate)
+            return true
+          }
+          guard registered else {
+            task.cancel()
+            gate.resume(throwing: APIError.cancelled)
+            return
+          }
+          task.resume()
+        }
+      }
+    } onCancel: {
+      cancelTask(id)
+    }
+  }
+
+  public static func makeSession(onCellular: (@Sendable (Bool) -> Void)? = nil) -> URLSession {
     let configuration = URLSessionConfiguration.default
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
     configuration.urlCache = nil
     configuration.timeoutIntervalForRequest = 30
+    configuration.timeoutIntervalForResource = 120
     configuration.waitsForConnectivity = false
-    return URLSession(configuration: configuration)
-  }()
+    let delegate = onCellular.map(NetworkMetricsDelegate.init(onCellular:))
+    return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+  }
+
+  public static let defaultSession: URLSession = makeSession()
 
   /// Sends the request and decodes the answer.
   public func call<T>(_ endpoint: Endpoint<T>) async throws -> T {
@@ -48,6 +207,7 @@ public final class APIClient: Sendable {
   }
 
   func response<T>(_ endpoint: Endpoint<T>, ifNoneMatch etag: String?) async throws -> Response {
+    guard !isClosed else { throw APIError.cancelled }
     let token = self.token()
     var request = URLRequest(url: url(endpoint))
     request.httpMethod = endpoint.method
@@ -63,16 +223,18 @@ public final class APIClient: Sendable {
     let data: Data
     let response: URLResponse
     do {
-      (data, response) = try await session.data(for: request)
+      (data, response) = try await perform(request)
     } catch {
       throw error.asAPIError
     }
+    guard !isClosed else { throw APIError.cancelled }
     guard let http = response as? HTTPURLResponse else { throw APIError.network() }
-    let validator = http.value(forHTTPHeaderField: "ETag")
+    let rawValidator = http.value(forHTTPHeaderField: "ETag")
+    let validator = rawValidator?.isEmpty == false ? rawValidator : nil
     if http.statusCode == 304, etag != nil { return Response(data: data, etag: validator ?? etag, notModified: true) }
     guard (200..<300).contains(http.statusCode) else {
       let error = Self.error(status: http.statusCode, data: data)
-      if token != nil && error.isUnauthorized { onUnauthorized() }
+      if token != nil && error.isUnauthorized && !isClosed { onUnauthorized() }
       throw error
     }
     return Response(data: data, etag: validator, notModified: false)
@@ -92,13 +254,14 @@ public final class APIClient: Sendable {
   }
 
   public func url<T>(_ endpoint: Endpoint<T>) -> URL {
-    var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
-    let root = components.percentEncodedPath.hasSuffix("/") ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
+    guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return baseURL }
+    var root = components.percentEncodedPath
+    while root.hasSuffix("/") { root.removeLast() }
     components.percentEncodedPath = root + "/api/v1" + endpoint.path
     components.queryItems = endpoint.query.isEmpty ? nil : endpoint.query
     // `+` is a space to the server's query parser.
     components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-    return components.url!
+    return components.url ?? baseURL
   }
 
   /// `/api/v1/art/:id/:size.jpg` for the smallest rendition at least `pixels` wide. Needs no token.
@@ -133,9 +296,13 @@ public final class APIClient: Sendable {
 public func makeArtworkURL(base: URL, _ artwork: Artwork?, pixels: Int) -> URL? {
   guard let artwork else { return nil }
   let size = artSizes.first { $0 >= pixels } ?? artSizes.last!
-  var root = base.absoluteString
-  if root.hasSuffix("/") { root.removeLast() }
-  return URL(string: "\(root)/api/v1/art/\(segment(artwork.id))/\(size).jpg")
+  guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+  var root = components.percentEncodedPath
+  while root.hasSuffix("/") { root.removeLast() }
+  components.percentEncodedPath = "\(root)/api/v1/art/\(segment(artwork.id))/\(size).jpg"
+  components.query = nil
+  components.fragment = nil
+  return components.url
 }
 
 extension APIError {

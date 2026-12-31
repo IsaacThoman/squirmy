@@ -60,7 +60,8 @@ export function pendingDownloadActions(watch: WatchState | null, accountKey: str
   const actions = new Map<string, 'add' | 'remove'>();
   for (const item of watch?.deliveries ?? []) {
     if (item.accountKey !== accountKey || item.t === 'signOut' || !['queued', 'unconfirmed', 'held'].includes(item.state)) continue;
-    actions.set(watchKey(item), item.t === 'download.add' ? 'add' : 'remove');
+    const key = watchKey(item);
+    if (!actions.has(key)) actions.set(key, item.t === 'download.add' ? 'add' : 'remove');
   }
   return actions;
 }

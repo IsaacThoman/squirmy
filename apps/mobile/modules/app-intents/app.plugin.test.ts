@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -23,10 +23,10 @@ function fixture() {
   const delegate = path.join(projectRoot, 'ios/HelloWorld/AppDelegate.swift');
   const project = path.join(projectRoot, 'ios/HelloWorld.xcodeproj/project.pbxproj');
   const read = () => readFileSync(delegate, 'utf8');
-  const prebuild = async (enabled: boolean, siri: boolean, watchWidgets = false) => {
+  const prebuild = async (enabled: boolean, siri: boolean, watchWidgets = false, widgets = false) => {
     // Expo runs these mods in reverse order. Keep the same registration order as app.config.js.
     let config = intents({ name: 'HelloWorld', slug: 'test', version: '1.0', ios: { bundleIdentifier: 'org.example.music' } },
-      { widgets: false, siri: siri || enabled });
+      { widgets, siri: siri || enabled });
     config = carPlay(config, { enabled });
     config = watch(config, { enabled: true, widgets: watchWidgets });
     await evalModsAsync(BaseMods.withIosBaseMods(config), { projectRoot, platforms: ['ios'] });
@@ -38,7 +38,8 @@ function fixture() {
     parsed.getFirstProject().firstProject.targets.reverse();
     writeFileSync(project, parsed.writeSync());
   };
-  return { read, delegate, prebuild, putWatchFirst, clean: () => rmSync(root, { recursive: true, force: true }) };
+  const assets = path.join(projectRoot, 'ios/SquirmyWidgets/Assets.xcassets');
+  return { read, assets, delegate, prebuild, putWatchFirst, clean: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 it('generates a single SiriKit router and upgrades the former CarPlay-only delegate in place', async () => {
@@ -75,6 +76,27 @@ it('keeps both watch targets’ signing settings in sync when their App Group ch
     expect((await prebuild(true, true, true)).match(signing)).toHaveLength(4);
     expect(await prebuild(false, true, false)).not.toMatch(signing);
     expect((await prebuild(true, true, true)).match(signing)).toHaveLength(4);
+  } finally {
+    clean();
+  }
+});
+
+it('gives the widget extension the worm beside its accent colour', async () => {
+  const { prebuild, assets, clean } = fixture();
+  try {
+    expect(await prebuild(false, false, false, true)).toContain('Assets.xcassets in Resources');
+    // Every picture the widgets name is in the catalog, and in the file its entry names.
+    const widgets = fileURLToPath(new URL('./widgets/', import.meta.url));
+    const swift = readdirSync(widgets).filter(name => name.endsWith('.swift')).map(name => readFileSync(path.join(widgets, name), 'utf8')).join('\n');
+    const named = [...new Set([...swift.matchAll(/"(Worm\w*)"/g)].map(match => match[1]!))];
+    expect(named.length).toBeGreaterThan(0);
+    for (const name of named) {
+      const set = path.join(assets, `${name}.imageset`);
+      const { images } = JSON.parse(readFileSync(path.join(set, 'Contents.json'), 'utf8')) as { images: { filename: string }[] };
+      for (const { filename } of images) expect(existsSync(path.join(set, filename))).toBe(true);
+    }
+    expect(existsSync(path.join(assets, 'AccentColor.colorset/Contents.json'))).toBe(true);
+    expect(existsSync(path.join(assets, 'Contents.json'))).toBe(true);
   } finally {
     clean();
   }

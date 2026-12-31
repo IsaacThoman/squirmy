@@ -1,6 +1,9 @@
 import Foundation
+import OSLog
 import Security
 import WatchKit
+
+private let accountLog = Logger(subsystem: "com.isaacthoman.squirmy.watch", category: "Account")
 
 /// The account the watch is signed in to. The token is in the Keychain, never here.
 struct Account: Codable, Sendable, Hashable {
@@ -57,18 +60,34 @@ struct DeviceIdentity {
 /// Saves the signed-in account in UserDefaults and its token in the Keychain.
 @MainActor
 final class AccountStore {
+  enum LoadResult {
+    case loaded(account: Account, token: String)
+    case signedOut
+    /// The watch launched before first unlock and the Keychain item cannot be read yet.
+    case locked
+  }
+
   private let defaults = UserDefaults.standard
   private let keychain = Keychain(service: "com.isaacthoman.squirmy.watch.session")
 
-  func load() -> (account: Account, token: String)? {
-    guard let data = defaults.data(forKey: "account"), let account = try? JSONDecoder().decode(Account.self, from: data), let token = keychain.read(account.key) else {
-      return nil
+  func loadState() -> LoadResult {
+    guard let data = defaults.data(forKey: "account"), let account = try? JSONDecoder().decode(Account.self, from: data) else {
+      return .signedOut
     }
-    return (account, token)
+    switch keychain.readResult(account.key) {
+    case .value(let token): return .loaded(account: account, token: token)
+    case .locked: return .locked
+    case .notFound: return .signedOut
+    }
+  }
+
+  func load() -> (account: Account, token: String)? {
+    if case .loaded(let account, let token) = loadState() { return (account, token) }
+    return nil
   }
 
   func save(_ account: Account, token: String) {
-    keychain.write(account.key, token)
+    guard keychain.write(account.key, token) else { return }
     if let data = try? JSONEncoder().encode(account) { defaults.set(data, forKey: "account") }
   }
 
@@ -86,26 +105,54 @@ final class AccountStore {
 
 /// Generic passwords in the Keychain, readable after the first unlock (background downloads and playback need the token).
 struct Keychain: Sendable {
+  enum ReadResult: Sendable {
+    case value(String)
+    case notFound
+    case locked
+  }
+
   let service: String
 
-  func read(_ account: String) -> String? {
+  func readResult(_ account: String) -> ReadResult {
     var query = base(account)
     query[kSecReturnData as String] = true
     query[kSecMatchLimit as String] = kSecMatchLimitOne
     var result: AnyObject?
-    guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
-    return String(data: data, encoding: .utf8)
+    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    if status == errSecInteractionNotAllowed { return .locked }
+    guard status == errSecSuccess, let data = result as? Data, let value = String(data: data, encoding: .utf8) else {
+      return .notFound
+    }
+    return .value(value)
   }
 
-  func write(_ account: String, _ value: String) {
+  func read(_ account: String) -> String? {
+    if case .value(let value) = readResult(account) { return value }
+    return nil
+  }
+
+  @discardableResult
+  func write(_ account: String, _ value: String) -> Bool {
     let data = Data(value.utf8)
-    let status = SecItemUpdate(base(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+    let update: [String: Any] = [
+      kSecValueData as String: data,
+      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+    ]
+    let status = SecItemUpdate(base(account) as CFDictionary, update as CFDictionary)
+    if status == errSecSuccess { return true }
     if status == errSecItemNotFound {
       var query = base(account)
       query[kSecValueData as String] = data
       query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-      SecItemAdd(query as CFDictionary, nil)
+      let added = SecItemAdd(query as CFDictionary, nil)
+      if added != errSecSuccess {
+        accountLog.error("Keychain add failed with status \(added, privacy: .public)")
+        return false
+      }
+      return true
     }
+    accountLog.error("Keychain update failed with status \(status, privacy: .public)")
+    return false
   }
 
   func delete(_ account: String) {

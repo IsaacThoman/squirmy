@@ -92,7 +92,9 @@ final class PhoneLink: NSObject {
     session.delegate = self
     if pendingObservation == nil {
       pendingObservation = session.observe(\.hasContentPending, options: [.new]) { @Sendable [weak self] _, _ in
-        Task { @MainActor [weak self] in self?.wakeWaiters() }
+        DispatchQueue.main.async { [weak self] in
+          MainActor.assumeIsolated { self?.wakeWaiters() }
+        }
       }
     }
     session.activate()
@@ -202,8 +204,9 @@ final class PhoneLink: NSObject {
       do {
         return try await deliver(message, type: type, on: session)
       } catch let failure as SendFailure {
-        guard attempt < 2, failure.notSent || type == "signIn.server", !Task.isCancelled else { throw LinkError.unreachable }
-        try? await Task.sleep(for: .milliseconds(500))
+        if Task.isCancelled { throw CancellationError() }
+        guard attempt < 2, failure.notSent || type == "signIn.server" else { throw LinkError.unreachable }
+        try await Task.sleep(for: .milliseconds(500))
       }
     }
   }
@@ -214,15 +217,32 @@ final class PhoneLink: NSObject {
     var notSent: Bool
   }
 
+  private static let deliverTimeout: Duration = .seconds(20)
+
   private func deliver(_ message: [String: Any], type: String, on session: WCSession) async throws -> [String: Any] {
+    let gate = SingleShotContinuation<SendableDictionary>()
+    let timeout = Task {
+      try? await Task.sleep(for: Self.deliverTimeout)
+      gate.resume(throwing: SendFailure(notSent: false))
+    }
+    defer { timeout.cancel() }
     // WatchConnectivity answers on its own queue: the handlers must not be bound to the main actor.
-    let answer: SendableDictionary = try await withCheckedThrowingContinuation { continuation in
-      session.sendMessage(message, replyHandler: { @Sendable reply in
-        continuation.resume(returning: SendableDictionary(reply))
-      }, errorHandler: { @Sendable error in
-        PhoneLink.logger.error("\(type, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-        continuation.resume(throwing: SendFailure(notSent: (error as? WCError)?.code == .notReachable))
-      })
+    let answer: SendableDictionary = try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        if Task.isCancelled {
+          continuation.resume(throwing: CancellationError())
+          return
+        }
+        gate.install(continuation)
+        session.sendMessage(message, replyHandler: { @Sendable reply in
+          gate.resume(returning: SendableDictionary(reply))
+        }, errorHandler: { @Sendable error in
+          PhoneLink.logger.error("\(type, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+          gate.resume(throwing: SendFailure(notSent: (error as? WCError)?.code == .notReachable))
+        })
+      }
+    } onCancel: {
+      gate.resume(throwing: CancellationError())
     }
     let reply = answer.value
     if reply["ok"] as? Bool == false {
@@ -365,44 +385,70 @@ final class PhoneLink: NSObject {
 
 extension PhoneLink: WCSessionDelegate {
   nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
-    let context = session.receivedApplicationContext as [String: Any]
+    let activated = activationState == .activated
+    let context: [String: Any] = activated ? session.receivedApplicationContext : [:]
     let sendable = SendableDictionary(context)
-    Task { @MainActor [weak self] in
-      guard let self else { return }
-      self.refresh()
-      self.publishStatus()
-      self.sendReceipts()
-      if !sendable.value.isEmpty { self.received(sendable.value) }
-      self.wakeWaiters()
+    DispatchQueue.main.async { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        self.refresh()
+        if activated {
+          self.publishStatus()
+          self.sendReceipts()
+          if !sendable.value.isEmpty { self.received(sendable.value) }
+        }
+        self.wakeWaiters()
+      }
     }
   }
 
   nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
-    Task { @MainActor [weak self] in
-      self?.refresh()
-      self?.wakeWaiters()
+    DispatchQueue.main.async { [weak self] in
+      MainActor.assumeIsolated {
+        self?.refresh()
+        self?.wakeWaiters()
+      }
+    }
+  }
+
+  nonisolated func sessionCompanionAppInstalledDidChange(_ session: WCSession) {
+    DispatchQueue.main.async { [weak self] in
+      MainActor.assumeIsolated {
+        self?.refresh()
+      }
     }
   }
 
   nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
     let sendable = SendableDictionary(applicationContext)
-    Task { @MainActor [weak self] in self?.received(sendable.value) }
+    DispatchQueue.main.async { [weak self] in
+      MainActor.assumeIsolated { self?.received(sendable.value) }
+    }
   }
 
   nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
     let sendable = SendableDictionary(userInfo)
-    Task { @MainActor [weak self] in self?.received(sendable.value) }
+    DispatchQueue.main.async { [weak self] in
+      MainActor.assumeIsolated { self?.received(sendable.value) }
+    }
   }
 
   nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
     let sendable = SendableDictionary(message)
-    Task { @MainActor [weak self] in self?.received(sendable.value) }
+    DispatchQueue.main.async { [weak self] in
+      MainActor.assumeIsolated { self?.received(sendable.value) }
+    }
   }
 
   nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
     let sendable = SendableDictionary(message)
-    Task { @MainActor [weak self] in self?.received(sendable.value) }
-    replyHandler(["ok": true])
+    let reply = SendableReply(replyHandler)
+    DispatchQueue.main.async { [weak self] in
+      MainActor.assumeIsolated {
+        self?.received(sendable.value)
+        reply.call(["ok": true])
+      }
+    }
   }
 }
 
@@ -410,4 +456,55 @@ extension PhoneLink: WCSessionDelegate {
 private struct SendableDictionary: @unchecked Sendable {
   let value: [String: Any]
   init(_ value: [String: Any]) { self.value = value }
+}
+
+private struct SendableReply: @unchecked Sendable {
+  let call: ([String: Any]) -> Void
+  init(_ call: @escaping ([String: Any]) -> Void) { self.call = call }
+}
+
+/// Thread-safe one-shot resumption gate for `WCSession.sendMessage` with timeout and cancellation.
+private final class SingleShotContinuation<Value: Sendable>: @unchecked Sendable {
+  private let lock = NSLock()
+  private var continuation: CheckedContinuation<Value, Error>?
+  private var pending: Result<Value, Error>?
+  private var completed = false
+
+  func install(_ continuation: CheckedContinuation<Value, Error>) {
+    lock.lock()
+    if let pending {
+      completed = true
+      self.pending = nil
+      lock.unlock()
+      continuation.resume(with: pending)
+      return
+    }
+    self.continuation = continuation
+    lock.unlock()
+  }
+
+  func resume(returning value: Value) {
+    resume(with: .success(value))
+  }
+
+  func resume(throwing error: Error) {
+    resume(with: .failure(error))
+  }
+
+  private func resume(with result: Result<Value, Error>) {
+    lock.lock()
+    guard !completed else {
+      lock.unlock()
+      return
+    }
+    completed = true
+    if let continuation {
+      self.continuation = nil
+      lock.unlock()
+      continuation.resume(with: result)
+    } else {
+      pending = result
+      lock.unlock()
+    }
+  }
 }

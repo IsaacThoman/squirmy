@@ -12,20 +12,29 @@ vi.mock('react-native', () => ({
   StyleSheet: { create: <T,>(styles: T) => styles },
   useWindowDimensions: () => ({ fontScale: metrics.fontScale }),
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  Text: ({ children, accessibilityLabel }: { children?: ReactNode; accessibilityLabel?: string }) => <span aria-label={accessibilityLabel}>{children}</span>,
+  Text: ({ children, accessibilityLabel, style }: { children?: ReactNode; accessibilityLabel?: string; style?: { color?: string } | object[] }) => {
+    const { color } = Array.isArray(style) ? Object.assign({}, ...style) : style ?? {};
+    return <span aria-label={accessibilityLabel} style={{ color }}>{children}</span>;
+  },
   Pressable: ({ children, accessibilityLabel, hitSlop }: { children?: ReactNode; accessibilityLabel?: string; hitSlop?: { top: number; bottom: number } }) => {
     if (hitSlop) metrics.slop = hitSlop.top + hitSlop.bottom;
     return <button type="button" aria-label={accessibilityLabel}>{children}</button>;
   },
 }));
 vi.mock('../MenuSheet', () => ({ useMenuSheet: () => ({ sheet: null }) }));
-vi.mock('../theme', () => ({ createThemedStyles: (make: (colors: object) => unknown) => () => make({}), useColors: () => ({}) }));
+vi.mock('../theme', () => ({ createThemedStyles: (make: (colors: object) => unknown) => () => make({ text: 'white', accent: 'purple' }), useColors: () => ({}) }));
 vi.mock('../ui', () => ({
   Icon: ({ style }: { style?: { transform: [{ translateY: number }] } }) => {
     if (style) metrics.lift = -style.transform[0].translateY;
     return null;
   },
 }));
+
+it('uses the title color for a linked artist on iOS', () => {
+  render(<AlbumMetadata beside title="Night Tides" info="2019" artist="Neon Harbor" artistLinks={[{ name: 'Neon Harbor', open: vi.fn() }]} />);
+  expect(screen.getByText('Night Tides').style.color).toBe('white');
+  expect(screen.getByText('Neon Harbor').style.color).toBe('white');
+});
 
 it.each([0.823, 1, 1.6])('keeps a single artist line tappable and its chevron centered at scale %f', scale => {
   metrics.fontScale = scale;

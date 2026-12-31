@@ -216,7 +216,8 @@ public actor ResponseStore {
   @discardableResult public func prune(limit: Int) -> Int {
     indexFiles()
     guard diskBytes > limit else { return diskBytes }
-    let candidates = files.filter { $0.value.key.map(pinned.contains) != true }.sorted { $0.value.date < $1.value.date }
+    let retained = Set(pinned.map(Self.name))
+    let candidates = files.filter { !retained.contains($0.key) }.sorted { $0.value.date < $1.value.date }
     for (name, _) in candidates {
       if diskBytes <= limit { break }
       removeFile(name)
@@ -304,10 +305,28 @@ public actor ResponseStore {
         let previous = get(key, name: name)
         flight.task = Task {
           do {
-            let response = try await api.response(endpoint, ifNoneMatch: previous?.etag)
-            let data = response.notModified ? previous!.data : response.data
-            // Validate before replacing a good offline copy. The flight identity is its generation.
-            let value = try await api.decodeResponse(T.self, from: data)
+            let initial = try await api.response(endpoint, ifNoneMatch: previous?.etag)
+            let response: APIClient.Response
+            let data: Data
+            let value: T
+            if initial.notModified, let previous {
+              do {
+                value = try await api.decodeResponse(T.self, from: previous.data)
+                response = initial
+                data = previous.data
+              } catch {
+                // Cached bytes failed to decode (corrupted or schema changed): refetch without ETag.
+                let fresh = try await api.response(endpoint, ifNoneMatch: nil)
+                value = try await api.decodeResponse(T.self, from: fresh.data)
+                response = fresh
+                data = fresh.data
+              }
+            } else {
+              response = initial
+              data = initial.data
+              // Validate before replacing a good offline copy. The flight identity is its generation.
+              value = try await api.decodeResponse(T.self, from: data)
+            }
             guard flights[key] === flight else { return }
             let entry = Entry(data: data, savedAt: Date(), etag: response.etag)
             let pin = flight.waiters.values.contains(where: \.pin)
@@ -411,9 +430,12 @@ public final class ResponseCache: Sendable {
       let task = Task {
         let kept = await cached(endpoint)
         if let kept { continuation.yield(kept) }
-        if let kept, !refresh, Date().timeIntervalSince(kept.savedAt) < maxAge {
-          continuation.finish()
-          return
+        if let kept, !refresh {
+          let age = Date().timeIntervalSince(kept.savedAt)
+          if age >= 0 && age < maxAge {
+            continuation.finish()
+            return
+          }
         }
         do {
           let value = try await fetch(endpoint)
@@ -493,11 +515,13 @@ public final class ResponseCache: Sendable {
     var invalidationRetries = 0
     while true {
       if let kept = await cached(endpoint),
-         kept.savedAt != .distantPast,
-         Date().timeIntervalSince(kept.savedAt) < maxAge
+         kept.savedAt != .distantPast
       {
-        try await checkPlaybackActive(clearGeneration: clearGeneration)
-        return kept.value
+        let age = Date().timeIntervalSince(kept.savedAt)
+        if age >= 0 && age < maxAge {
+          try await checkPlaybackActive(clearGeneration: clearGeneration)
+          return kept.value
+        }
       }
       do {
         let value: T
@@ -590,7 +614,18 @@ public func cachePrefixes(for change: EntityChange) -> [String] {
   case .availability(let tracks, let albums):
     return tracks.flatMap { cachePrefixes(forEntity: "track", id: $0.id) } + albums.flatMap { cachePrefixes(forEntity: "album", id: $0) }
   case .patch(let entity, let id, let fields):
-    return cachePrefixes(forEntity: entity, id: id) + (fields.liked != nil || fields.inLibrary != nil ? ["/me/likes/\(entity)", "/library/"] : [])
+    var extra: [String] = []
+    if fields.liked != nil || fields.inLibrary != nil {
+      extra.append(contentsOf: ["/me/likes/\(entity)", "/library/"])
+    }
+    if fields.blocked != nil {
+      if entity == "track" {
+        extra.append(contentsOf: ["/me/likes/track", "/library/", "/albums/", "/artists/", "/playlists/"])
+      } else if entity == "artist" {
+        extra.append(contentsOf: ["/me/likes/artist", "/library/", "/albums/", "/artists/"])
+      }
+    }
+    return cachePrefixes(forEntity: entity, id: id) + extra
   case .updated(let entity, let ids), .deleted(let entity, let ids):
     return ids.flatMap { cachePrefixes(forEntity: entity, id: $0) }
   case .other:

@@ -41,7 +41,7 @@ struct SearchView: View {
           .listRowBackground(Color.clear)
           .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
           if results.value == nil, app.isOffline || results.error?.isConnectivity == true {
-            OfflineResults(query: searched, offline: app.isOffline)
+            OfflineResults(query: searched, offline: app.isOffline) { Task { await run(refresh: true) } }
           } else if let value = results.value, let merged {
             SearchResultsList(query: searched, merged: merged, catalogStatus: value.catalogStatus, scope: scope) { Task { await run(refresh: true) } }
           } else if let error = results.error {
@@ -78,21 +78,26 @@ struct SearchView: View {
       guard !Task.isCancelled else { return }
       searched = text
     }
-    .task(id: SearchKey(query: searched, scope: scope)) {
-      let key = SearchKey(query: searched, scope: scope)
+    .task(id: SearchKey(query: searched, scope: scope, offline: app.isOffline)) {
+      let key = SearchKey(query: searched, scope: scope, offline: app.isOffline)
       guard !key.query.isEmpty else {
         loadedKey = nil
         results = Loader()
         merged = nil
         return
       }
-      if loadedKey != key {
+      if loadedKey?.query != key.query || loadedKey?.scope != key.scope {
         loadedKey = key
         results = Loader()
         merged = nil
+      } else if !key.offline, results.value == nil, results.error?.isConnectivity == true {
+        // Reconnected after an offline search: retry automatically.
+        loadedKey = key
       } else if (results.value != nil && results.value?.catalogStatus != .pending) || results.error != nil {
+        loadedKey = key
         return
       }
+      loadedKey = key
       await run()
     }
     .task {
@@ -108,6 +113,7 @@ struct SearchView: View {
   private struct SearchKey: Equatable {
     let query: String
     let scope: SearchScope
+    let offline: Bool
   }
 
   private static let resultsTop = "results-top"
@@ -126,9 +132,9 @@ struct SearchView: View {
     await results.load(app, scope.endpoint(text, limit: 20), maxAge: 120, refresh: refresh)
     // The online catalog may still be answering: ask again for its part, a few times.
     for wait in [1.5, 2.5, 4.0] {
-      guard results.value?.catalogStatus == .pending, text == searched, scope == self.scope else { return }
-      try? await Task.sleep(for: .seconds(wait))
-      guard !Task.isCancelled, self.results === results, text == searched, scope == self.scope else { return }
+      guard !app.isOffline, results.value?.catalogStatus == .pending, text == searched, scope == self.scope else { return }
+      do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+      guard !Task.isCancelled, !app.isOffline, self.results === results, text == searched, scope == self.scope else { return }
       await results.load(app, scope.endpoint(text, limit: 20), refresh: true)
     }
   }
@@ -648,14 +654,22 @@ private struct OfflineResults: View {
   let query: String
   /// Offline, rather than the server not answering.
   var offline: Bool
+  var retry: () -> Void
   @Environment(AppModel.self) private var app
 
   var body: some View {
     let index = app.downloads.index
     let songs = index.downloadedTracks.filter { matches($0.title) || matches($0.artistCredit) || matches($0.album?.title) }
-    let collections = index.orderedCollections.filter { $0.kind != .track && (matches($0.title) || matches($0.subtitle)) }
+    let collections = index.orderedCollections.filter {
+      $0.kind != .track && (index.progress(of: $0.id)?.done ?? 0) > 0 && (matches($0.title) || matches($0.subtitle))
+    }
     if !offline {
-      OfflineNote(text: "Server unreachable · searching downloads").listRowBackground(Color.clear)
+      VStack(alignment: .leading, spacing: 6) {
+        OfflineNote(text: "Server unreachable · searching downloads")
+        Button(action: retry) { Label("Try again", systemImage: "arrow.clockwise").frame(maxWidth: .infinity) }
+          .buttonStyle(.glass)
+      }
+      .listRowBackground(Color.clear)
     }
     if songs.isEmpty && collections.isEmpty {
       EmptyStateView(title: "Nothing downloaded matches", message: "Search the whole server when it’s back.", symbol: "magnifyingglass").listRowBackground(Color.clear)
@@ -664,14 +678,14 @@ private struct OfflineResults: View {
       Section {
         ForEach(collections) { collection in
           NavigationLink(value: collection.route) {
-            CollectionRow(title: collection.title, subtitle: collection.subtitle, download: .done, art: collection.art)
+            CollectionRow(title: collection.title, subtitle: collection.subtitle, download: app.downloadState(collection.kind, collection.entityId), art: collection.art)
           }
         }
       } header: { BrowseHeader(title: "Downloads") }
     }
     if !songs.isEmpty {
       Section {
-        ForEach(Array(songs.enumerated()), id: \.element.id) { offset, track in
+        ForEach(Array(songs.enumerated()), id: \.element.offlineRowID) { offset, track in
           Button { app.tapSong(songs, at: offset, context: .search(query)) } label: { SongRow(track: track) }
             .actionMenu(.track(track, in: songs, at: offset, context: .search(query)))
         }

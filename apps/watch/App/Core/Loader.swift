@@ -37,6 +37,13 @@ final class Loader<Value: Decodable & Sendable> {
     let run = generation
     let account = app.accountGeneration
     let key = endpoint.cacheKey
+    if let source, source.account != account || source.key != key {
+      value = nil
+      savedAt = nil
+      isStale = false
+      self.source = nil
+    }
+    error = nil
     isLoading = true
     defer { if run == generation { isLoading = false } }
     do {

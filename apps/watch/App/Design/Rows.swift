@@ -29,8 +29,8 @@ struct SongRow: View {
     let grayReason = app.grayReason(track)
     let playable = grayReason == nil
     let downloadState = app.downloadState(of: track)
-    let isCurrent = app.currentTrackId == track.id
-    let playing = isCurrent && app.isSessionPlaying
+    let isCurrent = app.currentTrackId == track.id && (app.playsHere || app.connection == .online)
+    let playing = isCurrent && app.playingNow
     // At accessibility sizes on 40–44 mm a cover goes above the title, as the system's own
     // lists put their icons, so the title has the row's whole width and a long word stays whole.
     let stacked = leading == .artwork && typeSize.isAccessibilitySize && ScreenSize.isSmallOrRegular

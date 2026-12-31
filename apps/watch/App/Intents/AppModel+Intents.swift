@@ -38,8 +38,8 @@ extension AppModel {
   /// does not decide what Pause or Resume does (see `playingNow`).
   func confirmedForIntent() async throws -> SessionClient {
     let session = try await readyForIntent()
-    if !sessionConfirmed, network.isOnline {
-      let ready = Observations { self.session !== session || self.sessionConfirmed || !self.network.isOnline }
+    if !sessionConfirmed, !isOffline {
+      let ready = Observations { self.session !== session || self.sessionConfirmed || self.isOffline }
       await waitUntil(for: .seconds(4), observing: ready) { $0 }
     }
     try validateIntentSession(session)
@@ -51,13 +51,15 @@ extension AppModel {
     guard self.session === session else { throw SquirmyIntentError.signedOut }
   }
 
-  /// Gives the server up to 8 s to acknowledge the commands just sent.
+  /// Gives the server up to 8 s to acknowledge the commands just sent, and flushes widget state before returning.
   func settleIntent(_ session: SessionClient) async throws {
     try validateIntentSession(session)
-    guard session.hasPendingCommands, network.isOnline else { return }
-    let settled = Observations { self.session !== session || !session.hasPendingCommands || !self.network.isOnline }
-    await waitUntil(for: .seconds(8), observing: settled) { $0 }
-    try validateIntentSession(session)
+    if session.hasPendingCommands, !isOffline {
+      let settled = Observations { self.session !== session || !session.hasPendingCommands || self.isOffline }
+      await waitUntil(for: .seconds(8), observing: settled) { $0 }
+      try validateIntentSession(session)
+    }
+    await flushNowPlaying()
   }
 
   func pauseForIntent(_ session: SessionClient) throws {
@@ -69,7 +71,7 @@ extension AppModel {
     try validateIntentSession(session)
     guard snapshot.session.current != nil else { throw SquirmyIntentError.nothingPlaying }
     guard !playingNow else { return }
-    session.dispatch(.play(playHere: shouldPlayHere && snapshot.session.activeDeviceId == nil))
+    session.resumePlayback(isOffline: isOffline)
   }
 
   /// A page from the cache when fresh enough (and offline), else from the server; errors become Siri's words.
@@ -90,6 +92,8 @@ extension AppModel {
       guard generation == accountGeneration else { throw SquirmyIntentError.signedOut }
       if let fallback { return fallback }
       let apiError = error.asAPIError
+      if apiError == .cancelled { throw CancellationError() }
+      if apiError.isUnauthorized { throw SquirmyIntentError.signedOut }
       throw apiError.status == 404 ? SquirmyIntentError.notFound : SquirmyIntentError.server(apiError.userMessage)
     }
     try Task.checkCancellation()

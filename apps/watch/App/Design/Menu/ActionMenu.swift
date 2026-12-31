@@ -383,17 +383,24 @@ struct AddToPlaylistView: View {
       LazyVStack(spacing: 8) {
         ContentTitle("Add to playlist")
         TextFieldLink(prompt: Text("Playlist name")) {
-          Label("New playlist", systemImage: "plus")
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14)
-            .frame(minHeight: 48)
+          HStack {
+            Label("New playlist", systemImage: "plus")
+              .frame(maxWidth: .infinity, alignment: .leading)
+            if adding == "__new__" { ProgressView().controlSize(.mini) }
+          }
+          .padding(.horizontal, 14)
+          .frame(minHeight: 48)
         } onSubmit: { name in
+          guard adding == nil, !app.isOffline else { return }
+          adding = "__new__"
           Task { await add { await app.createPlaylist(named: name, adding: $0) } }
         }
         .buttonStyle(MenuPillStyle())
+        .disabled(adding != nil || app.isOffline)
         if let playlists {
           ForEach(playlists) { playlist in
             Button {
+              guard adding == nil else { return }
               adding = playlist.id
               Task { await add { await app.addToPlaylist(playlist.id, $0) } }
             } label: {
@@ -406,6 +413,7 @@ struct AddToPlaylistView: View {
               .frame(minHeight: 50)
             }
             .buttonStyle(MenuPillStyle())
+            .disabled(adding != nil || app.isOffline)
           }
           if playlists.isEmpty {
             Text("You have no playlists yet.").font(.footnote).foregroundStyle(.secondary).padding(.top, 6)
@@ -487,6 +495,7 @@ struct ShareView: View {
   @Environment(AppModel.self) private var app
   @State private var link: URL?
   @State private var failed = false
+  @State private var attempt = 0
 
   var body: some View {
     ScrollView {
@@ -507,6 +516,13 @@ struct ShareView: View {
           Text("Anyone with the link can listen for a week.").font(.footnote).foregroundStyle(.white.opacity(0.6)).multilineTextAlignment(.center)
         } else if failed {
           Text("Couldn’t make a link. Try again.").font(.footnote).foregroundStyle(Theme.danger)
+          Button {
+            failed = false
+            attempt += 1
+          } label: {
+            Label("Try again", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+          }
+          .buttonStyle(.glass)
         } else {
           // The link is on its way: the button's shape, shimmering, where it will be.
           Capsule()
@@ -520,7 +536,7 @@ struct ShareView: View {
       .animation(.easeOut(duration: 0.25), value: link)
     }
     .pageTitle("Share")
-    .task {
+    .task(id: attempt) {
       link = await app.shareLink(request.kind, request.id, albumId: request.albumId)
       failed = link == nil
     }

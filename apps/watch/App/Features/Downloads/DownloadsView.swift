@@ -237,7 +237,7 @@ struct DownloadedSongsView: View {
     List {
       ContentTitle("Downloaded")
       if !songs.isEmpty { PlayShuffleButtons(tracks: songs, context: Self.context) }
-      ForEach(Array(songs.enumerated()), id: \.element.id) { offset, track in
+      ForEach(Array(songs.enumerated()), id: \.element.offlineRowID) { offset, track in
         Button { app.tapSong(songs, at: offset, context: Self.context) } label: { SongRow(track: track) }
           .actionMenu(.track(track, in: songs, at: offset, context: Self.context))
           .accessibilityIdentifier("track-\(offset)")
@@ -249,6 +249,11 @@ struct DownloadedSongsView: View {
     }
     .browseTitle("Downloaded", inContent: true)
   }
+}
+
+extension TrackSummary {
+  /// Stable per-(track, album) identity for downloaded song lists where one recording may belong to two albums.
+  var offlineRowID: String { TrackRef(self).key }
 }
 
 extension DownloadCollection {
