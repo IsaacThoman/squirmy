@@ -6,16 +6,18 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, v
 import { buildApp } from '../../app.js'
 import { resetConfig } from '../../config.js'
 import { db, getDb } from '../../database/client.js'
-import { albums, blockedArtists, likes, mixes, presetMixes, similarMixes, sonicAnalyses } from '../../database/schema.js'
+import { albums, blockedArtists, blockedTracks, likes, mixes, presetMixes, similarMixes, sonicAnalyses } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { clearReadCache } from '../../lib/read-cache.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { body, errorCode, signIn } from '../../test/api.js'
-import { createAsset, createPlay } from '../../test/catalog.js'
+import { createAsset, createFile, createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
+import * as enrichment from '../enrichment/detail.js'
 import { VECTOR_LENGTH } from '../sonic/dsp/analyzer.js'
 import * as customMixesMod from './custom-mixes.js'
+import { decadeSamples } from './decade.js'
 import { CURATED_PRESETS, deduplicateMixSources, presetMixId } from './preset-catalog.js'
 import { buildMadeForYou, clearPresetSignalsCache, drainPresetMixRefreshes, madeForYouMixes, prunePresetMixes, setPresetSignalsCacheTtlMs } from './preset-mixes.js'
 import { clearSonicQuantilesCache } from './sonic.js'
@@ -806,5 +808,154 @@ describe('lazy preset mixes, discovery, and mix search', () => {
     )
     expect(synced.tracks.length).toBeGreaterThanOrEqual(5)
     expect(synced.generatedAt > staleDate.toISOString()).toBe(true)
+  })
+
+  it('does not advertise an empty decade to a requester just because the catalog has covers', async () => {
+    const { headers } = await signIn({ canAcquire: true })
+    const art = await createAsset('#785432')
+    const album = await createAlbum({ year: 1956 })
+    await db.update(albums).set({ artworkAssetId: art.id }).where(eq(albums.id, album.albumId))
+    const search = body(await app.inject({
+      method: 'GET', url: '/api/v1/search?q=1950s&type=mix&scope=server&catalog=false', headers,
+    }), SearchResponse)
+    expect(search.library.mixes?.map(m => m.presetSlug) ?? []).not.toContain('decade:1950s')
+    const browse = body(await app.inject({
+      method: 'GET', url: '/api/v1/mixes/discover?category=decade', headers,
+    }), MixDiscoverResponse)
+    expect(browse.sections.flatMap(s => s.items.map(m => m.presetSlug))).not.toContain('decade:1950s')
+    const unavailable = await app.inject({ method: 'GET', url: '/api/v1/mixes/preset/decade%3A1950s', headers })
+    expect(errorCode(unavailable, 409)).toBe('not_playable')
+  })
+
+  it('opens the 1960s Mix even when preferred albums with no track list fill the sample', async () => {
+    const { id, headers } = await signIn({ canAcquire: true })
+    const artist = await createArtist()
+    await db.insert(likes).values({ userId: id, entityType: 'artist', entityId: artist.id })
+    const art = await createAsset('#654321')
+    const album = await createAlbum({ year: 1966 })
+    await db.update(albums).set({ artworkAssetId: art.id }).where(eq(albums.id, album.albumId))
+    const song = album.tracks[0]!.recordingId
+    covered.add(song)
+    onTestFinished(() => { covered.delete(song) })
+    await db.insert(albums).values(Array.from({ length: 45 }, (_, i) => ({
+      id: newId(), primaryArtistId: artist.id, artistCredit: artist.name, year: 1967,
+      title: `Stub ${i}`, titleKey: `stub ${i}`, matchKey: `stub ${i}`, artworkAssetId: art.id,
+    })))
+    const search = body(await app.inject({
+      method: 'GET', url: '/api/v1/search?q=1960s&scope=server&catalog=false', headers,
+    }), SearchResponse)
+    const preview = search.library.mixes?.find(m => m.presetSlug === 'decade:1960s')
+    expect(preview?.artworks[0]?.id).toBe(art.id)
+    expect(await db.select().from(presetMixes).where(eq(presetMixes.userId, id))).toHaveLength(0)
+    const detail = body(await app.inject({
+      method: 'GET', url: '/api/v1/mixes/preset/decade%3A1960s', headers,
+    }), MixDetail)
+    expect(detail.id).toBe(preview?.id)
+    expect(detail.tracks.map(t => t.id)).toEqual([song])
+  })
+
+  it('keeps the original decade when a radio pick is also on a more recent album', async () => {
+    const { id, headers } = await signIn()
+    const single = await createAlbum({
+      year: 1964, type: 'single', owned: true, source: 'provider:example', tracks: [{ title: 'Early song' }],
+    })
+    const song = single.tracks[0]!.recordingId
+    const newer = await createAlbum({ year: 2014, artist: single.artist, tracks: [{ title: 'Early song' }] })
+    await db.execute(sql`update release_tracks set recording_id = ${song} where release_id = ${newer.releaseId}`)
+    await db.insert(likes).values({ userId: id, entityType: 'artist', entityId: single.artist.id })
+    const radio = vi.spyOn(enrichment, 'artistRadioTracks').mockResolvedValue([song])
+    onTestFinished(() => { radio.mockRestore() })
+    const detail = body(await app.inject({
+      method: 'GET', url: '/api/v1/mixes/preset/decade%3A1960s', headers,
+    }), MixDetail)
+    expect(radio).toHaveBeenCalled()
+    expect(detail.tracks.find(t => t.id === song)?.album?.id).toBe(single.albumId)
+  })
+
+  it('rechecks preview songs when the preferred decade sample has track lists but no coverage', async () => {
+    const { id, headers } = await signIn({ canAcquire: true })
+    const artist = await createArtist()
+    await db.insert(likes).values({ userId: id, entityType: 'artist', entityId: artist.id })
+    for (let i = 0; i < 45; i++) {
+      await createAlbum({ year: 1959, artist, tracks: [{ title: `Unavailable ${i}` }] })
+    }
+    const album = await createAlbum({ year: 1957, tracks: [{ title: 'Available song' }] })
+    const song = album.tracks[0]!.recordingId
+    covered.add(song)
+    setPresetSignalsCacheTtlMs(60_000)
+    clearPresetSignalsCache()
+    onTestFinished(() => {
+      covered.delete(song)
+      setPresetSignalsCacheTtlMs(null)
+      clearPresetSignalsCache()
+    })
+    const search = body(await app.inject({
+      method: 'GET', url: '/api/v1/search?q=1950s&type=mix&scope=server&catalog=false', headers,
+    }), SearchResponse)
+    expect(search.library.mixes?.map(m => m.presetSlug)).toContain('decade:1950s')
+    const url = '/api/v1/mixes/preset/decade%3A1950s'
+    const detail = body(await app.inject({ method: 'GET', url, headers }), MixDetail)
+    expect(detail.tracks.map(t => t.id)).toEqual([song])
+    // A second listener sees the same cached sample, but cannot play the blocked song.
+    const blocked = await signIn({ canAcquire: true })
+    await db.insert(likes).values({ userId: blocked.id, entityType: 'artist', entityId: artist.id })
+    await db.insert(blockedTracks).values({ userId: blocked.id, recordingId: song })
+    expect(errorCode(await app.inject({ method: 'GET', url, headers: blocked.headers }), 409)).toBe('not_playable')
+    covered.delete(song)
+    const other = await signIn({ canAcquire: true })
+    expect(errorCode(await app.inject({ method: 'GET', url, headers: other.headers }), 409)).toBe('not_playable')
+  })
+
+  it('checks listener restrictions separately on a cached decade with only a release date', async () => {
+    const listener = await signIn()
+    const restricted = await signIn({ explicitRestricted: true })
+    const blocked = await signIn()
+    const skipped = await signIn()
+    const album = await createAlbum({ year: 1988, owned: true, tracks: [
+      { title: 'Full song', explicit: true }, { title: 'Intro', durationMs: 15_000 },
+    ] })
+    await db.update(albums).set({ year: null }).where(eq(albums.id, album.albumId))
+    const song = album.tracks[0]!.recordingId
+    await db.insert(blockedTracks).values({ userId: blocked.id, recordingId: song })
+    await createPlay({ userId: skipped.id, recordingId: song, minutesAgo: 10, completed: false })
+    await createPlay({ userId: skipped.id, recordingId: song, minutesAgo: 20, completed: false })
+    await db.execute(sql`update plays set skipped = true where user_id = ${skipped.id}`)
+    setPresetSignalsCacheTtlMs(60_000)
+    clearPresetSignalsCache()
+    onTestFinished(() => {
+      setPresetSignalsCacheTtlMs(null)
+      clearPresetSignalsCache()
+    })
+    const visible = async (headers: typeof listener.headers) => {
+      const search = body(await app.inject({
+        method: 'GET', url: '/api/v1/search?q=1980s&type=mix&scope=server&catalog=false', headers,
+      }), SearchResponse)
+      return search.library.mixes?.some(m => m.presetSlug === 'decade:1980s') ?? false
+    }
+    expect(await visible(listener.headers)).toBe(true)
+    expect(await visible(restricted.headers)).toBe(false)
+    expect(await visible(blocked.headers)).toBe(false)
+    expect(await visible(skipped.headers)).toBe(false)
+    const detail = body(await app.inject({
+      method: 'GET', url: '/api/v1/mixes/preset/decade%3A1980s', headers: listener.headers,
+    }), MixDetail)
+    expect(detail.tracks.map(t => t.id)).toEqual([song])
+  })
+
+  it('samples unique songs only from the requested era on a cold fallback', async () => {
+    const album = await createAlbum({ year: 1983, owned: true, tracks: [{ title: 'One song' }] })
+    const recordingId = album.tracks[0]!.recordingId
+    await createFile({ rootId: album.rootId!, albumId: album.albumId, recordingId })
+    await createAlbum({ year: 1991, owned: true })
+    const samples = await decadeSamples(false, 12, { from: 1980, to: 1989 })
+    expect(samples.map(row => row.decade)).toEqual([1980])
+    expect(samples[0]?.sampleAlbums.find(a => a.id === album.albumId)?.trackIds).toEqual([recordingId])
+  })
+
+  it('omits short intros with a duration only on the release track', async () => {
+    const album = await createAlbum({ year: 1954, owned: true, tracks: [{ title: 'Intro', durationMs: 15_000 }] })
+    await db.execute(sql`update recordings set duration_ms = null where id = ${album.tracks[0]!.recordingId}`)
+    const samples = await decadeSamples(false, 12)
+    expect(samples.flatMap(row => row.sampleAlbums.map(a => a.id))).not.toContain(album.albumId)
   })
 })

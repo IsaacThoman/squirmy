@@ -103,7 +103,11 @@ function yearOf(year: number | null, releaseDate: string | null): number | null 
   return match ? Number(match[1]) : null
 }
 
-function isNonSong(track: TrackSummary, filters: MixFilters, allowInstrumental: boolean): boolean {
+export function isNonSong(
+  track: Pick<TrackSummary, 'durationMs' | 'title'>,
+  filters: Pick<MixFilters, 'durationMaxSec'>,
+  allowInstrumental: boolean,
+): boolean {
   if (filters.durationMaxSec == null && track.durationMs > 0 && track.durationMs < MIN_PRESET_SONG_MS) return true
   if (NON_SONG_STEM.test(track.title)) return true
   if (!allowInstrumental && INSTRUMENTAL_STEM.test(track.title)) return true
