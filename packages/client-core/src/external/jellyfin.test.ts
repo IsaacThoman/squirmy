@@ -365,6 +365,71 @@ describe('Jellyfin library', () => {
     expect(after.items.map(item => item.itemId)).toEqual(before.items.map(item => item.itemId).reverse())
   })
 
+  it('orders rapid edits to the same Jellyfin playlist without delaying other playlists or reads', async () => {
+    vi.useFakeTimers()
+    try {
+      const names = new Map([['list', 'Daily'], ['second', 'Weekly']])
+      const writes: string[] = []
+      const { id, userdata, calls } = fixture(({ path, init }) => {
+        const key = path.split('/')[2]!
+        if (!names.has(key)) return
+        if (path === '/Items/' + key) return { data: { ...playlist, Id: key, Name: names.get(key) } }
+        if (path === '/Playlists/' + key && init.method === 'POST') {
+          const { Name } = JSON.parse(init.body!)
+          writes.push(Name)
+          names.set(key, Name)
+          return { data: {} }
+        }
+        if (path === '/Playlists/second') return { data: { OpenAccess: false } }
+        if (path === '/Playlists/second/Users/user') return { data: { CanEdit: true } }
+      })
+      const key = id('playlist', 'list')
+      const first = userdata.updatePlaylist!(key, { name: 'First' })
+      const second = userdata.updatePlaylist!(key, { name: 'Second' })
+      await expect(first).resolves.toHaveProperty('name', 'First')
+      await expect(userdata.updatePlaylist!(id('playlist', 'second'), { name: 'Other' })).resolves.toHaveProperty('name', 'Other')
+      await expect(userdata.playlist!(key)).resolves.toHaveProperty('name', 'First')
+      const reads = calls.length
+      await vi.advanceTimersByTimeAsync(299)
+      expect(calls).toHaveLength(reads)
+      expect(writes).toEqual(['First', 'Other'])
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(second).resolves.toHaveProperty('name', 'Second')
+      expect(writes).toEqual(['First', 'Other', 'Second'])
+    } finally { vi.useRealTimers() }
+  })
+
+  it('paces the first Jellyfin edit after creation and each chunk of a large append', async () => {
+    vi.useFakeTimers()
+    try {
+      const { id, userdata, calls } = fixture(({ path }) => path === '/Playlists' ? { data: { Id: 'list' } } : undefined)
+      const created = await userdata.createPlaylist!({ name: 'Daily' })
+      const chunks = () => calls.filter(c => c.path === '/Playlists/list/Items' && c.init.method === 'POST')
+        .map(c => c.url.searchParams.get('ids')!.split(',').length)
+      const tracks = Array.from({ length: 81 }, (_, n) => ({ trackId: id('track', 'row-' + n) }))
+      const adding = userdata.addPlaylistItems!(created.id, { tracks })
+      await vi.advanceTimersByTimeAsync(299)
+      expect(chunks()).toEqual([])
+      await vi.advanceTimersByTimeAsync(300)
+      expect(chunks()).toEqual([80])
+      await vi.advanceTimersByTimeAsync(1)
+      await adding
+      expect(chunks()).toEqual([80, 1])
+    } finally { vi.useRealTimers() }
+  })
+
+  it('reports a discarded Jellyfin rename and still lets the next edit proceed', async () => {
+    vi.useFakeTimers()
+    try {
+      const { id, userdata } = fixture()
+      const key = id('playlist', playlist.Id)
+      await expect(userdata.updatePlaylist!(key, { name: 'Changed' })).rejects.toMatchObject({ code: 'playlist_changed' })
+      const next = userdata.updatePlaylist!(key, { name: playlist.Name })
+      await vi.advanceTimersByTimeAsync(300)
+      await expect(next).resolves.toHaveProperty('name', playlist.Name)
+    } finally { vi.useRealTimers() }
+  })
+
   it('changes a single occurrence of a repeated playlist song and leaves visibility alone', async () => {
     const { id, userdata, calls, db } = fixture()
     const key = id('playlist', playlist.Id)

@@ -24,7 +24,6 @@ const harness = vi.hoisted(() => ({
   passkeys: true,
   glass: true,
   fontScale: 1,
-  keyboardVisible: false,
   keyboard: new EventTarget(),
   dismiss: vi.fn(),
   platform: 'ios',
@@ -57,7 +56,7 @@ vi.mock('react-native', () => ({
   Linking: { openURL: vi.fn() },
   Platform: { get OS() { return harness.platform; }, isTV: false },
   Keyboard: {
-    isVisible: () => harness.keyboardVisible,
+    isVisible: () => false,
     dismiss: harness.dismiss,
     addListener: (name: string, listener: () => void) => {
       harness.keyboard.addEventListener(name, listener);
@@ -65,7 +64,7 @@ vi.mock('react-native', () => ({
     },
   },
   TextInput: { State: { currentlyFocusedInput: () => null } },
-  KeyboardAvoidingView: ({ children }: Props) => <div>{children}</div>, PlatformColor: (name: string) => name,
+  PlatformColor: (name: string) => name,
   View: ({ children }: Props) => <div>{children}</div>,
   ScrollView: ({ children }: Props) => <div>{children}</div>,
   ActivityIndicator: ({ importantForAccessibility }: { importantForAccessibility: string }) =>
@@ -81,6 +80,12 @@ vi.mock('expo-haptics', () => ({
   NotificationFeedbackType: { Success: 'success', Error: 'error' },
 }));
 vi.mock('../../modules/passkeys', () => ({ PasskeyError: class extends Error {}, supportsPasskeys: () => harness.passkeys }));
+vi.mock('../../modules/lists/auth', () => ({
+  AuthFormView: ({ title, message, hasBar, children }: Props & { title: string; message: string; hasBar: boolean }) => {
+    const [mark, ...sections] = Children.toArray(children);
+    return <div data-bar={hasBar}><header>{mark}<h1>{title}</h1>{message}</header>{sections}</div>;
+  },
+}));
 vi.mock('./AccountProvider', () => ({
   SsoError: class extends Error { constructor(readonly code: string) { super(code); } },
   unsavedSignIn: 'Unsaved',
@@ -108,7 +113,7 @@ vi.mock('../../modules/now-playing', () => ({
 vi.mock('../dialog', () => ({ showAlert: vi.fn() }));
 vi.mock('./server', async original => ({ ...await original<typeof import('./server')>(), findServer: harness.findServer }));
 vi.mock('./AuthForm', () => import('./AuthForm.ios'));
-vi.mock('../BrandMark', () => ({ BrandMark: () => null }));
+vi.mock('../BrandMark', () => ({ BrandMark: () => <i data-testid="mark" /> }));
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) }));
 vi.mock('../ui', () => ({ Icon: () => null }));
 vi.mock('../material', () => ({
@@ -178,30 +183,26 @@ vi.mock('@expo/ui/swift-ui', () => {
   return {
     useNativeState: (value: string) => useState<Buffer>(() => ({ value, set(next) { this.value = next; } }))[0],
     SecureField: input('password'), TextField: input('text'),
-    Form: pass, Host: pass, HStack: pass, NavigationDestination: pass,
+    Host: pass, HStack: pass, NavigationDestination: pass,
     NavigationStack: ({ path, onPathChange, children }: Props & { path: string[]; onPathChange: (path: string[]) => void }) =>
       <div data-testid="stack" data-path={path.join('/')}>
         {path.length > 0 && <button onClick={() => onPathChange(path.slice(0, -1))}>Back</button>}
         {Children.toArray(children).map((child, index) => <Page key={index} visible={index === path.length}>{child}</Page>)}
       </div>, RNHostView: pass, Toolbar: Object.assign(pass, { Content: pass }),
     ToolbarItem: pass,
-    VStack: (props: Props) => {
-      const attrs = attributes(props);
-      return <div data-nav-title={attrs.navigationTitle} data-top-padding={attrs.padding?.top}>{props.children}</div>;
-    }, Spacer: () => null,
+    VStack: pass, Spacer: () => null,
     ProgressView: (props: Props) => <span role="progressbar" data-tint={attributes(props).tint} />,
     Picker: (props: Props & { selection: string; onSelectionChange: (kind: string) => void }) =>
       <select aria-label={props.label} value={props.selection} onChange={event => props.onSelectionChange(event.target.value)}>
         <option value="squirmy">Squirmy</option><option value="plex">Plex</option>
       </select>,
     Section: (props: Props & { title?: string; footer?: ReactNode }) =>
-      <section aria-label={props.title} data-top-margin={attributes(props).listSectionMargins?.length} data-footer={Boolean(props.footer)}>
+      <section aria-label={props.title} data-margin={attributes(props).listSectionMargins?.length} data-footer={Boolean(props.footer)}>
         <div key={String(Boolean(props.footer))}>{props.children}</div>{props.footer}
       </section>,
     Text: (props: Props) => {
       const attrs = attributes(props);
-      return attrs.accessibilityAddTraits?.includes('isHeader') ? <h1>{props.children}</h1>
-        : <span data-color={attrs.foregroundStyle} data-lines={attrs.lineLimit} data-wrap={attrs.fixedSize?.vertical}>{props.children}</span>;
+      return <span data-color={attrs.foregroundStyle} data-lines={attrs.lineLimit} data-wrap={attrs.fixedSize?.vertical}>{props.children}</span>;
     },
     Button: (props: Props & { role?: string; onPress?: () => void }) => {
       const attrs = attributes(props);
@@ -214,18 +215,16 @@ vi.mock('@expo/ui/swift-ui', () => {
 vi.mock('@expo/ui/swift-ui/modifiers', () => {
   const mod = () => ({});
   return {
-    accessibilityAddTraits: (accessibilityAddTraits: string[]) => ({ accessibilityAddTraits }),
     accessibilityRemoveTraits: (accessibilityRemoveTraits: string[]) => ({ accessibilityRemoveTraits }),
     buttonStyle: (buttonStyle: string) => ({ buttonStyle }), disabled: (disabled: boolean) => ({ disabled }),
     foregroundStyle: (foregroundStyle: string) => ({ foregroundStyle }), lineLimit: (lineLimit: number) => ({ lineLimit }),
     submitLabel: (submitLabel: string) => ({ submitLabel }),
-    accessibilityHidden: mod, accessibilityLabel: mod, autocorrectionDisabled: mod, defaultScrollAnchorForRole: mod,
+    accessibilityHidden: mod, accessibilityLabel: mod, autocorrectionDisabled: mod,
     fixedSize: (fixedSize: unknown) => ({ fixedSize }), tint: (tint: string) => ({ tint }),
     controlSize: mod, font: mod, frame: mod, kerning: mod, keyboardType: mod, listRowBackground: mod,
     listRowInsets: mod, listSectionMargins: (listSectionMargins: unknown) => ({ listSectionMargins }), minimumScaleFactor: mod, multilineTextAlignment: mod,
-    navigationTitle: (navigationTitle: string) => ({ navigationTitle }), onDisappear: mod, onSubmit: mod, padding: (padding: unknown) => ({ padding }),
-    pickerStyle: mod, scrollDismissesKeyboard: mod, tag: mod, textContentType: mod, textInputAutocapitalization: mod,
-    textSelection: mod, toolbarTitleDisplayMode: mod, truncationMode: mod,
+    onDisappear: mod, onSubmit: mod, padding: mod, pickerStyle: mod, tag: mod, textContentType: mod,
+    textInputAutocapitalization: mod, textSelection: mod, truncationMode: mod,
   };
 });
 
@@ -252,7 +251,6 @@ beforeEach(() => {
   harness.glass = true;
   harness.passkeys = true;
   harness.fontScale = 1;
-  harness.keyboardVisible = false;
   vi.clearAllMocks();
   harness.backHandlers = [];
   harness.account.signIn.mockReset();
@@ -300,21 +298,31 @@ describe('Sign-in actions', () => {
     expect(harness.account.addAccount).toHaveBeenCalledTimes(1);
   });
 
-  it('drops redundant top spacing under the navigation bar and moves the title into it while typing', () => {
-    harness.account.state = { status: 'signIn', server };
-    const { container, unmount } = wrap(<ConnectScreen />);
-    expect(container.querySelector('[data-top-margin="0"]')).not.toBeNull();
-    expect(container.querySelector('[data-top-padding="0"]')).not.toBeNull();
-    expect(screen.getByRole('heading', { name: 'Sign In' })).toBeTruthy();
-    expect(primaryAction('Sign In').closest('section')?.dataset.topMargin).toBeUndefined();
-    expect(container.querySelector('[data-nav-title="Sign In"]')).toBeNull();
-    unmount();
-
-    harness.keyboardVisible = true;
-    const typing = wrap(<ConnectScreen />);
-    expect(screen.queryByRole('heading', { name: 'Sign In' })).toBeNull();
-    expect(typing.container.querySelector('[data-nav-title="Sign In"]')).not.toBeNull();
-    expect(primaryAction('Sign In').closest('section')?.dataset.topMargin).toBe('4');
+  it.each([
+    { status: 'connect', cancel: false, bar: false, title: 'Connect to Server', input: 'Server address', action: 'Continue' },
+    { status: 'connect', cancel: true, bar: true, title: 'Connect to Server', input: 'Server address', action: 'Continue' },
+    { status: 'signIn', cancel: false, bar: true, title: 'Sign In', input: 'Password', action: 'Sign In' },
+  ])('keeps the native $title header, field and action in place while typing (cancel $cancel)', ({ status, cancel, bar, title, input, action }) => {
+    harness.account.state = { status, server, previous: null };
+    harness.account.cancelAdd = cancel ? vi.fn() : null;
+    wrap(<ConnectScreen />);
+    const heading = screen.getByRole('heading', { name: title });
+    expect(heading.closest('[data-bar]')?.getAttribute('data-bar')).toBe(String(bar));
+    const mark = screen.getByTestId('mark');
+    expect(mark.closest('header')).toBe(heading.parentElement);
+    const actions = primaryAction(action).closest('section');
+    expect(actions?.dataset.margin).toBe('4');
+    const editor = field(input);
+    act(() => editor.focus());
+    for (const event of ['keyboardWillShow', 'keyboardWillHide']) {
+      act(() => { harness.keyboard.dispatchEvent(new Event(event)); });
+      if (event === 'keyboardWillShow') fireEvent.change(editor, { target: { value: 'example' } });
+      expect(screen.getByTestId('mark')).toBe(mark);
+      expect(primaryAction(action).closest('section')).toBe(actions);
+      expect(actions?.dataset.margin).toBe('4');
+      expect(document.activeElement).toBe(editor);
+      expect(editor.value).toBe('example');
+    }
   });
 
   it('pops a library choice and cancels its unused session', async () => {
