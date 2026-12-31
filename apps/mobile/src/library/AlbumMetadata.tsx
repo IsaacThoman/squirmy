@@ -81,7 +81,7 @@ export function AlbumMetadata({ title, info, infoMenu, artist, artistLinks = noA
     {artist && (artistLinks.length
       ? <Pressable accessibilityRole="link" accessibilityHint={artistLinks.length > 1 ? 'Chooses an artist to open' : 'Opens the artist'}
         onPress={openArtist} hitSlop={{ top: artistSlop, bottom: artistSlop, left: 8, right: 8 }} style={({ pressed }) => [styles.artistPress, pressed && styles.pressed]}>
-        {/* A chevron after the name says it opens the artist, where over a cover the link is the text's own white or black. */}
+        {/* A chevron after the name says it opens the artist, even when the name matches the title. */}
         <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.artist, styles.link]} numberOfLines={2} lineBreakStrategyIOS="standard">
           {artist}{'\u2009'}<Icon name="chevron.right" size={chevronSize} color={colors.muted} style={{ transform: [{ translateY: -chevronLift }] }} />
         </Text>
@@ -161,8 +161,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   title: { color: colors.text, fontSize: titleSize, lineHeight: titleLine, fontWeight: '700', letterSpacing: 0.2, textAlign: 'center' },
   artistPress: { alignSelf: 'center' },
   artist: { color: colors.text, fontSize: 20, lineHeight: 25, fontWeight: '400', textAlign: 'center' },
-  // The artist opens their page: a link, in the accent colour (white or black over a cover, as Apple Music's).
-  link: { color: colors.accent },
+  link: { color: Platform.OS === 'ios' ? colors.text : colors.accent },
   line: { color: colors.muted, fontSize: 15, lineHeight: 20, textAlign: 'center' },
   // What the page is (its genre and year, "Playlist", "Mix") small and semibold under who, as Apple Music's album header.
   factsLine: { fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: -0.08, marginTop: 2 },
