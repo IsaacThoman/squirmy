@@ -18,6 +18,7 @@ import { explicitBlocked, isTrackBlocked } from '@/lib/catalog'
 import { isDesktopRuntime } from '@/lib/desktop'
 import { localStorageLocation } from '@/lib/device'
 import { formatBytes, plural } from '@/lib/format'
+import { savedSongs } from '@/lib/offline-downloads'
 import { useEventCallback } from '@/lib/use-event-callback'
 import { useViewer } from '@/player/on-demand-context'
 import { PlayerControlsContext } from '@/player/player-context'
@@ -97,7 +98,8 @@ export function DownloadsPanel({ onPlay, search }: DownloadsPanelProps) {
       }
     }
     const collections: PreparedCollection[] = []
-    for (const [key, { target, keys }] of groups) {
+    for (const [key, group] of groups) {
+      const { target, keys } = group
       if (target.kind === 'track') continue
       const title = target.kind === 'album' ? target.summary.title : target.summary.name
       const songs: TrackSummary[] = []
@@ -105,8 +107,9 @@ export function DownloadsPanel({ onPlay, search }: DownloadsPanelProps) {
         const saved = index.tracks[id]?.track
         if (saved) songs.push(saved)
       }
+      const { saved, total } = savedSongs(index, group)
       const kind = target.kind === 'album' ? `Album · ${target.summary.artistCredit}` : 'Playlist'
-      const count = songs.length === keys.length ? plural(songs.length, 'song') : `${songs.length} of ${keys.length} songs downloaded`
+      const count = saved === total ? plural(saved, 'song') : `${saved} of ${plural(total, 'song')}`
       const ownerOrArtist = target.kind === 'album' ? target.summary.artistCredit : target.summary.ownerName
       collections.push({
         key,
@@ -209,7 +212,7 @@ export function DownloadsPanel({ onPlay, search }: DownloadsPanelProps) {
       <div role="status" className="text-sm text-muted-foreground empty:hidden">
         {progress && (
           <div className="space-y-1.5">
-            <p>{progress.title} · {progress.total ? `${progress.done} of ${progress.total} songs saved` : 'Getting songs…'}</p>
+            <p>{progress.title} · {progress.total ? `${progress.done} of ${plural(progress.songs, 'song')} saved` : 'Getting songs…'}</p>
             <progress className="block w-full accent-primary" aria-label={`Downloading ${progress.title}`} value={progress.total ? progress.done : undefined} max={progress.total || undefined} />
           </div>
         )}

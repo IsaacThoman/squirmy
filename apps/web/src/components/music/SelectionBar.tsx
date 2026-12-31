@@ -8,7 +8,7 @@ import { DropdownMenu, MENU_DONE_MS, type MenuEntry, type MenuItem } from '@/com
 import { cn } from '@/lib/utils'
 
 /** One of the bar's buttons, described as a menu item is so the two say the same. */
-export type BarAction = MenuItem & { key: string }
+export type BarAction = Omit<MenuItem, 'done'> & { key: string; done?: string }
 
 type Feedback = { key: string; state: 'pending' | 'done' } | { key: string; state: 'failed'; message: string }
 

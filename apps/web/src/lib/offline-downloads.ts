@@ -88,6 +88,17 @@ const titleOf = (target: DownloadTarget) => target.kind === 'playlist' ? target.
 export const downloadKey = (target: DownloadTarget) =>
   target.kind === 'track' ? 'track:' + keyOf(target.summary) : target.kind + ':' + target.summary.id
 
+/** How many songs a download is of. An album or playlist counts those that cannot be saved, too. */
+export const targetSongs = (target: DownloadTarget) => target.kind === 'track' ? 1 : target.summary.trackCount
+
+/**
+ * How much of a download is on this device. A group's keys are only the songs the server had
+ * files for, so they alone would call a playlist saved whose other songs were skipped.
+ */
+export function savedSongs({ tracks }: DownloadIndex, { target, keys }: DownloadGroup): { saved: number; total: number } {
+  return { saved: keys.filter(key => tracks[key]).length, total: Math.max(targetSongs(target), keys.length) }
+}
+
 // Fast O(1) album-free lookup: store-owned indexes attach their incrementally maintained copy map;
 // ad-hoc DownloadIndex objects (e.g. test fixtures) fall back to a WeakMap built once per track map.
 const storeTracksById = new WeakMap<DownloadIndex, Map<string, Map<string, OfflineTrack>>>()
@@ -356,7 +367,8 @@ export function offlineStorageAvailable() {
   return typeof indexedDB !== 'undefined' && typeof caches !== 'undefined' && typeof URL.createObjectURL === 'function'
 }
 
-export type DownloadProgress = { key: string; title: string; done: number; total: number }
+/** `total` songs are being saved, of the `songs` the album or playlist has. */
+export type DownloadProgress = { key: string; title: string; done: number; total: number; songs: number }
 
 type ChannelMessage =
   | { type: 'changed'; revision: number }
@@ -833,7 +845,7 @@ export class OfflineDownloadStore {
     const onAbort = () => controller.abort(signal.reason)
     signal.addEventListener('abort', onAbort, { once: true })
     this.active = { key, controller }
-    this.progress = { key, title: titleOf(target), done: 0, total: 0 }
+    this.progress = { key, title: titleOf(target), done: 0, total: 0, songs: targetSongs(target) }
     this.publish()
     try {
       await work(controller.signal)
@@ -877,12 +889,16 @@ export class OfflineDownloadStore {
     const title = titleOf(target)
     const cache = await this.storage.openCache()
     const { TrackSummary } = await import('@squirmy/contracts')
-    let done = 0
+    const uniqueKeys = new Set(unique.map(([trackKey]) => trackKey))
+    const alreadySaved = this.groups[key]?.keys.filter(k => Boolean(this.tracks[k]) && !uniqueKeys.has(k)).length ?? 0
+    const songs = Math.max(targetSongs(target), this.groups[key]?.keys.length ?? unique.length)
+    const total = alreadySaved + unique.length
+    let done = alreadySaved
     let failed = 0
     let unreached = 0
     const refused = new Set<string>()
     let fatalError: unknown = null
-    this.progress = { key, title, done, total: unique.length }
+    this.progress = { key, title, done, total, songs }
     this.publish()
 
     const batchController = new AbortController()
@@ -1016,7 +1032,7 @@ export class OfflineDownloadStore {
               }
             }
           }
-          this.progress = { key, title, done, total: unique.length }
+          this.progress = { key, title, done, total, songs }
           this.publish()
         } finally {
           inFlightIds.delete(track.id)
