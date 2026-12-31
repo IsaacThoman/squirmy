@@ -999,6 +999,7 @@ export async function finishDelivery(jobId: string, signal?: AbortSignal, { leav
   let pollDelay = timing.pollMs
   let lastStep: string | null | undefined
   let lastAudioFiles: number | undefined
+  let readySince: number | undefined
   for (;;) {
     if (signal?.aborted) return
     const maxPollMs = Math.max(timing.pollMs, Math.min(2000, timing.pollMs * 8))
@@ -1082,7 +1083,12 @@ export async function finishDelivery(jobId: string, signal?: AbortSignal, { leav
       || placement.placed.length > 0
       || done.step !== lastStep
       || done.counts?.audioFiles !== lastAudioFiles
-    if (leaveOnceReady && !progressed && job.recordingIds.every((id) => announced.has(id))) return
+    if (leaveOnceReady && !progressed && done.step === 'identifying' && job.recordingIds.every((id) => announced.has(id))) {
+      readySince ??= Date.now()
+      if (Date.now() - readySince >= 1000) return
+    } else {
+      readySince = undefined
+    }
     lastStep = done.step
     lastAudioFiles = done.counts?.audioFiles
     pollDelay = progressed ? timing.pollMs : Math.min(maxPollMs, pollDelay * 2)
