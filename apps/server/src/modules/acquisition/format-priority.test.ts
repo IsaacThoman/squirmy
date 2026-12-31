@@ -211,7 +211,9 @@ describe('prioritized audio formats and automatic on-demand fallback', () => {
       expect(version()).toBeGreaterThan(before)
       expect(snap.session.current).toMatchObject({ trackId: atmosRec, state: 'ready' })
     })
-    expect((await jobsFor(atmosRec)).map((job) => [job.tier, job.status])).toEqual([['dolby_atmos', 'completed']])
+    await eventually(async () => {
+      expect((await jobsFor(atmosRec)).map((job) => [job.tier, job.status])).toEqual([['dolby_atmos', 'completed']])
+    })
     expect(await selectFile(atmosRec, { albumId: withAtmos.albumId, quality: 'original', codecs: 'eac3,aac,flac', userId: user.id }))
       .toMatchObject({ file: { codec: 'eac3', channels: 6 }, profile: 'original' })
 
@@ -226,10 +228,12 @@ describe('prioritized audio formats and automatic on-demand fallback', () => {
       expect(version()).toBeGreaterThan(before)
       expect(snap.session.current).toMatchObject({ trackId: lossyRec, state: 'ready' })
     })
-    expect((await jobsFor(lossyRec)).map((job) => [job.tier, job.status])).toEqual([
-      ['dolby_atmos', 'failed'],
-      ['lossy', 'completed'],
-    ])
+    await eventually(async () => {
+      expect((await jobsFor(lossyRec)).map((job) => [job.tier, job.status])).toEqual([
+        ['dolby_atmos', 'failed'],
+        ['lossy', 'completed'],
+      ])
+    })
     expect(await selectFile(lossyRec, { albumId: withLossy.albumId, quality: 'original', codecs: 'eac3,aac,flac', userId: user.id }))
       .toMatchObject({ file: { codec: 'aac', channels: 2 }, profile: 'original' })
 

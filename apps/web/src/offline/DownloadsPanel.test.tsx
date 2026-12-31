@@ -45,14 +45,14 @@ function local(index: DownloadIndex) {
     remove: vi.fn(async () => {}),
     removeTrack: vi.fn(async () => {}),
   } as unknown as OfflineDownloadStore
-  return { store, canDownload: true, error: null, download: vi.fn(async () => {}) }
+  return { store, canDownload: true, error: null, download: vi.fn(async () => true) }
 }
 
 const first = { ...track('night-swimming'), artistCredit: 'Míra Vale' }
 const second = track('amber')
 const firstKey = offlineTrackKey(first.id, first.album?.id)
 const secondKey = offlineTrackKey(second.id, second.album?.id)
-const playlist = { ...playlistSummaries[0]!, name: 'Night drives' }
+const playlist = { ...playlistSummaries[0]!, name: 'Night drives', trackCount: 4 }
 const collection = { kind: 'playlist' as const, summary: playlist }
 const index: DownloadIndex = {
   tracks: { [firstKey]: saved(first), [secondKey]: saved(second) },
@@ -295,7 +295,7 @@ describe('DownloadsPanel', () => {
     const downloads = local(index)
     renderWithApp(<OfflineDownloadsContext value={downloads}><Panel playTracks={playTracks} /></OfflineDownloadsContext>)
     await userEvent.type(screen.getByRole('searchbox'), 'drives')
-    expect(screen.getByRole('button', { name: 'Play Night drives' })).toHaveAccessibleDescription('Playlist · 3 of 4 songs downloaded')
+    expect(screen.getByRole('button', { name: 'Play Night drives' })).toHaveAccessibleDescription('Playlist · 3 of 4 songs')
     await userEvent.keyboard('{Enter}')
     expect(playTracks).toHaveBeenCalledWith([second, first, second], 0, { type: 'playlist', id: playlist.id, title: playlist.name }, { collection: true })
     await userEvent.click(screen.getByRole('button', { name: 'Remove download for Night drives' }))

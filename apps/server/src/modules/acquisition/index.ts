@@ -3,7 +3,7 @@ import type { ServerModule } from '../types.js'
 import { evictCache } from './evict.js'
 import { reconcileManagedAtStart } from './managed.js'
 import { fetchHoldingCover, runHoldingsSync, type HoldingArtworkJob, type HoldingsSyncJob } from './holdings-sync.js'
-import { announceHoldingRetry, finishDelivery, startJob, sweepJobs, type HoldingRetryJob, type StartJob } from './jobs.js'
+import { announceHoldingRetry, finishDelivery, startJob, sweepJobs, type FinishJob, type HoldingRetryJob, type StartJob } from './jobs.js'
 import { startOutcomes, stopOutcomes } from './outcomes.js'
 import { repairDeliveries } from './repair.js'
 import { checkProviders } from './providers.js'
@@ -34,9 +34,9 @@ export const acquisitionModule: ServerModule = {
     jobs.define<ResolveJob>('acquisition.resolve', { concurrency: 2, retryLimit: 1, timeoutSeconds: 120 }, runResolveJob)
     jobs.define<StartJob>('acquisition.start', { concurrency: 4, timeoutSeconds: 300 }, async ({ jobId, attempt, upcoming }) => startJob(jobId, attempt, upcoming))
     // Waits on the import, which waits on identification: allow as long as that may take.
-    jobs.define<StartJob>('acquisition.finish', { concurrency: 4, timeoutSeconds: 3 * 60 * 60 }, async ({ jobId }, { signal }) => {
+    jobs.define<FinishJob>('acquisition.finish', { concurrency: 4, timeoutSeconds: 3 * 60 * 60 }, async ({ jobId, heard }, { signal }) => {
       try {
-        await finishDelivery(jobId, signal)
+        await finishDelivery(jobId, signal, { leaveOnceReady: true, heard })
       } catch (error) {
         if (signal.aborted) return
         throw error

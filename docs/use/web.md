@@ -70,13 +70,15 @@ Create playlists from **+** in the sidebar (up to 10,000 songs per playlist and 
 
 - **Collaborators**: **⋯ → Collaborators** invites server accounts as **Can edit songs** or **Add only** (including on private playlists); songs show who added them.
 - **Folders**: create personal folders via **+ → Playlist folder** or **Library → Playlists → New folder**; deleting a folder returns its playlists to the top level.
-- **Import and export**: **Import playlist** accepts UTF-8 M3U, M3U8, XSPF, plain text (`Artist - Title` per line), and Spotify [Exportify CSV](https://github.com/watsonbox/exportify#export-format) (matches indexed server files; never fetches external URLs). **⋯ → Export playlist** downloads M3U8, XSPF, or JSON.
+- **Import and export**: **Import playlist** accepts UTF-8 M3U, M3U8, XSPF, plain text (`Artist - Title` per line), and Spotify [Exportify CSV](https://github.com/watsonbox/exportify#export-format) (matches indexed server files; never fetches external URLs). A title such as `Song - Remastered 2009` matches the edition you have; live, remix, acoustic and demo versions are never swapped for one another. **⋯ → Export playlist** downloads M3U8, XSPF, or JSON.
 - **Explore mixes**: open **Library → Mixes** (or **See all** on Home's **Made for you**) to browse your daily **Made for you** picks plus 120+ mixes across **Moods & vibes**, **Activities & moments**, **Genres** (including every genre on your server), **Decades & eras**, and **Discovery & library**. Hearting any mix saves that exact mix to your library with a stable identity while its songs refresh daily, or choose **⋯ → Customize as mix…** to fork its recipe.
 - **Custom mixes**: start from **+ → Mix**, **Library → Mixes → New mix**, or **⋯ → Customize as mix…** on a Home, preset, or Similar songs mix. Build from seeds, a blueprint (**New to you**, **New releases**, **Trending**, **Your library, daily**, **Old favorites**, **Wind down**, **New on this server**), or **From scratch**. Blend up to six sources, tune vibe chips, filters (genres, decades, ratings, lossless, unplayed), sound sliders (tempo, energy, danceability), order, **Don't affect recommendations**, and a **Manual**, **Daily**, **Weekly**, or **Monthly** schedule. Use **⋯** on a mix to **Refresh now**, **Save as playlist**, or restore **Past refreshes…**.
 
 ## Listening offline
 
-Choose **Download for offline** in a song, album, or playlist menu (separate from **Download file**, which saves raw audio to disk). Lyrics save with tracks. Play saved music from **Downloads** in the sidebar (Home opens straight there offline) and manage storage in **Settings → Downloads**. Collections save as snapshots.
+Choose **Download for offline** in a song, album, or playlist menu (separate from **Download file**, which saves raw audio to disk). Lyrics save with tracks. Play saved music from **Downloads** in the sidebar (Home opens straight there offline) and manage storage in **Settings → Downloads**. Collections save as snapshots. Only songs that are on the server can be saved. If an album or playlist has others, its menu says how many were saved, such as **5 of 17 songs saved**, and **Download for offline** there adds songs the server has gained since.
+
+A download interrupted by closing the tab, reloading or losing the connection continues the next time Squirmy is open and can reach the server, in the quality it started with. Remove it from **Downloads** to stop it. If the browser runs out of storage, remove something and choose **Download for offline** again.
 
 > **Requirements:** Offline downloads require **HTTPS** or `localhost` in a browser supporting service workers and offline storage. Downloads are stored per browser profile and account; clearing the site's browser data removes them.
 
@@ -109,7 +111,8 @@ Press **`?`** outside any text field or menu for the full list. On Mac, use `⌘
 | `Space` | Play or pause |
 | `←` / `→` | Seek back / forward 5 seconds |
 | `Shift+←` / `Shift+→` | Previous / next song |
-| `↑` / `↓` | Volume up / down (5%) on playing device |
+| `↑` / `↓` | Volume up / down (5%) on playing device. In a song list, or after you select a song, previous / next row |
+| `Shift+↑` / `Shift+↓` | Select a range of songs |
 | `M` | Mute or unmute |
 | `S` / `R` | Toggle shuffle / cycle repeat |
 | `L` | Toggle lyrics in full screen, or save or remove the current song outside full screen |

@@ -10,7 +10,7 @@ import { creditKey, matchKey } from '../../lib/text.js'
 import { uuidArray } from '../catalog/sql.js'
 import { albumForTrackWhen } from '../catalog/summaries.js'
 import { pickedBy } from '../catalog/versions.js'
-import { textArray } from '../search/keys.js'
+import { editionFreeKey, editionFreeTitle, textArray } from '../search/keys.js'
 import { playlistVisibleTo } from './playlist-access.js'
 import { createPlaylist, playlistFull } from './playlists.js'
 
@@ -152,12 +152,28 @@ function libraryPath(value: string): string | null {
   return posix.normalize(value.replaceAll('\\', '/'))
 }
 
-type Candidate = { trackId: string; albumId: string | null; key: string; relPath: string; absolute: string; albumKey: string | null; owned: boolean }
+type Candidate = { trackId: string; albumId: string | null; title: string; key: string; relPath: string; absolute: string; album: string | null; owned: boolean }
+
+/**
+ * The key of a song whichever edition its title names: "Low Tide - Remastered 2009" is "Low Tide".
+ * A clean edit is a different recording, so it stays apart, as live takes and remixes do, while
+ * still matching across remasters ("Low Tide (Clean) - 2011 Remaster" matches "Low Tide (Clean)").
+ */
+function songBaseKey(artistKey: string, title: string) {
+  return `${artistKey}|${matchKey(editionFreeTitle(title))}`
+}
+
+function songKey(artistKey: string, title: string) {
+  const plain = editionFreeTitle(title)
+  const edited = /\b(clean|edited)\b/i.test(title.slice(plain.length))
+  return `${artistKey}|${matchKey(plain)}${edited ? '|clean' : ''}`
+}
 
 async function matchEntries(entries: Entry[]) {
-  const keyFor = (entry: Entry) => entry.artist && entry.title ? creditKey(entry.artist, entry.title) : ''
+  const keyFor = (entry: Entry) => entry.artist && entry.title ? songKey(matchKey(entry.artist), entry.title) : ''
+  const baseKeyFor = (entry: Entry) => entry.artist && entry.title ? songBaseKey(matchKey(entry.artist), entry.title) : ''
   const pathsFor = (entry: Entry) => (entry.paths ?? []).flatMap((path) => libraryPath(path) ?? [])
-  const keys = [...new Set(entries.map(keyFor).filter((key) => key && !key.startsWith('|') && !key.endsWith('|')))]
+  const keys = [...new Set(entries.map(baseKeyFor).filter((key) => key && !key.startsWith('|') && !key.endsWith('|')))]
   const paths = [...new Set(entries.flatMap(pathsFor))]
   const relative = paths.filter((path) => !path.startsWith('/'))
   const absolute = paths.filter((path) => path.startsWith('/'))
@@ -192,8 +208,8 @@ async function matchEntries(entries: Entry[]) {
     if (branches.length) {
       pathRows = await db.execute<Candidate>(sql`
         with wanted(root_id, rel_path) as (${sql.join(branches, sql` union `)})
-        select r.id as "trackId", f.album_id as "albumId", r.match_key as key, f.rel_path as "relPath",
-          rtrim(root.path, '/') || '/' || f.rel_path as absolute, a.title_key as "albumKey", true as owned
+        select r.id as "trackId", f.album_id as "albumId", r.title, r.match_key as key, f.rel_path as "relPath",
+          rtrim(root.path, '/') || '/' || f.rel_path as absolute, a.title as album, true as owned
         from wanted q
         join media_files f on f.root_id = q.root_id and f.rel_path = q.rel_path
         join library_roots root on root.id = f.root_id
@@ -205,8 +221,12 @@ async function matchEntries(entries: Entry[]) {
   }
   const nameRows = keys.length ? await db.execute<Candidate>(sql`
     select r.id as "trackId", coalesce(placement.album_id, r.album_hint_id) as "albumId",
-      r.match_key as key, a.title_key as "albumKey", coalesce(placement.owned, false) as owned
-    from recordings r
+      r.title, r.match_key as key, a.title as album, coalesce(placement.owned, false) as owned
+    from unnest(${textArray(keys)}, ${textArray(keys.map((key) => key.split('|')[1]!))}) as wanted(key, title)
+    -- The title and the titles that go on from it (its editions), from recordings_title_key_prefix: '!' follows ' '.
+    join recordings r on (r.title_key collate "C" = wanted.title
+        or (r.title_key collate "C" >= wanted.title || ' ' and r.title_key collate "C" < wanted.title || '!'))
+      and (r.match_key = wanted.key or starts_with(r.match_key, wanted.key || ' '))
     left join lateral (
       select distinct f.album_id, true as owned from media_files f
       where f.recording_id = r.id and f.missing_since is null and not f.cached
@@ -215,7 +235,7 @@ async function matchEntries(entries: Entry[]) {
       where rt.recording_id = r.id
     ) placement on true
     left join albums a on a.id = coalesce(placement.album_id, r.album_hint_id)
-    where r.merged_into_id is null and r.match_key in (select unnest(${textArray(keys)}))
+    where r.merged_into_id is null
     order by r.id, placement.album_id`) : []
   const byPath = new Map<string, Candidate[]>()
   for (const row of pathRows) {
@@ -225,25 +245,32 @@ async function matchEntries(entries: Entry[]) {
       byPath.set(path, candidates)
     }
   }
+  const candidateKey = (row: Candidate) => songKey(row.key.split('|')[0]!, row.title)
   const byKey = new Map<string, Candidate[]>()
   for (const row of nameRows) {
-    const candidates = byKey.get(row.key) ?? []
+    const key = candidateKey(row)
+    const candidates = byKey.get(key) ?? []
     candidates.push(row)
-    byKey.set(row.key, candidates)
+    byKey.set(key, candidates)
   }
   const tracks: { trackId: string; albumId: string | null }[] = []
   const unmatched: PlaylistImportResult['unmatched'] = []
   for (const entry of entries) {
     const key = keyFor(entry)
+    const exactKey = key && creditKey(entry.artist!, entry.title!)
     const albumKey = entry.album ? matchKey(entry.album) : null
+    const albumSongKey = entry.album ? editionFreeKey(entry.album) : null
     const pathMatches = pathsFor(entry).flatMap((path) => byPath.get(path) ?? [])
-    const pathCandidates = key ? pathMatches.filter((row) => row.key === key) : pathMatches
+    const pathCandidates = key ? pathMatches.filter((row) => candidateKey(row) === key) : pathMatches
     const candidates = pathCandidates.length ? pathCandidates : byKey.get(key) ?? []
     let best: Candidate | undefined
     let bestScore = -1
     let tied = false
     for (const candidate of candidates) {
-      const score = Number(candidate.owned) + (albumKey && candidate.albumKey === albumKey ? 2 : 0)
+      // The album named in the file, then a song on the server, then the edition named in the file.
+      const sameAlbum = albumSongKey && candidate.album && editionFreeKey(candidate.album) === albumSongKey
+      const score = (sameAlbum ? 8 : 0) + (candidate.owned ? 4 : 0)
+        + (sameAlbum && matchKey(candidate.album!) === albumKey ? 2 : 0) + (candidate.key === exactKey ? 1 : 0)
       if (score > bestScore) {
         best = candidate
         bestScore = score

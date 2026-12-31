@@ -272,7 +272,11 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
   const onRowClick = (event: MouseEvent) => {
     if (present || !event.currentTarget.contains(event.target as Node) || onControl(event.target, event.currentTarget)) return
     // A mouse picks rows, as in a desktop music app: a click, ⌘/Ctrl-click and Shift-click.
-    if (pointer.current !== 'touch') return rowSelection?.onRowClick(index, event)
+    if (pointer.current !== 'touch') {
+      // A virtual list keeps the row and its neighbors mounted, so the arrows can go on from it.
+      onFocusRow?.(index)
+      return rowSelection?.onRowClick(index, event)
+    }
     if (!unavailable) play()
   }
 
