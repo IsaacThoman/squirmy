@@ -111,11 +111,15 @@ public final class Listeners<Value> {
   private final class Entry: Cancellable {
     let call: @MainActor (Value) -> Void
     weak var owner: Listeners?
+    var cancelled = false
     init(_ call: @escaping @MainActor (Value) -> Void, owner: Listeners) {
       self.call = call
       self.owner = owner
     }
-    func cancel() { owner?.remove(self) }
+    func cancel() {
+      cancelled = true
+      owner?.remove(self)
+    }
   }
 
   private var entries: [Entry] = []
@@ -129,7 +133,10 @@ public final class Listeners<Value> {
   }
 
   public func emit(_ value: Value) {
-    for entry in entries { entry.call(value) }
+    for entry in entries {
+      guard !entry.cancelled else { continue }
+      entry.call(value)
+    }
   }
 
   private func remove(_ entry: Entry) {

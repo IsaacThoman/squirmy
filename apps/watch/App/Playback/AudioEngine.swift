@@ -37,6 +37,8 @@ final class AudioEngine: PlayerEngine {
   private var wantsPlay = false
   /// The loaded item finished preparing (status ready and any initial seek done).
   private var itemPrepared = false
+  /// Whether remote streams may use cellular data.
+  var allowsCellular: (@MainActor () -> Bool)?
   /// A seek asked for before the item could take it.
   private var pendingSeekMs: Double?
   private var endedAtMs: Double = 0
@@ -137,7 +139,7 @@ final class AudioEngine: PlayerEngine {
     wantsPlay = request.autoplay
     itemPrepared = false
     pendingSeekMs = request.startMs > 0 ? request.startMs : nil
-    if let next, next.entryId == request.entryId, next.url == request.url, player.items().contains(next.item) {
+    if let next, next.entryId == request.entryId, next.url == request.url, next.item.status != .failed, player.items().contains(next.item) {
       // The preloaded item (a takeover, or a song chosen just as it was preloaded): its buffer is ready.
       current?.statusObservation?.invalidate()
       if let current, player.currentItem === current.item { player.advanceToNextItem() }
@@ -156,7 +158,12 @@ final class AudioEngine: PlayerEngine {
     applyGain()
     set(.loading)
     if wantsPlay { activateSession() }
-    if current?.item.status == .readyToPlay { itemReady() }
+    switch current?.item.status {
+    case .readyToPlay: itemReady()
+    case .failed:
+      if let current { fail(current.entryId, message: current.item.error?.localizedDescription ?? "This song can’t play.") }
+    default: break
+    }
   }
 
   func preload(_ request: EnginePreload?) {
@@ -231,7 +238,13 @@ final class AudioEngine: PlayerEngine {
   // MARK: Items
 
   private func makeItem(_ url: URL, _ media: EngineMedia) -> AVPlayerItem {
-    let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: !media.transcoded])
+    var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: !media.transcoded]
+    if !url.isFileURL {
+      let cellular = allowsCellular?() ?? true
+      options[AVURLAssetAllowsCellularAccessKey] = cellular
+      options[AVURLAssetAllowsExpensiveNetworkAccessKey] = cellular
+    }
+    let asset = AVURLAsset(url: url, options: options)
     let item = AVPlayerItem(asset: asset)
     item.audioTimePitchAlgorithm = .timeDomain
     // The song's own end, not the encoder's padding after it, where the server knows its frames.
@@ -268,7 +281,8 @@ final class AudioEngine: PlayerEngine {
     pendingSeekMs = nil
     let itemId = ObjectIdentifier(current.item)
     if let start {
-      current.item.seek(to: time(start), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+      current.item.seek(to: time(start), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+        guard finished else { return }
         Task { @MainActor [weak self] in
           guard let self, let item = self.current?.item, ObjectIdentifier(item) == itemId, self.state == .loading else { return }
           self.ready()
@@ -338,8 +352,22 @@ final class AudioEngine: PlayerEngine {
   }
 
   private func beginPlaying() {
-    if state == .ended { player.seek(to: .zero) }
-    player.playImmediately(atRate: Float(rate))
+    player.defaultRate = Float(rate)
+    if state == .ended {
+      let itemId = current.map { ObjectIdentifier($0.item) }
+      player.seek(to: .zero) { [weak self] finished in
+        guard finished else { return }
+        Task { @MainActor [weak self] in
+          guard let self, self.wantsPlay, let current = self.current, ObjectIdentifier(current.item) == itemId else { return }
+          self.player.play()
+          self.set(self.player.timeControlStatus == .playing ? .playing : .buffering)
+        }
+      }
+      set(.buffering)
+      return
+    }
+    // Use `play()` with `defaultRate` so `automaticallyWaitsToMinimizeStalling` buffers before rendering.
+    player.play()
     // `followPlayer` moves to playing once sound starts; until then it buffers.
     set(player.timeControlStatus == .playing ? .playing : .buffering)
   }
@@ -362,10 +390,15 @@ final class AudioEngine: PlayerEngine {
       current.statusObservation?.invalidate()
       self.current = next
       self.next = nil
-      self.itemPrepared = true
+      self.itemPrepared = next.item.status == .readyToPlay
       player.actionAtItemEnd = .pause
       applyGain()
-      state = wantsPlay ? .playing : .paused
+      if next.item.status == .failed {
+        listeners.emit(.ended(entryId: endedId))
+        fail(next.entryId, message: next.item.error?.localizedDescription ?? "This song can’t play.")
+        return
+      }
+      state = wantsPlay ? (player.timeControlStatus == .playing ? .playing : .buffering) : .paused
       listeners.emit(.ended(entryId: endedId))
       listeners.emit(.status(status))
     } else {

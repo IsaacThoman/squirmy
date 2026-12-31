@@ -73,7 +73,7 @@ public struct CoverPalette: Sendable, Equatable {
 
   /// The least opacity of `color` (from `from`, in steps of 0.02) that reads at `contrast` over `under`.
   public static func opacity(of color: RGB, over under: RGB, reaching contrast: Double, from: Double) -> Double {
-    var alpha = from
+    var alpha = from.isFinite ? min(1, max(0, from)) : 0
     while alpha < 1, contrastRatio(composite(color, alpha: alpha, over: under), under) < contrast { alpha = min(1, alpha + 0.02) }
     return alpha
   }
@@ -82,13 +82,15 @@ public struct CoverPalette: Sendable, Equatable {
 extension RGB {
   /// The colour mixed toward white by `amount` (0–1), in sRGB.
   public func lightened(_ amount: Double) -> RGB {
-    func mix(_ value: UInt8) -> UInt8 { UInt8(min(255, Double(value) + (255 - Double(value)) * amount).rounded()) }
+    let t = amount.isFinite ? min(1, max(0, amount)) : 0
+    func mix(_ value: UInt8) -> UInt8 { UInt8(min(255, max(0, Double(value) + (255 - Double(value)) * t)).rounded()) }
     return RGB(mix(r), mix(g), mix(b))
   }
 
   /// The colour mixed toward black by `amount` (0–1).
   public func darkened(_ amount: Double) -> RGB {
-    func mix(_ value: UInt8) -> UInt8 { UInt8((Double(value) * (1 - amount)).rounded()) }
+    let t = amount.isFinite ? min(1, max(0, amount)) : 0
+    func mix(_ value: UInt8) -> UInt8 { UInt8(min(255, max(0, Double(value) * (1 - t))).rounded()) }
     return RGB(mix(r), mix(g), mix(b))
   }
 
@@ -118,10 +120,13 @@ extension RGB {
   }
 
   public init(hue: Double, saturation: Double, brightness: Double) {
-    let h = (hue - hue.rounded(.down)) * 6
-    let c = brightness * saturation
+    let validHue = hue.isFinite ? hue : 0
+    let s = saturation.isFinite ? min(1, max(0, saturation)) : 0
+    let v = brightness.isFinite ? min(1, max(0, brightness)) : 0
+    let h = (validHue - validHue.rounded(.down)) * 6
+    let c = v * s
     let x = c * (1 - abs(h.truncatingRemainder(dividingBy: 2) - 1))
-    let m = brightness - c
+    let m = v - c
     let (r, g, b): (Double, Double, Double) = switch Int(h) {
     case 0: (c, x, 0)
     case 1: (x, c, 0)
@@ -130,6 +135,7 @@ extension RGB {
     case 4: (x, 0, c)
     default: (c, 0, x)
     }
-    self.init(UInt8(((r + m) * 255).rounded()), UInt8(((g + m) * 255).rounded()), UInt8(((b + m) * 255).rounded()))
+    func byte(_ channel: Double) -> UInt8 { UInt8(min(255, max(0, (channel * 255).rounded()))) }
+    self.init(byte(r + m), byte(g + m), byte(b + m))
   }
 }

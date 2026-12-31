@@ -58,18 +58,22 @@ final class PagedLoader<Item: Codable & Sendable & Identifiable> where Item.ID: 
     nextPageTask = nil
     if replacing { nextCursor = nil }
     let run = generation
+    let account = app.accountGeneration
+    error = nil
     isLoading = items.isEmpty
     moreFailed = false
+    var replaced = false
     defer { if run == generation { isLoading = false } }
     do {
       for try await cached in app.load(page(nil), refresh: refresh) {
-        guard run == generation else { return }
-        takeFirst(cached.value, replacing: replacing)
+        guard run == generation, account == app.accountGeneration else { return }
+        takeFirst(cached.value, replacing: replacing && !replaced)
+        replaced = true
         hasLoaded = true
         error = nil
       }
     } catch {
-      guard run == generation else { return }
+      guard run == generation, account == app.accountGeneration else { return }
       hasLoaded = true
       if items.isEmpty || replacing { self.error = error.asAPIError }
     }
@@ -77,13 +81,14 @@ final class PagedLoader<Item: Codable & Sendable & Identifiable> where Item.ID: 
 
   /// The first page: a fresh one replaces the saved one, keeping later pages already read when they still follow on.
   private func takeFirst(_ first: Page<Item>, replacing: Bool) {
-    if !replacing, items.count > firstPageCount, first.items.map(\.id) == items.prefix(firstPageCount).map(\.id) {
-      items.replaceSubrange(0..<firstPageCount, with: first.items)
+    let uniqueFirst = unique(first.items)
+    if !replacing, items.count > firstPageCount, uniqueFirst.map(\.id) == items.prefix(firstPageCount).map(\.id) {
+      items.replaceSubrange(0..<firstPageCount, with: uniqueFirst)
     } else {
-      items = unique(first.items)
+      items = uniqueFirst
       nextCursor = first.nextCursor
     }
-    firstPageCount = first.items.count
+    firstPageCount = uniqueFirst.count
   }
 
   /// Row prefetch, Load more and Shuffle all await the same in-flight page.
@@ -92,20 +97,21 @@ final class PagedLoader<Item: Codable & Sendable & Identifiable> where Item.ID: 
     if let nextPageTask { return await nextPageTask.value }
     guard let cursor = nextCursor else { return }
     let run = generation
+    let account = app.accountGeneration
     moreFailed = false
     let task = Task {
       defer { if generation == run { nextPageTask = nil } }
       guard !Task.isCancelled else { return }
       do {
         for try await cached in app.load(page(cursor), maxAge: 300) {
-          guard generation == run, nextCursor == cursor, !Task.isCancelled else { return }
+          guard generation == run, account == app.accountGeneration, nextCursor == cursor, !Task.isCancelled else { return }
           var known = Set(items.map(\.id))
           items += cached.value.items.filter { known.insert($0.id).inserted }
           nextCursor = cached.value.nextCursor
           break
         }
       } catch {
-        if generation == run, nextCursor == cursor, !Task.isCancelled { moreFailed = true }
+        if generation == run, account == app.accountGeneration, nextCursor == cursor, !Task.isCancelled { moreFailed = true }
       }
     }
     nextPageTask = task
@@ -158,7 +164,7 @@ struct LoadMoreRow<Item: Codable & Sendable & Identifiable>: View where Item.ID:
         .buttonStyle(.glass)
       } else if loader.hasMore {
         SkeletonRows(count: 2)
-          .task(id: loader.items.count) { await loader.loadMore(app) }
+          .task(id: loader.nextCursor) { await loader.loadMore(app) }
           .accessibilityLabel("Loading more")
       }
     }

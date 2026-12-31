@@ -73,6 +73,7 @@ struct SongsPage: View {
   @Environment(AppModel.self) private var app
 
   @State private var shuffling = false
+  @State private var shuffleTask: Task<Void, Never>?
 
   /// A long list (Liked Songs pages in thousands) puts Shuffle and Download first, where the
   /// crown does not have to travel to every song to reach them; a short one keeps them under
@@ -99,6 +100,11 @@ struct SongsPage: View {
       }
       if !actionsFirst, let download { DownloadStatusRow(kind: download.kind, id: download.id, title: download.title) }
       if !footer.isEmpty, !tracks.isEmpty { DetailsFooter(lines: footer) }
+    }
+    .onDisappear {
+      shuffleTask?.cancel()
+      shuffleTask = nil
+      shuffling = false
     }
   }
 
@@ -127,9 +133,12 @@ struct SongsPage: View {
       return
     }
     shuffling = true
-    Task {
+    shuffleTask?.cancel()
+    shuffleTask = Task {
       await paged.loadAll(app, upTo: 500)
       shuffling = false
+      shuffleTask = nil
+      guard !Task.isCancelled else { return }
       app.play(Array(paged.items.prefix(500)), context: context, shuffle: true)
     }
   }

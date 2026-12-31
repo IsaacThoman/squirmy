@@ -26,10 +26,12 @@ public struct APIError: Error, Sendable, Equatable, LocalizedError {
   public static let signedOut = APIError(status: 401, code: "unauthorized", message: "You’re signed out.")
 
   /// The request never reached the server, or no answer came back: trying again may work.
-  public var isConnectivity: Bool { status == 0 && code != "cancelled" }
+  public var isConnectivity: Bool { status == 0 && code != "cancelled" && code != "invalid_response" }
 
   /// The session token is no longer good: sign in again.
-  public var isUnauthorized: Bool { status == 401 && code != "two_factor_required" && code != "invalid_credentials" }
+  public var isUnauthorized: Bool {
+    status == 401 && code != "two_factor_required" && code != "invalid_credentials" && code != "invalid_code" && code != "invalid_challenge"
+  }
 
   /**
    * The server answered and will not serve this (gone, forbidden, not available): asking again
@@ -48,6 +50,8 @@ public struct APIError: Error, Sendable, Equatable, LocalizedError {
       return "Enter the code from your authenticator app."
     case "invalid_code":
       return "That code didn’t work. Try the next one."
+    case "invalid_challenge", "challenge_expired":
+      return "That sign-in expired. Enter your password again."
     case "too_many_requests", "rate_limited":
       return "Too many tries. Wait a moment and try again."
     case "pending_approval":

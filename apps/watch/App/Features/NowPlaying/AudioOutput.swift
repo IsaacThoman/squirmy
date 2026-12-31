@@ -22,18 +22,35 @@ final class AudioOutput {
 
   @ObservationIgnored private var observation: NSKeyValueObservation?
   @ObservationIgnored private var routeObserver: NSObjectProtocol?
+  @ObservationIgnored private var resetObserver: NSObjectProtocol?
 
   private init() {
     let session = AVAudioSession.sharedInstance()
     volume = Double(session.outputVolume)
-    observation = session.observe(\.outputVolume, options: [.new]) { [weak self] _, change in
-      guard let value = change.newValue else { return }
-      Task { @MainActor [weak self] in self?.volume = Double(value) }
-    }
+    observeVolume(session)
     routeObserver = NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
-      Task { @MainActor [weak self] in self?.refresh() }
+      MainActor.assumeIsolated { self?.refresh() }
+    }
+    resetObserver = NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        let session = AVAudioSession.sharedInstance()
+        self.volume = Double(session.outputVolume)
+        self.observeVolume(session)
+        self.refresh()
+      }
     }
     refresh()
+  }
+
+  private func observeVolume(_ session: AVAudioSession) {
+    observation?.invalidate()
+    observation = session.observe(\.outputVolume, options: [.new]) { [weak self] _, change in
+      guard let value = change.newValue else { return }
+      DispatchQueue.main.async { [weak self] in
+        MainActor.assumeIsolated { self?.volume = Double(value) }
+      }
+    }
   }
 
   func refresh() {
@@ -47,7 +64,7 @@ final class AudioOutput {
       symbol = lower.contains("airpods pro") ? "airpodspro" : lower.contains("airpods max") ? "airpodsmax" : lower.contains("airpods") ? "airpods" : lower.contains("beats") ? "beats.headphones" : "headphones"
       name = output.portName
       hasHeadphones = true
-    case .builtInSpeaker:
+    case .builtInSpeaker, .builtInReceiver:
       (name, symbol, hasHeadphones) = (DeviceIdentity.localName, "applewatch", false)
     default:
       (name, symbol, hasHeadphones) = (output.portName.isEmpty ? DeviceIdentity.localName : output.portName, "hifispeaker", true)
@@ -70,5 +87,9 @@ struct SystemVolumeControl: WKInterfaceObjectRepresentable {
 
   func updateWKInterfaceObject(_ control: WKInterfaceVolumeControl, context: Context) {
     if focused { control.focus() } else { control.resignFocus() }
+  }
+
+  static func dismantleWKInterfaceObject(_ control: WKInterfaceVolumeControl, coordinator: ()) {
+    control.resignFocus()
   }
 }

@@ -25,7 +25,8 @@ struct PlayPauseIntent: AudioPlaybackIntent {
 
   @MainActor
   func perform() async throws -> some IntentResult {
-    try await Self.handler?(play)
+    guard let handler = Self.handler else { throw PlayPauseIntentError.unavailable }
+    try await handler(play)
     return .result()
   }
 }
@@ -46,7 +47,16 @@ struct PlayPauseControlIntent: SetValueIntent, AudioPlaybackIntent {
 
   @MainActor
   func perform() async throws -> some IntentResult {
-    try await PlayPauseIntent.handler?(value)
+    guard let handler = PlayPauseIntent.handler else { throw PlayPauseIntentError.unavailable }
+    try await handler(value)
     return .result()
+  }
+}
+
+private enum PlayPauseIntentError: Error, CustomLocalizedStringResourceConvertible {
+  case unavailable
+
+  var localizedStringResource: LocalizedStringResource {
+    "Open Squirmy on your watch first."
   }
 }

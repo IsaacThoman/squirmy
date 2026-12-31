@@ -226,6 +226,9 @@ public final class SessionClient {
   @ObservationIgnored private var queueDuration: (revision: Int, ms: Double?)?
   @ObservationIgnored private var prediction: PredictionKey?
   @ObservationIgnored private var fade: Double?
+  @ObservationIgnored private var offlineExpiredTimer: Double?
+  @ObservationIgnored private var prepareToken = 0
+  @ObservationIgnored private var activeHandoffs: [String: CheckedContinuation<SessionMoveResult, Never>] = [:]
   @ObservationIgnored private var move: Move?
   @ObservationIgnored private var heldQueue: (version: Int, queue: SessionQueue)?
   @ObservationIgnored private var queueVersion: Int?
@@ -378,6 +381,9 @@ public final class SessionClient {
     flushTimer?.cancel()
     flushTimer = nil
     settleMove(.failed("disposed"))
+    let handoffs = activeHandoffs
+    activeHandoffs = [:]
+    for continuation in handoffs.values { continuation.resume(returning: .failed("disposed")) }
     stopEngine()
     followFade(false)
   }
@@ -412,6 +418,7 @@ public final class SessionClient {
 
   /// Unlike offline playback commands, a handoff is never applied optimistically or replayed.
   public func handoff(to target: String) async -> SessionMoveResult {
+    guard !Task.isCancelled else { return .failed("cancelled") }
     guard connection == .online else { return .failed("offline") }
     guard !outOfSession(target) else { return .failed("device_unavailable") }
     let epoch = self.epoch
@@ -419,25 +426,27 @@ public final class SessionClient {
     return await withTaskCancellationHandler {
       guard !Task.isCancelled else { return .failed("cancelled") }
       return await withCheckedContinuation { continuation in
+        activeHandoffs[id] = continuation
         // The server gives the receiver 12 s for a song, and a fresh 12 s when the song changes
         // meanwhile (it follows the source), up to this deadline.
         let payload = HandoffPayload(deviceId: target, deadlineAt: serverNow() + 26_000, id: id)
         transport.request("session:handoff", payload, timeoutMs: 28_000) { [weak self] result in
-          guard let self, self.epoch == epoch, self.connection == .online else {
-            return continuation.resume(returning: .failed("disconnected"))
+          guard let self, let pending = self.activeHandoffs.removeValue(forKey: id) else { return }
+          guard self.epoch == epoch, self.connection == .online else {
+            return pending.resume(returning: .failed("disconnected"))
           }
           if case .failure(.disconnected) = result {
-            return continuation.resume(returning: .failed("disconnected"))
+            return pending.resume(returning: .failed("disconnected"))
           }
           guard case .success(let args) = result, let ack = try? args.decode(CommandAck.self) else {
-            return continuation.resume(returning: .failed("timeout"))
+            return pending.resume(returning: .failed("timeout"))
           }
           switch ack {
-          case .failed(let error): continuation.resume(returning: .failed(error))
+          case .failed(let error): pending.resume(returning: .failed(error))
           case .ok(let version):
             // The handoff ack comes after the committed state on the same socket.
             let confirmed = self.server.map { $0.version >= version && $0.session.activeDeviceId == target } ?? false
-            continuation.resume(returning: confirmed ? .ok : .failed("output_changed"))
+            pending.resume(returning: confirmed ? .ok : .failed("output_changed"))
           }
         }
       }
@@ -497,7 +506,13 @@ public final class SessionClient {
       prediction = nil
     }
     guard isActive(), let current = local.current else { return }
-    if loadingEntryId == current.id && (trackId == nil || trackId == current.trackId) {
+    let affectsCurrent = trackId == nil || trackId == current.trackId
+    if affectsCurrent && refusedEntryId == current.id { refusedEntryId = nil }
+    let engineStatus = player?.engine.status
+    let currentNeedsLoad = affectsCurrent && current.state == .ready && current.blocked != true && (
+      loadingEntryId == current.id || engineStatus?.entryId != current.id || engineStatus?.state == .error
+    )
+    if currentNeedsLoad {
       load(current)
     } else if affectsPreload {
       preloadNext()
@@ -519,7 +534,7 @@ public final class SessionClient {
 
   /// Has the engine buffer the current entry so a transfer here starts at once ("Play here" is likely next).
   public func prepareTakeover() {
-    guard let player, !isActive(), let current = local.current, current.state == .ready,
+    guard let player, !isActive(), let current = local.current, current.state == .ready, current.blocked != true,
           !preparingTakeover || preloadTarget?.id != current.id else { return }
     setPreloadTarget(current)
     preparingTakeover = true
@@ -670,6 +685,8 @@ public final class SessionClient {
     remoteSignal = reply.signal
     // The server may have restarted, or this device moved session: it hears it again.
     sentSignal = nil
+    lastReport = nil
+    offlineExpiredTimer = nil
   }
 
   private func onMoved(_ reply: SessionHelloAck) {
@@ -759,8 +776,9 @@ public final class SessionClient {
 
   /// Commands made offline replay as they arrive; the engine's position follows them so the music does not jump back.
   private func sendEnginePosition() {
-    guard let status = player?.engine.status, status.entryId == rebase().current?.id, status.state != .idle else { return }
-    enqueue(.seek(positionMs: status.positionMs), newCommandId())
+    guard let status = player?.engine.status, status.entryId == rebase().current?.id,
+          status.state != .idle, status.state != .loading, status.state != .error, status.positionMs.isFinite else { return }
+    enqueue(.seek(positionMs: max(0, status.positionMs)), newCommandId())
   }
 
   private func disconnected() {
@@ -785,12 +803,18 @@ public final class SessionClient {
   /// Keeps the offset from the round trip with the lowest RTT, the least skewed by asymmetry.
   private func addClockSample(sentAt: Double, serverTime: Double, receivedAt: Double) {
     let rtt = receivedAt - sentAt
+    guard rtt.isFinite, serverTime.isFinite else { return }
+    if rtt < 0 {
+      if bestRtt == .infinity { offset = serverTime - receivedAt }
+      return
+    }
     guard rtt < bestRtt else { return }
     bestRtt = rtt
     offset = serverTime - (sentAt + rtt / 2)
   }
 
   private func onQueue(_ update: QueueUpdate) {
+    guard connection == .online else { return }
     if let server, update.version <= server.version { return }
     if let heldQueue, update.version < heldQueue.version { return }
     heldQueue = (update.version, update.queue)
@@ -799,7 +823,7 @@ public final class SessionClient {
   }
 
   private func onQueueOps(_ update: SessionQueueOps?, raw: SocketArguments) {
-    guard let server, !outOfSync else { return }
+    guard connection == .online, let server, !outOfSync else { return }
     guard let update else {
       // Unreadable: ask for the queue rather than guess.
       outOfSync = true
@@ -854,7 +878,7 @@ public final class SessionClient {
   }
 
   private func onState(_ update: StateUpdate) {
-    guard let server, update.version > server.version else { return }
+    guard connection == .online, let server, update.version > server.version else { return }
     var queue = server.session.queue
     if let heldQueue, heldQueue.version <= update.version {
       queue = heldQueue.queue
@@ -1149,10 +1173,12 @@ public final class SessionClient {
     }
     loadToken += 1
     loadingEntryId = nil
+    refusedEntryId = nil
     prediction = nil
     gain = nil
     fade = nil
     inEngine = [:]
+    sentSignal = nil
     lastReport = nil
     if player.engine.status.state != .idle { player.engine.stop() }
   }
@@ -1162,13 +1188,15 @@ public final class SessionClient {
     guard let player, connection == .online, !isActive(), local.current?.id == request.entry.id else { return }
     if preparation != nil { stopEngine() }
     preparation = request
+    prepareToken += 1
+    let token = prepareToken
     let entry = request.entry
     let resolving = describe(entry)
     Task { @MainActor [weak self] in
       guard let self else { return }
       let descriptor = try? await resolving()
       // The server asks again with the same id when the song changes: only the latest ask loads.
-      guard self.preparation?.id == request.id, self.preparation?.entry.id == entry.id, self.serverNow() < request.deadlineAt else { return }
+      guard token == self.prepareToken, self.preparation?.id == request.id, self.preparation?.entry.id == entry.id, self.serverNow() < request.deadlineAt else { return }
       guard let descriptor, let url = self.streamURL(descriptor) else {
         self.reportPreparation(request, status: .error, positionMs: 0)
         return
@@ -1210,19 +1238,20 @@ public final class SessionClient {
         guard token == self.loadToken else { return }
         self.loadingEntryId = nil
         let willRetry = !error.asAPIError.isRefusal
-        // Whatever the engine still holds is the entry before this one; it must not go on playing.
-        if player.engine.status.entryId != entry.id && player.engine.status.state != .idle { player.engine.stop() }
-        self.reportLoadFailure(entry, status: willRetry ? .buffering : .error)
         if willRetry && self.unloaded?.entryId != entry.id {
           self.unloaded = (entry.id, asked.anchorAt, asked.positionMs, startMs)
         }
+        if !willRetry {
+          self.refusedEntryId = entry.id
+        }
+        // Whatever the engine still holds is the entry before this one; it must not go on playing.
+        if player.engine.status.entryId != entry.id && player.engine.status.state != .idle { player.engine.stop() }
+        self.reportLoadFailure(entry, status: willRetry ? .buffering : .error)
         if willRetry {
           self.scheduler.after(self.options.retryMs) { [weak self] in
             guard let self, token == self.loadToken else { return }
             self.syncEngine(self.local, forceSeek: false)
           }
-        } else {
-          self.refusedEntryId = entry.id
         }
         player.onLoadError?(entry, error, willRetry)
         return
@@ -1368,7 +1397,8 @@ public final class SessionClient {
   }
 
   private func remainingSleep(_ session: Session) -> Double? {
-    guard session.sleepTimer != nil else { return nil }
+    guard let timer = session.sleepTimer else { return nil }
+    if case .time(let endsAt, _) = timer, offlineExpiredTimer == endsAt { return nil }
     let status = player?.engine.status
     let engineMs = status.flatMap { $0.entryId == session.current?.id && $0.state != .loading && $0.state != .error ? $0.positionMs : nil }
     func queued() -> Double? {
@@ -1407,6 +1437,7 @@ public final class SessionClient {
       guard let self, self.isActive(), let current = self.local.current, current.state == .ready else { return }
       self.applyGain(current)
       if self.connection != .online, self.local.playing, case .time(let endsAt, _) = self.local.sleepTimer, self.serverNow() >= endsAt + sleepOfflineGraceMs {
+        self.offlineExpiredTimer = endsAt
         self.dispatch(.pause)
       }
     }
@@ -1474,7 +1505,7 @@ public final class SessionClient {
         airPlay = status.airPlay
         recompute()
       }
-      let finishedLoading = engineState == .loading && status.state != .loading
+      let finishedLoading = engineState == .loading && status.state != .loading && status.state != .idle
       engineState = status.state
       report(status, periodic: false)
       if local.sleepTimer != nil { followFade(isActive() && local.playing) }

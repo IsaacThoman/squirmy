@@ -8,7 +8,7 @@ struct DevicesView: View {
     let remote = app.remoteDevice ?? snapshot.away?.device
     DevicesPage(activeId: activeId, remote: remote, awayId: snapshot.away?.id,
                 targetsKey: DeviceListInputs(revision: app.devicesRevision, local: app.deviceId,
-                                             active: activeId ?? app.deviceId, detached: snapshot.detached, phone: wakeablePhone))
+                                             active: activeId ?? app.deviceId, detached: snapshot.detached, offline: app.isOffline, phone: wakeablePhone))
   }
 
   private var wakeablePhone: DeviceTarget? {
@@ -24,6 +24,7 @@ private struct DeviceListInputs: Equatable {
   let local: String
   let active: String
   let detached: Bool
+  let offline: Bool
   let phone: DeviceTarget?
 }
 
@@ -88,7 +89,7 @@ private struct DevicesPage: View {
                 .accessibilityIdentifier("devices-reconnect")
               }
               .padding(.horizontal, 8)
-              .disabled(moving != nil)
+              .disabled(moving != nil || app.isOffline)
             } else {
               CurrentOutputRow(remote: remote, activeId: activeId)
             }
@@ -102,6 +103,7 @@ private struct DevicesPage: View {
                 .accessibilityIdentifier("devices-failure")
               Button("Try again") { pick(failure.target, resume: failure.resume) }
                 .buttonStyle(.glass)
+                .disabled(moving != nil || app.isOffline)
                 .accessibilityValue(failure.message)
                 .accessibilityFocused($failureFocused)
                 .accessibilityHint("Tries moving playback to \(failure.target.name)")
@@ -120,7 +122,7 @@ private struct DevicesPage: View {
               .foregroundStyle(Theme.secondary)
               .padding(.vertical, 3)
           }
-          if let remote, awayId != remote.id {
+          if let remote, awayId != remote.id, !app.isOffline {
             section("Connect volume")
             DeviceVolume(device: remote).disabled(moving != nil)
           }
@@ -165,7 +167,7 @@ private struct DevicesPage: View {
   }
 
   private func targets(_ key: DeviceListInputs, available: [DeviceInfo]) -> [DeviceTarget] {
-    guard !key.detached else { return [] }
+    guard !key.detached, !key.offline else { return [] }
     var targets: [DeviceTarget] = []
     if key.active != key.local {
       targets.append(DeviceTarget(id: key.local, name: DeviceIdentity.localName, kind: .watch))
@@ -223,7 +225,7 @@ private struct DevicesPage: View {
       }
       moving = nil
       moveTask = nil
-      guard visible else { return }
+      guard visible, !Task.isCancelled else { return }
       switch result {
       case .ok:
         Haptics.success()
@@ -266,7 +268,8 @@ private struct CurrentOutputRow: View {
     let name = remote?.name ?? DeviceIdentity.localName
     let kind = remote?.kind ?? .watch
     let state = activeId == nil ? "Current output" :
-      app.snapshot.away != nil ? "Disconnected" : !session.playing ? "Paused" : session.stalled ? "Loading" : "Playing"
+      app.isOffline && !app.playsHere ? "Offline" :
+      app.snapshot.away != nil ? "Disconnected" : !app.playingNow ? "Paused" : session.stalled ? "Loading" : "Playing"
     let track = activeId == nil ? nil : session.current.flatMap { app.summary(of: $0) }
     DeviceCard(name: name, kind: kind, detail: track?.title ?? state, artwork: track?.album?.artwork, selected: true)
       .accessibilityElement(children: .ignore)
@@ -395,12 +398,13 @@ private struct ChooseHeadphonesButton: View {
   }
 
   private func choose() async {
+    guard !working else { return }
     if output.hasHeadphones {
       showSettingsHelp = true
       return
     }
     working = true
-    _ = await app.playback.activate()
+    _ = await app.playback.chooseRoute()
     output.refresh()
     showSettingsHelp = !output.hasHeadphones
     working = false

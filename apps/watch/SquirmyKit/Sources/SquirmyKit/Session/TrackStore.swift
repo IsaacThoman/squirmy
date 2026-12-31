@@ -164,7 +164,7 @@ public final class TrackStore {
   }
 
   private func store(_ updates: [(Key, TrackSummary)]) {
-    guard updates.contains(where: { summaries[$0.0.key] != $0.1 }) else { return }
+    guard updates.contains(where: { summaries[$0.0.key] != $0.1 || missing[$0.0] != nil }) else { return }
     // Borrow the observable dictionary once for the entire batch, including FIFO evictions.
     func apply(_ values: inout [String: TrackSummary]) {
       for (key, track) in updates {
@@ -253,9 +253,17 @@ public final class TrackStore {
       let expiry = self.scheduler.now() + (confirmed ? 60_000 : 5_000)
       for key in batch {
         self.inFlight.remove(key)
-        // The server answers each requested ID's contexts in order, including default and
-        // redirected albums whose returned ID can differ from the one requested.
-        if let track = answers[key.trackId]?.popFirst() {
+        // Prefer an exact album match when multiple contexts for one track were batched;
+        // fall back to positional matching for default or redirected albums.
+        let matched: TrackSummary?
+        if let albumId = key.albumId, let bucket = answers[key.trackId], let matchIndex = bucket.firstIndex(where: { $0.album?.id == albumId }) {
+          var remaining = bucket
+          matched = remaining.remove(at: matchIndex)
+          answers[key.trackId] = remaining
+        } else {
+          matched = answers[key.trackId]?.popFirst()
+        }
+        if let track = matched {
           updates.append((key, track))
         } else {
           self.missSerial &+= 1

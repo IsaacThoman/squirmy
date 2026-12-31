@@ -19,7 +19,10 @@ public struct QRMatrix: Sendable, Equatable {
 
   public func isDark(row: Int, column: Int) -> Bool {
     guard row >= 0, column >= 0, row < size, column < size else { return false }
-    return modules[row * size + column]
+    let (product, overflow1) = row.multipliedReportingOverflow(by: size)
+    let (index, overflow2) = product.addingReportingOverflow(column)
+    guard !overflow1, !overflow2, index < modules.count else { return false }
+    return modules[index]
   }
 
   /// Reads a `data:image/svg+xml;base64,…` URL, or the SVG text itself. Nil when it is not the expected drawing.
@@ -50,7 +53,7 @@ public struct QRMatrix: Sendable, Equatable {
     while let move = scanner.firstIndex(of: "M") {
       scanner = scanner[scanner.index(after: move)...]
       let digits = scanner.prefix { $0.isNumber || $0 == "," }
-      let parts = digits.split(separator: ",")
+      let parts = digits.split(separator: ",", omittingEmptySubsequences: false)
       guard parts.count == 2, let x = Int(parts[0]), let y = Int(parts[1]) else { return nil }
       let column = x / pixel
       let row = y / pixel

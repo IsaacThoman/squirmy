@@ -37,6 +37,7 @@ private struct TrackLyrics: View {
   private struct Lookup: Equatable {
     let retry: Int
     let unavailable: Bool
+    let offline: Bool
   }
 
   var body: some View {
@@ -55,7 +56,7 @@ private struct TrackLyrics: View {
           }
         }
       }
-      .task(id: Lookup(retry: retry, unavailable: summary?.hasLyrics == false)) { await load() }
+      .task(id: Lookup(retry: retry, unavailable: summary?.hasLyrics == false, offline: app.isOffline)) { await load() }
       // A container, so the name does not pass down to the Now button.
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("lyrics")
@@ -92,11 +93,15 @@ private struct TrackLyrics: View {
     let refresh = retry > 0
     if summary?.hasLyrics == false, !refresh { return }
     await lyrics.load(app, .lyrics(trackId), maxAge: 3600, refresh: refresh)
+    if lyrics.value?.pending == true, !app.isOffline {
+      // A cached `pending: true` may have finished on the server already: refresh immediately once.
+      await lyrics.load(app, .lyrics(trackId), maxAge: 0, refresh: true)
+    }
     var attempts = 0
-    while lyrics.value?.pending == true, attempts < 20, !Task.isCancelled {
+    while lyrics.value?.pending == true, !app.isOffline, attempts < 20, !Task.isCancelled {
       attempts += 1
-      try? await Task.sleep(for: .seconds(3))
-      guard !Task.isCancelled else { return }
+      do { try await Task.sleep(for: .seconds(3)) } catch { return }
+      guard !Task.isCancelled, !app.isOffline else { return }
       await lyrics.load(app, .lyrics(trackId), maxAge: 0, refresh: true)
     }
     if !Task.isCancelled { exhausted = lyrics.value?.pending == true }

@@ -22,7 +22,9 @@ extension AppModel {
     #if DEBUG
       if let hook = ProcessInfo.processInfo.environment["SQUIRMY_LOST_OUTPUT"], !hook.isEmpty {
         let parts = hook.split(separator: "|").map(String.init)
-        return LostOutput(name: parts[0], kind: parts.count > 1 ? DeviceKind(rawValue: parts[1]) ?? .other : .tv, reconnecting: parts.count > 2 && parts[2] == "reconnecting")
+        if let name = parts.first, !name.isEmpty {
+          return LostOutput(name: name, kind: parts.count > 1 ? DeviceKind(rawValue: parts[1]) ?? .other : .tv, reconnecting: parts.count > 2 && parts[2] == "reconnecting")
+        }
       }
     #endif
     return disconnectedOutput.map { LostOutput(name: $0.name, kind: $0.kind, reconnecting: $0.reconnecting) }
@@ -30,7 +32,7 @@ extension AppModel {
 
   /// Plays on this watch from where the lost device was.
   func playHereAfterLosingOutput() async {
-    report(await playHereAfterDisconnect(), on: "This Watch")
+    report(await playHereAfterDisconnect(), on: DeviceIdentity.localName)
   }
 
   /// Asks the lost device to take playback again.

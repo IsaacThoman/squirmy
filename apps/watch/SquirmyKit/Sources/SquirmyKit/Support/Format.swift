@@ -85,11 +85,12 @@ public func releaseSubtitle(year: Int?, type: AlbumType) -> String {
 /// A stored release date (`2021`, `2021-11`, `2021-11-22`) as `Nov 22, 2021`, `Nov 2021` or `2021`.
 public func formatReleaseDate(_ date: String) -> String? {
   let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-  let parts = date.prefix(10).split(separator: "-").map(String.init)
-  guard let year = parts.first, year.count == 4, Int(year) != nil else { return nil }
-  guard parts.count > 1, let month = Int(parts[1]), (1...12).contains(month) else { return year }
+  let parts = date.prefix(10).split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+  func asciiDigits(_ text: String) -> Bool { !text.isEmpty && text.allSatisfy { $0.isASCII && $0.isNumber } }
+  guard let year = parts.first, year.count == 4, asciiDigits(year) else { return nil }
+  guard parts.count > 1, asciiDigits(parts[1]), let month = Int(parts[1]), (1...12).contains(month) else { return year }
   let name = months[month - 1]
-  if parts.count > 2, let day = Int(parts[2]), (1...31).contains(day) { return "\(name) \(day), \(year)" }
+  if parts.count > 2, asciiDigits(parts[2]), let day = Int(parts[2]), (1...31).contains(day) { return "\(name) \(day), \(year)" }
   return "\(name) \(year)"
 }
 

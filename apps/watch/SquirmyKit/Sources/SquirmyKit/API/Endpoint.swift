@@ -31,7 +31,10 @@ public struct Endpoint<Response: Decodable & Sendable>: Sendable, Hashable {
   /// Names the answer in the response cache: the path and query, never the token.
   public var cacheKey: String {
     guard !query.isEmpty else { return path }
-    return path + "?" + query.map { "\($0.name)=\($0.value ?? "")" }.joined(separator: "&")
+    var components = URLComponents()
+    components.queryItems = query
+    let encoded = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B") ?? ""
+    return encoded.isEmpty ? path : "\(path)?\(encoded)"
   }
 
   public var isCacheable: Bool { method == "GET" }

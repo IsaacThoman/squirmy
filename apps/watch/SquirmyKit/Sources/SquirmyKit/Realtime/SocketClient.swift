@@ -24,6 +24,8 @@ public final class SocketClient: SessionTransport {
     didSet { if status != oldValue { onStatusChange?(status) } }
   }
   public var isConnected: Bool { status == .connected }
+  /// True when the latest transport failure was an OS-reported offline URL error.
+  public private(set) var lastFailureWasOffline = false
   /// Every change of `status`, including a first attempt that failed (which `onConnectionChange` does not report).
   public var onStatusChange: (@MainActor (Status) -> Void)?
   /// The server refused the token: the app signs out. The client stops.
@@ -32,6 +34,7 @@ public final class SocketClient: SessionTransport {
   private let baseURL: URL
   private let token: @MainActor () -> String?
   private let urlSession: URLSession
+  private let ownsSession: Bool
   private let scheduler: Scheduler
   private let connectionListeners = Listeners<Bool>()
   private var eventListeners: [String: Listeners<SocketArguments>] = [:]
@@ -53,15 +56,17 @@ public final class SocketClient: SessionTransport {
   private var nextAckId = 0
   private var acks: [Int: (event: String, callback: @MainActor (Result<SocketArguments, TransportError>) -> Void, timer: Cancellable)] = [:]
   private var watchdog: Cancellable?
+  private var connectTimer: Cancellable?
   private var retry: Cancellable?
   private var failures = 0
 
-  public init(baseURL: URL, token: @escaping @MainActor () -> String?, urlSession: URLSession? = nil, scheduler: Scheduler = SystemScheduler.shared) {
+  public init(baseURL: URL, token: @escaping @MainActor () -> String?, urlSession: URLSession? = nil, scheduler: Scheduler = SystemScheduler.shared, onCellular: (@Sendable (Bool) -> Void)? = nil) {
     self.baseURL = baseURL
     self.token = token
     self.scheduler = scheduler
     if let urlSession {
       self.urlSession = urlSession
+      self.ownsSession = false
     } else {
       let configuration = URLSessionConfiguration.default
       configuration.httpCookieStorage = nil
@@ -69,8 +74,20 @@ public final class SocketClient: SessionTransport {
       configuration.urlCache = nil
       configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
       configuration.waitsForConnectivity = false
-      self.urlSession = URLSession(configuration: configuration)
+      let delegate = onCellular.map(NetworkMetricsDelegate.init(onCellular:))
+      self.urlSession = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+      self.ownsSession = true
     }
+  }
+
+  isolated deinit {
+    getTask?.cancel()
+    postTask?.cancel()
+    closeTask?.cancel()
+    watchdog?.cancel()
+    connectTimer?.cancel()
+    retry?.cancel()
+    if ownsSession { urlSession.invalidateAndCancel() }
   }
 
   // MARK: Lifecycle
@@ -86,29 +103,31 @@ public final class SocketClient: SessionTransport {
     guard status != .stopped else { return }
     let wasConnected = isConnected
     let sid = self.sid
-    reset()
-    status = .stopped
     retry?.cancel()
     retry = nil
+    lastFailureWasOffline = false
+    let waiting = reset()
     if let sid { sendClose(sid) }
+    status = .stopped
+    for callback in waiting { callback(.failure(.disconnected)) }
     if wasConnected { connectionListeners.emit(false) }
   }
 
   /**
    * Tries again now rather than at the next backoff step (the network came back, the app came
-   * to the foreground). When connected, checks the connection is still alive by its heartbeat.
+   * to the foreground). When connected or connecting, checks the connection is still alive by its heartbeat.
    */
   public func reconnectNow() {
     guard networkAvailable else { return }
     switch status {
-    case .stopped, .connecting: return
+    case .stopped: return
     case .waiting:
       retry?.cancel()
       retry = nil
       failures = 0
       open()
-    case .connected:
-      if scheduler.now() - lastPing >= heartbeatLimit {
+    case .connecting, .connected:
+      if lastPing > 0, scheduler.now() - lastPing >= heartbeatLimit {
         fail()
         reconnectNow()
       }
@@ -170,38 +189,64 @@ public final class SocketClient: SessionTransport {
   }
 
   private func open() {
-    reset()
+    let waiting = reset()
     guard let token = token() else {
       status = .stopped
+      for callback in waiting { callback(.failure(.disconnected)) }
       onUnauthorized?()
       return
     }
     status = .connecting
     let generation = self.generation
+    for callback in waiting { callback(.failure(.disconnected)) }
+    guard generation == self.generation, status == .connecting else { return }
     var request = URLRequest(url: url(sid: nil), timeoutInterval: 15)
     request.httpMethod = "GET"
     getTask = Task { @MainActor [weak self] in
       guard let self else { return }
       let result = await self.exchange(request)
       guard generation == self.generation else { return }
-      guard case .success(let body) = result else { return self.fail() }
+      guard case .success(let body) = result else {
+        if case .failure(let error) = result { self.fail(offline: Self.isImmediateOffline(error)) }
+        return
+      }
       let packets = await self.decoder.decode(body, requests: [:])
       guard generation == self.generation else { return }
       guard case .open(let handshake) = packets.first?.engine else { return self.fail() }
       self.sid = handshake.sid
-      self.pingInterval = handshake.pingInterval
-      self.pingTimeout = handshake.pingTimeout
+      self.pingInterval = Self.clampHeartbeat(handshake.pingInterval, fallback: 25_000)
+      self.pingTimeout = Self.clampHeartbeat(handshake.pingTimeout, fallback: 20_000)
       self.maxPayload = max(1, handshake.maxPayload ?? 1_000_000)
       self.receivedHeartbeat()
+      self.connectTimer?.cancel()
+      self.connectTimer = self.scheduler.after(15_000) { [weak self] in
+        guard let self, generation == self.generation, self.status == .connecting else { return }
+        self.fail()
+      }
       guard let connect = try? SocketPacket.encodeConnect(token: token) else { return self.fail() }
       self.send(connect)
       self.handle(packets.dropFirst(), generation: generation)
-      self.poll()
+      if generation == self.generation { self.poll() }
     }
   }
 
-  /// Forgets the engine.io session: answers waiting acks with `disconnected`, drops the outbox.
-  private func reset() {
+  private static func clampHeartbeat(_ value: Double, fallback: Double) -> Double {
+    guard value.isFinite, value > 0 else { return fallback }
+    return min(300_000, max(100, value))
+  }
+
+  private static func isImmediateOffline(_ error: Error) -> Bool {
+    guard let urlError = error as? URLError else { return false }
+    switch urlError.code {
+    case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff:
+      return true
+    default:
+      return false
+    }
+  }
+
+  /// Forgets the engine.io session: returns waiting ack callbacks and drops the outbox.
+  private func reset() -> [@MainActor (Result<SocketArguments, TransportError>) -> Void] {
     generation += 1
     sid = nil
     getTask?.cancel()
@@ -215,29 +260,34 @@ public final class SocketClient: SessionTransport {
     polling = false
     watchdog?.cancel()
     watchdog = nil
+    connectTimer?.cancel()
+    connectTimer = nil
     let waiting = acks
     acks = [:]
-    for (_, pending) in waiting.sorted(by: { $0.key < $1.key }) {
+    return waiting.sorted(by: { $0.key < $1.key }).map { _, pending in
       pending.timer.cancel()
-      pending.callback(.failure(.disconnected))
+      return pending.callback
     }
   }
 
   /// The connection was lost: tells the listeners and tries again after a backoff.
-  private func fail() {
+  private func fail(offline: Bool = false) {
     guard status != .stopped else { return }
     let wasConnected = isConnected
-    reset()
-    status = .waiting
+    lastFailureWasOffline = offline
+    let waiting = reset()
+    let generation = self.generation
     failures += 1
     // 0.5 s, 1 s, 2 s, 4 s, then every 5 s, with jitter so devices do not reconnect in step.
     let delay = min(5000, 500 * pow(2, Double(min(failures - 1, 4)))) * Double.random(in: 0.8...1.2)
     retry?.cancel()
     retry = nil
+    status = .waiting
+    for callback in waiting { callback(.failure(.disconnected)) }
     if wasConnected { connectionListeners.emit(false) }
-    guard networkAvailable else { return }
+    guard generation == self.generation, status == .waiting, networkAvailable else { return }
     retry = scheduler.after(delay) { [weak self] in
-      guard let self, self.status == .waiting else { return }
+      guard let self, generation == self.generation, self.status == .waiting else { return }
       self.retry = nil
       self.open()
     }
@@ -265,7 +315,10 @@ public final class SocketClient: SessionTransport {
       guard let self else { return }
       let result = await self.exchange(request)
       guard generation == self.generation else { return }
-      guard case .success(let body) = result else { return self.fail() }
+      guard case .success(let body) = result else {
+        if case .failure(let error) = result { self.fail(offline: Self.isImmediateOffline(error)) }
+        return
+      }
       let packets = await self.decoder.decode(body, requests: self.acks.mapValues(\.event))
       guard generation == self.generation else { return }
       self.polling = false
@@ -303,7 +356,10 @@ public final class SocketClient: SessionTransport {
       let result = await self.exchange(request)
       guard generation == self.generation else { return }
       self.posting = false
-      guard case .success = result else { return self.fail() }
+      guard case .success = result else {
+        if case .failure(let error) = result { self.fail(offline: Self.isImmediateOffline(error)) }
+        return
+      }
       self.flush()
     }
   }
@@ -351,6 +407,9 @@ public final class SocketClient: SessionTransport {
     switch packet {
     case .connect:
       guard status == .connecting else { return }
+      connectTimer?.cancel()
+      connectTimer = nil
+      lastFailureWasOffline = false
       status = .connected
       failures = 0
       connectionListeners.emit(true)

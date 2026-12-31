@@ -2,7 +2,10 @@ import AVFoundation
 import Foundation
 import MediaPlayer
 import Observation
+import OSLog
 import UIKit
+
+private let playbackLog = Logger(subsystem: "com.isaacthoman.squirmy.watch", category: "Playback")
 
 /**
  * The watch as an audio device: the long-form audio session, the system's Now Playing
@@ -56,6 +59,7 @@ final class PlaybackService {
 
   private var sessionActive = false
   private var audioSessionConfigured = false
+  private var observingSystem = false
   private var remoteCommandsConfigured = false
   private var activating: Task<Bool, Never>?
   private var deactivating: Task<Void, Never>?
@@ -128,10 +132,12 @@ final class PlaybackService {
   // MARK: Audio session
 
   private func ensureAudioSessionConfigured() {
+    if !observingSystem {
+      observingSystem = true
+      observeSystem()
+    }
     guard !audioSessionConfigured else { return }
-    audioSessionConfigured = true
-    configureSession()
-    observeSystem()
+    if configureSession() { audioSessionConfigured = true }
   }
 
   private func ensureRemoteCommandsConfigured() {
@@ -140,9 +146,37 @@ final class PlaybackService {
     configureRemoteCommands()
   }
 
-  private func configureSession() {
+  @discardableResult
+  private func configureSession() -> Bool {
     // Long-form audio routes to headphones (or the speaker where the watch allows it), as Music does.
-    try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
+    do {
+      try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
+      return true
+    } catch {
+      playbackLog.error("AVAudioSession setCategory failed: \(error.localizedDescription, privacy: .public)")
+      return false
+    }
+  }
+
+  /// Presents watchOS's long-form audio route picker (even if currently active on built-in speaker),
+  /// and deactivates again when nothing is playing so an idle session is not leaked.
+  func chooseRoute() async -> Bool {
+    ensureAudioSessionConfigured()
+    ensureRemoteCommandsConfigured()
+    let previous = deactivating
+    await previous?.value
+    let active: Bool
+    do {
+      active = try await AVAudioSession.sharedInstance().activate(options: [])
+    } catch {
+      playbackLog.error("AVAudioSession route picker activation failed: \(error.localizedDescription, privacy: .public)")
+      active = false
+    }
+    sessionActive = active
+    if active && engine.status.state == .idle {
+      deactivate()
+    }
+    return active
   }
 
   /// Activates the session before sound starts. On a watch this may show the route picker.
@@ -213,7 +247,7 @@ final class PlaybackService {
     // Keep deactivating so activate() waits for any call already inside AVAudioSession.
     activating = nil
     pausedByInterruption = false
-    configureSession()
+    audioSessionConfigured = configureSession()
     if client?.snapshot.isActiveDevice == true, client?.snapshot.session.playing == true {
       client?.dispatch(.pause)
     }
@@ -239,8 +273,10 @@ final class PlaybackService {
   }
 
   private func routeChanged(_ reason: AVAudioSession.RouteChangeReason?) {
-    // Headphones gone: pause, as every player does, rather than play from somewhere else.
-    guard reason == .oldDeviceUnavailable, let client, client.snapshot.isActiveDevice, client.snapshot.session.playing else { return }
+    guard reason == .oldDeviceUnavailable else { return }
+    // Headphones disconnected: mark session inactive so the next play presents watchOS's route picker.
+    sessionActive = false
+    guard let client, client.snapshot.isActiveDevice, client.snapshot.session.playing else { return }
     client.dispatch(.pause)
   }
 

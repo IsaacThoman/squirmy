@@ -357,7 +357,7 @@ never make clients of their own.
 | `notice` | a toast to show (`message`, `kind` info/success/error, optional SF Symbol); the top layer shows it and sets it back to nil |
 | `route` | a screen to open (above) |
 | `settings` | `WatchSettings`: `streamQuality`, `cellularQuality`, `downloadQuality`, `streamOnCellular`, `downloadOnCellular`, `autoOpenNowPlaying`, `normalization`; changes save themselves |
-| `network` | `NetworkMonitor`: `isOnline`, `isCellular`, `path` |
+| `network` | `NetworkMonitor`: advisory `isCellular` and `path` (from `URLSessionTaskTransactionMetrics` and satisfied `NWPathMonitor` updates; never marks offline per TN3135) |
 | `downloads` | `DownloadService` (see Downloads) |
 | `phone` | `PhoneLink`: `isReachable`, `isCompanionInstalled`, `context` (what the phone said about itself) |
 | `snapshot` | the playback session (see Now Playing) |

@@ -31,15 +31,18 @@ final class ServerDiscovery {
 
   private(set) var servers: [Found] = []
 
-  @ObservationIgnored nonisolated(unsafe) private var browser: NWBrowser?
+  @ObservationIgnored private var browser: NWBrowser?
+  /// Latched once watchOS denies or fails local network browsing (TN3135) so dismissing the
+  /// keyboard does not restart `NWBrowser` in a loop.
+  @ObservationIgnored private var gaveUp = false
   private static let queue = DispatchQueue(label: "com.isaacthoman.squirmy.watch.discovery", qos: .utility)
 
-  deinit {
-    browser?.cancel()
+  isolated deinit {
+    stop(clear: false)
   }
 
   func start() {
-    guard browser == nil else { return }
+    guard browser == nil, !gaveUp else { return }
     let browser = NWBrowser(for: .bonjour(type: "_squirmy._tcp", domain: "local."), using: .tcp)
     browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
       let names = results.compactMap { result -> String? in
@@ -53,16 +56,17 @@ final class ServerDiscovery {
       }
     }
     browser.stateUpdateHandler = { [weak self, weak browser] state in
-      let gaveUp: Bool = switch state {
-      case .failed: true
-      // kDNSServiceErr_PolicyDenied: this app may not browse now.
-      case .waiting(.dns(let code)): code == -65570
+      let terminal: Bool = switch state {
+      case .failed, .waiting: true
       default: false
       }
-      guard gaveUp else { return }
+      guard terminal else { return }
       Task { @MainActor in
-        // Not allowed here (see above), or no network: nothing will be found, so stop asking.
+        // Not allowed here (TN3135), or no direct local network: stop asking for this session.
         guard let self, let browser, self.browser === browser else { return }
+        self.gaveUp = true
+        browser.browseResultsChangedHandler = nil
+        browser.stateUpdateHandler = nil
         browser.cancel()
         self.browser = nil
       }
@@ -72,6 +76,8 @@ final class ServerDiscovery {
   }
 
   func stop(clear: Bool = true) {
+    browser?.browseResultsChangedHandler = nil
+    browser?.stateUpdateHandler = nil
     browser?.cancel()
     browser = nil
     if clear { servers = [] }
