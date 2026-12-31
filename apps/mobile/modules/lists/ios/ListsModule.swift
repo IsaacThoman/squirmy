@@ -129,6 +129,8 @@ public final class ListsModule: Module {
     View(SortMenuView.self)
     View(SearchFieldView.self)
     View(GenreGridView.self)
+
+    View(AuthFormView.self)
 #endif
   }
 }

@@ -1,16 +1,17 @@
 import {
-  Button, Form, Host, HStack, NavigationDestination, NavigationStack, ProgressView, RNHostView, Section, SecureField, Spacer, Text, TextField, Toolbar, ToolbarItem,
+  Button, Host, HStack, NavigationDestination, NavigationStack, ProgressView, RNHostView, Section, SecureField, Spacer, Text, TextField, Toolbar, ToolbarItem,
   VStack, useNativeState, type SecureFieldRef, type TextFieldRef,
 } from '@expo/ui/swift-ui';
 import {
-  accessibilityAddTraits, accessibilityHidden, accessibilityLabel, accessibilityRemoveTraits, autocorrectionDisabled, defaultScrollAnchorForRole,
+  accessibilityHidden, accessibilityLabel, accessibilityRemoveTraits, autocorrectionDisabled,
   buttonStyle, controlSize, disabled, fixedSize, font, foregroundStyle,
-  frame, kerning, keyboardType, lineLimit, listRowBackground, listRowInsets, listSectionMargins, minimumScaleFactor, multilineTextAlignment, navigationTitle, onDisappear, onSubmit, padding,
-  scrollDismissesKeyboard, submitLabel, textContentType, textInputAutocapitalization, textSelection, tint, toolbarTitleDisplayMode, truncationMode,
+  frame, kerning, keyboardType, lineLimit, listRowBackground, listRowInsets, listSectionMargins, minimumScaleFactor, multilineTextAlignment, onDisappear, onSubmit, padding,
+  submitLabel, textContentType, textInputAutocapitalization, textSelection, tint, truncationMode,
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
-import { createContext, useContext, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
-import { Keyboard, KeyboardAvoidingView, Platform, PlatformColor, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { createContext, useContext, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
+import { Platform, PlatformColor, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { AuthFormView } from '../../modules/lists/auth';
 import { BrandMark } from '../BrandMark';
 import { isAccessibilitySize } from '../fontScale';
 import { IconButton, Symbol } from '../native/Controls';
@@ -50,7 +51,6 @@ const fieldModifiers: Record<FieldKind, ReturnType<typeof textContentType>[]> = 
 };
 
 const Pushed = createContext(false);
-const Typing = createContext(false);
 
 /**
  * A sign-in page: the mark, the title and what to do, then the form. While the keyboard is up
@@ -60,30 +60,14 @@ const Typing = createContext(false);
  */
 export function AuthPage({ title, message, onCancel, children }: AuthPageProps) {
   const colors = useColors();
-  const pushed = useContext(Pushed);
-  const hasBar = pushed || Boolean(onCancel);
-  const typing = useKeyboardShown();
-  // Under a navigation bar, the title moves into it while typing, which leaves room for the fields and the button.
-  const header = !(typing && hasBar);
-  // Anchored at the bottom as the keyboard takes room, so the button under the fields stays in view.
-  const form = <Form modifiers={[scrollDismissesKeyboard('interactively'), defaultScrollAnchorForRole('bottom', 'sizeChanges'),
-    frame({ maxWidth: readableWidth }), frame({ maxWidth: Infinity })]}>
-    {header && <Section modifiers={[...clearRow, ...(hasBar ? [listSectionMargins({ edges: 'top', length: 0 })] : [])]}>
-      <VStack spacing={8} modifiers={[frame({ maxWidth: Infinity }), padding({ top: typing ? 4 : hasBar ? 0 : 28, bottom: 4 })]}>
-        {!typing && <VStack modifiers={[padding({ bottom: 4 })]}>
-          <RNHostView matchContents>
-            <View style={styles.mark}><BrandMark size={markSize} /></View>
-          </RNHostView>
-        </VStack>}
-        <Text modifiers={[font({ textStyle: typing ? 'title2' : 'title', weight: 'bold' }), multilineTextAlignment('center'),
-          accessibilityAddTraits(['isHeader'])]}>{title}</Text>
-        <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted), multilineTextAlignment('center')]}>{message}</Text>
-      </VStack>
-    </Section>}
-    <Typing.Provider value={typing}>{children}</Typing.Provider>
-  </Form>;
+  const hasBar = useContext(Pushed) || Boolean(onCancel);
   return <Toolbar>
-    <VStack modifiers={[navigationTitle(header ? '' : title), toolbarTitleDisplayMode('inline'), frame({ maxWidth: Infinity, maxHeight: Infinity })]}>{form}</VStack>
+    <AuthFormView title={title} message={message} mutedColor={colors.muted} hasBar={hasBar}>
+      <RNHostView matchContents>
+        <View style={styles.mark}><BrandMark size={markSize} /></View>
+      </RNHostView>
+      {children}
+    </AuthFormView>
     <Toolbar.Content>
       {onCancel && <ToolbarItem placement="topBarTrailing">
         <Button label="Cancel" onPress={onCancel} />
@@ -91,9 +75,6 @@ export function AuthPage({ title, message, onCancel, children }: AuthPageProps) 
     </Toolbar.Content>
   </Toolbar>;
 }
-
-/** The widest a sign-in form gets, as on an iPad: the system's readable width. */
-const readableWidth = 560;
 
 export function AuthDestination({ value, children, didLeave }: { value: string; children: ReactNode; didLeave: () => void }) {
   return <NavigationDestination value={value}>
@@ -104,27 +85,11 @@ export function AuthDestination({ value, children, didLeave }: { value: string; 
 }
 
 export function AuthStack({ path, onBack, children }: { path: string[]; onBack: (depth: number) => void; children: ReactNode }) {
-  return <KeyboardAvoidingView behavior="padding" style={[styles.page, styles.grouped]}>
-    <Host style={styles.page}>
-      <NavigationStack path={path} onPathChange={next => { if (next.length < path.length) onBack(next.length); }}>
-        {children}
-      </NavigationStack>
-    </Host>
-  </KeyboardAvoidingView>;
-}
-
-/** Whether the keyboard is up, from the moment it starts to rise. */
-function useKeyboardShown(): boolean {
-  const [shown, setShown] = useState(() => Keyboard.isVisible());
-  useEffect(() => {
-    const show = Keyboard.addListener('keyboardWillShow', () => setShown(true));
-    const hide = Keyboard.addListener('keyboardWillHide', () => setShown(false));
-    return () => {
-      show.remove();
-      hide.remove();
-    };
-  }, []);
-  return shown;
+  return <Host style={styles.page}>
+    <NavigationStack path={path} onPathChange={next => { if (next.length < path.length) onBack(next.length); }}>
+      {children}
+    </NavigationStack>
+  </Host>;
 }
 
 export function AuthSection({ title, footer, tone, children }: AuthSectionProps) {
@@ -186,8 +151,7 @@ const destructiveTint = palettesFor(false, false).light.danger;
 
 /** Related actions share a clear row, without the gap between Form sections. */
 export function AuthActions({ children }: { children: ReactNode }) {
-  const typing = useContext(Typing);
-  return <Section modifiers={typing ? [...clearRow, listSectionMargins({ edges: 'vertical', length: 4 })] : clearRow}>
+  return <Section modifiers={[...clearRow, listSectionMargins({ edges: 'vertical', length: 4 })]}>
     <VStack spacing={12}><GroupedActions.Provider value>{children}</GroupedActions.Provider></VStack>
   </Section>;
 }
@@ -290,7 +254,6 @@ export function AuthServer({ server, onChange }: AuthServerProps) {
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1 },
-  grouped: { backgroundColor: PlatformColor('systemGroupedBackground') },
+  page: { flex: 1, backgroundColor: PlatformColor('systemGroupedBackground') },
   mark: { width: markSize, height: markSize },
 });
