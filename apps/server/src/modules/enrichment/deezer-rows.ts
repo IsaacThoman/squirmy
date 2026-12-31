@@ -22,7 +22,7 @@ import { remoteImage } from '../artwork/index.js'
 import { canonicalRelease } from '../catalog/availability.js'
 import { placeholderArtist, uuidArray } from '../catalog/sql.js'
 import { lockUpserts } from '../matching/apply.js'
-import { editionFreeKey, guessAlbumType, releaseKey, textArray } from '../search/keys.js'
+import { editionFreeKey, guessAlbumType, labelFreeKey, releaseKey, textArray } from '../search/keys.js'
 import { resolveMerged } from '../matching/merge.js'
 import { deezer } from '../metadata/index.js'
 import type { DeezerAlbum, DeezerArtist, DeezerTrack } from '../metadata/deezer.js'
@@ -416,11 +416,11 @@ async function deezerTrackAlbumRow(tx: Transaction, albumArtistId: string, credi
   if (existing) return existing
   const key = releaseKey(album.title)
   const type = guessAlbumType(album.title, [track.title])
-  const rows = await tx.execute<{ id: string; title: string; type: string }>(sql`
-    select a.id, a.title, a.type from albums a
+  const owned = sql`exists (select 1 from media_files f where f.album_id = a.id and (f.missing_since is null or f.remote))`
+  const rows = await tx.execute<{ id: string; title: string; type: string; owned: boolean }>(sql`
+    select a.id, a.title, a.type, ${owned} as owned from albums a
     where a.primary_artist_id = ${albumArtistId} and a.merged_into_id is null
-    order by exists (select 1 from media_files f where f.album_id = a.id and (f.missing_since is null or f.remote)) desc,
-      a.mbid is not null desc, (a.type = ${type}) desc, a.detail_level desc, a.id`)
+    order by ${owned} desc, a.mbid is not null desc, (a.type = ${type}) desc, a.detail_level desc, a.id`)
   const same = rows.find((row) => releaseKey(row.title) === key)
   const id = same?.id ?? newId()
   if (!same) {
@@ -437,7 +437,8 @@ async function deezerTrackAlbumRow(tx: Transaction, albumArtistId: string, credi
       detailLevel: 0,
     })
     await tx.insert(albumArtists).values({ albumId: id, position: 0, artistId: albumArtistId, creditedName: credit })
-  } else if (coverId) {
+  } else if (coverId && !(same.owned && labelFreeKey(same.title) !== labelFreeKey(album.title))) {
+    // Not the cover of another edition on an album with files ("Nevermind" with the deluxe's).
     await tx.update(albums).set({ artworkAssetId: coverId }).where(and(eq(albums.id, id), isNull(albums.artworkAssetId)))
   }
   await tx.insert(externalIds).values({ provider: 'deezer', entityType: 'album', externalId: String(album.id), entityId: id }).onConflictDoNothing()

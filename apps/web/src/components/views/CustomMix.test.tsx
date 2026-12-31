@@ -101,8 +101,7 @@ describe('custom mixes', () => {
         description: null,
         config: expect.objectContaining({
           sources: [
-            { kind: 'discover', weight: 70, familiarity: 'new' },
-            { kind: 'library', weight: 30, scope: 'library', focus: 'deepCuts' },
+            { kind: 'discover', weight: 100, familiarity: 'new' },
           ],
           cooldownRuns: 4,
         }),

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { CreatePlaylistRequest, PageQuery, PlaylistDetail, PlaylistSummary } from '@squirmy/contracts'
 import { ApiError, type ApiClient, type CallOptions } from '../api/unvalidated.js'
+import { setTimer } from '../timers.js'
 import { collectionArt } from './helpers.js'
 import { localId } from './identity.js'
 import { itemResult, jellyfinItem, ticksMs, type JellyfinClient, type JellyfinItem } from './jellyfin-client.js'
@@ -10,12 +11,35 @@ const created = z.object({ Id: z.string() })
 const permission = z.object({ CanEdit: z.boolean() })
 const details = z.object({ OpenAccess: z.boolean(), ItemIds: z.array(z.string()).nullish() })
 
+// Jellyfin can return success while its metadata saver still owns playlist.xml. Let that
+// save finish before the next edit reads the playlist, without delaying the current UI.
+const waitForSave = () => new Promise<void>(resolve => setTimer(resolve, 300))
+
 export function jellyfinPlaylists(client: JellyfinClient) {
   const { id, remote, request, localUserId, emby, account: { userId, username } } = client
   const stale = () => new ApiError(409, 'playlist_changed', 'This playlist changed on ' + client.name + '. Reload it and try again.')
   const path = (playlistId: string) => '/Playlists/' + encodeURIComponent(remote(playlistId))
   const access = new Map<string, { owner: boolean; edit: boolean; isPublic: boolean }>()
   const synthetic = playlistSlots(client, stale)
+  const writes = new Map<string, Promise<void>>()
+
+  function hold(playlistId: string, ready: Promise<void>) {
+    writes.set(playlistId, ready)
+    void ready.then(() => {
+      if (writes.get(playlistId) === ready) writes.delete(playlistId)
+    })
+  }
+
+  // Include the permission and order checks in the queue. Another edit may have moved
+  // the rows while we waited. The queue belongs to this client and this playlist only.
+  function ordered<Args extends unknown[], Result>(edit: (id: string, ...args: Args) => Promise<Result>) {
+    if (emby) return edit
+    return (playlistId: string, ...args: Args) => {
+      const result = (writes.get(playlistId) ?? Promise.resolve()).then(() => edit(playlistId, ...args))
+      hold(playlistId, result.then(waitForSave, waitForSave))
+      return result
+    }
+  }
 
   function summary(item: JellyfinItem): PlaylistSummary {
     const artwork = client.cover(item.Id, item.ImageTags?.Primary)
@@ -126,6 +150,7 @@ export function jellyfinPlaylists(client: JellyfinClient) {
   async function append(playlistId: string, additions: string[]) {
     // Stay below common reverse-proxy request-line limits for large albums.
     for (let i = 0; i < additions.length; i += 80) {
+      if (i && !emby) await waitForSave()
       await request(path(playlistId) + '/Items', z.unknown(), {
         method: 'POST', query: { ids: additions.slice(i, i + 80).join(','), userId },
       })
@@ -140,6 +165,7 @@ export function jellyfinPlaylists(client: JellyfinClient) {
       method: 'POST', body: { UserId: userId, MediaType: 'Audio', Name: body.name, Ids: ids, IsPublic: body.isPublic ?? false },
     })
     const playlistId = id('playlist', Id)
+    if (!emby) hold(playlistId, waitForSave())
     if (emby && ids.length > 80) await append(playlistId, ids.slice(80))
     if (emby && body.description) return updatePlaylist(playlistId, { description: body.description })
     return (await metadata(playlistId)).result
@@ -159,7 +185,9 @@ export function jellyfinPlaylists(client: JellyfinClient) {
       requireAccess((await metadata(playlistId)).result, true)
       await request(path(playlistId), z.unknown(), { method: 'POST', body: { Name: body.name, IsPublic: body.isPublic } })
     }
-    return (await metadata(playlistId)).result
+    const result = (await metadata(playlistId)).result
+    if (!emby && body.name !== undefined && result.name !== body.name) throw stale()
+    return result
   }
 
   async function removePlaylistItems(playlistId: string, itemIds: string[]) {
@@ -171,7 +199,7 @@ export function jellyfinPlaylists(client: JellyfinClient) {
     return changeOrder(current, items, slots)
   }
 
-  const operations: Partial<ApiClient['userdata']> = {
+  const operations = {
     playlists: (query, opts) => playlists(query, undefined, opts), playlist, createPlaylist, updatePlaylist,
     async deletePlaylist(playlistId) {
       requireAccess((await metadata(playlistId)).result, true)
@@ -215,6 +243,17 @@ export function jellyfinPlaylists(client: JellyfinClient) {
       const removed = current.items.length - items.length
       return { removed, playlist: removed ? await changeOrder(current, items, slots) : current }
     },
+  } satisfies Partial<ApiClient['userdata']>
+  return {
+    operations: {
+      ...operations,
+      updatePlaylist: ordered(updatePlaylist),
+      deletePlaylist: ordered(operations.deletePlaylist),
+      addPlaylistItems: ordered(operations.addPlaylistItems),
+      movePlaylistItem: ordered(operations.movePlaylistItem),
+      removePlaylistItem: ordered(operations.removePlaylistItem),
+      dedupePlaylist: ordered(operations.dedupePlaylist),
+    },
+    playlists, createPlaylist, removePlaylistItems: ordered(removePlaylistItems),
   }
-  return { operations, playlists, createPlaylist, removePlaylistItems }
 }

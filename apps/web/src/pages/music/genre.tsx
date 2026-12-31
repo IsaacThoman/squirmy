@@ -1,5 +1,5 @@
 import { useParams } from 'react-router'
-import { itemsOf, useGenreRecommendations, useLibraryList } from '@/api/queries'
+import { firstLoadFailure, itemsOf, useGenreRecommendations, useLibraryList } from '@/api/queries'
 import { GenreView } from '@/components/views/GenreView'
 import { usePlayCollections } from '@/player/use-play-collections'
 
@@ -14,10 +14,10 @@ export function GenrePage() {
       key={genre}
       genre={genre}
       // A failure leaves the row out rather than holding up the user's own albums.
-      recommended={recommended.isError ? [] : recommended.data}
+      recommended={recommended.isError || firstLoadFailure(recommended) ? [] : recommended.data}
       albums={albums.data && itemsOf(albums.data)}
       more={Boolean(albums.hasNextPage)}
-      albumsFailure={albums.error && !albums.data ? { error: albums.error, retrying: albums.isFetching, onRetry: () => void albums.refetch() } : undefined}
+      albumsFailure={firstLoadFailure(albums)}
       onPlayAlbum={album => void playAlbum(album)}
     />
   )

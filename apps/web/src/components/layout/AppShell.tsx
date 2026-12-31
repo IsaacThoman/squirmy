@@ -1,10 +1,12 @@
 import { useDesktop } from '@/desktop/context'
 import { desktopBridge, desktopOs, isDesktopRuntime, type DesktopCommand } from '@/lib/desktop'
+import { lazy } from '@/lib/lazy'
 import { useEventCallback } from '@/lib/use-event-callback'
 import { OfflineIndicator } from '@/offline/OfflineIndicator'
+import { PageFailure } from '@/offline/OfflinePage'
 import type { PlaylistSummary, User } from '@squirmy/contracts'
 import { House, Library, PanelLeftOpen, Search } from 'lucide-react'
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
 import { NavLink, Outlet, useLocation } from 'react-router'
 import { ArtworkBackdrop } from '@/components/music/ArtworkBackdrop'
@@ -490,7 +492,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
                   <PageBackdropContext value={setBackdropClaim}>
                     <BackBreadcrumb />
                     {/* A page that fails shows a message in its place; the next page starts afresh. */}
-                    <ErrorBoundary resetKey={pathname}>
+                    <ErrorBoundary resetKey={pathname} fallback={props => <PageFailure {...props} />}>
                       <Outlet />
                     </ErrorBoundary>
                   </PageBackdropContext>

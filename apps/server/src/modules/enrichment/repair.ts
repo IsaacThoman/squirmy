@@ -4,7 +4,8 @@
  *
  * 1. Store editions merged into their release group's row are split off again (`editions.ts`).
  *    Edition rows of one group that are one edition (the same name, track count and ISRCs)
- *    are merged (`mergeDuplicateEditions`).
+ *    are merged (`mergeDuplicateEditions`). Owned albums shown as a store's larger edition
+ *    than their files need become the standard one (`restoreStandardEditions`).
  * 2. Artists bridged by name to the wrong MusicBrainz artist (a Deezer namesake hint it
  *    does not fit, a tribute act) are unlinked to be bridged again (`unlinkContradictedBridges`).
  *    Deezer-only artist rows that are a second Deezer page of another row of their name are
@@ -41,7 +42,7 @@ import { repairAlbumTracks } from './album-tracks.js'
 import { refreshTopTracks, repickArtistImage } from './artist.js'
 import { foldArtistCopies } from './artist-copies.js'
 import { linkDeezerAlbum } from './deezer-rows.js'
-import { mergeDuplicateEditions, splitMergedEditions } from './editions.js'
+import { mergeDuplicateEditions, restoreStandardEditions, splitMergedEditions } from './editions.js'
 import { unlinkContradictedBridges } from './namesakes.js'
 import { foldTagBuiltArtists, queueAllSuspectedBridges, reconcileAllArtists, reconcileArtistAlbums } from './reconcile.js'
 import { attempt } from './rows.js'
@@ -57,7 +58,7 @@ const imageBatch = 100
 const soundtrackBatch = 100
 
 export type RepairReport = {
-  editions: number; duplicateEditions: number; unlinked: number; artistCopies: number; merged: number; bridgedStubs: number; tagArtists: number; decoded: number; years: number; explicitAlbums: number
+  editions: number; standardEditions: number; duplicateEditions: number; unlinked: number; artistCopies: number; merged: number; bridgedStubs: number; tagArtists: number; decoded: number; years: number; explicitAlbums: number
   topTrackArtists: number; rankedArtists: number; imageArtists: number
   /** Deezer-only albums read for their genre, and those that turned out to be soundtracks. */
   soundtrackChecks: number; soundtracks: number
@@ -69,6 +70,7 @@ export async function repairReleases(): Promise<RepairReport> {
   const settings = await getServerSettings()
   const deezerEnabled = settings.deezerEnabled
   const editions = deezerEnabled ? await splitMergedEditions() : 0
+  const standardEditions = settings.musicBrainzEnabled && deezerEnabled ? await restoreStandardEditions() : 0
   const duplicateEditions = await mergeDuplicateEditions()
   // Wrong bridges first, so the second-page merges below do not build on them.
   const unlinked = settings.musicBrainzEnabled && deezerEnabled ? await unlinkContradictedBridges() : 0
@@ -82,7 +84,7 @@ export async function repairReleases(): Promise<RepairReport> {
   const twins = await repairAlbumTracks({ deezerEnabled })
   const twinCounts = { twinAlbums: twins.albums, twinsMerged: twins.merged }
   const imageArtists = settings.musicBrainzEnabled ? await repairImages() : 0
-  if (!deezerEnabled) return { editions, duplicateEditions, unlinked, artistCopies, merged, bridgedStubs, tagArtists, decoded, years, explicitAlbums: 0, topTrackArtists: 0, rankedArtists: 0, imageArtists, soundtrackChecks: 0, soundtracks: 0, ...twinCounts }
+  if (!deezerEnabled) return { editions, standardEditions, duplicateEditions, unlinked, artistCopies, merged, bridgedStubs, tagArtists, decoded, years, explicitAlbums: 0, topTrackArtists: 0, rankedArtists: 0, imageArtists, soundtrackChecks: 0, soundtracks: 0, ...twinCounts }
   const explicitAlbums = await backfillExplicit()
   const soundtrackCounts = await retypeDeezerSoundtracks()
   // Popular Deezer tracks on no release and without an album: the artist page showed them with no artwork.
@@ -106,7 +108,7 @@ export async function repairReleases(): Promise<RepairReport> {
       and exists (select 1 from external_ids e where e.provider = 'deezer' and e.entity_type = 'artist' and e.entity_id = a.id)
     order by md5(a.id::text || current_date::text) limit ${topTrackBatch}`)
   for (const artist of unranked) await refreshTopTracks(artist.id)
-  return { editions, duplicateEditions, unlinked, artistCopies, merged, bridgedStubs, tagArtists, decoded, years, explicitAlbums, topTrackArtists: artists.length, rankedArtists: unranked.length, imageArtists, ...soundtrackCounts, ...twinCounts }
+  return { editions, standardEditions, duplicateEditions, unlinked, artistCopies, merged, bridgedStubs, tagArtists, decoded, years, explicitAlbums, topTrackArtists: artists.length, rankedArtists: unranked.length, imageArtists, ...soundtrackCounts, ...twinCounts }
 }
 
 /**

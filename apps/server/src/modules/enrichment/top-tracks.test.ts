@@ -5,9 +5,10 @@ import { db } from '../../database/client.js'
 import { albumArtists, albums, artists, externalIds, recordings } from '../../database/schema.js'
 import { creditKey, matchKey } from '../../lib/text.js'
 import { useTestDatabase } from '../../test/database.js'
-import { createUser } from '../../test/factories.js'
+import { createAlbum, createArtist, createUser } from '../../test/factories.js'
 import { useHttpFixtures } from '../../test/http.js'
 import { trackSummaries } from '../catalog/summaries.js'
+import type { DeezerTrack } from '../metadata/deezer.js'
 import { deezer } from '../metadata/index.js'
 import { releaseKey } from '../search/keys.js'
 import { refreshTopTracks } from './artist.js'
@@ -95,6 +96,20 @@ describe('Deezer top tracks', () => {
     expect(row!.popularity).toBeNull()
     const ranked = await db.select({ id: recordings.id }).from(recordings).where(sql`${recordings.primaryArtistId} = ${tate!.id} and ${recordings.popularity} is not null`)
     expect(ranked.length).toBeGreaterThan(15)
+  })
+
+  it('do not give an owned album the cover of another edition', async () => {
+    const mira = await createArtist({ name: 'Mira Vale' })
+    const album = await createAlbum({ artist: mira, title: 'Blue Hour', owned: true })
+    const track = (id: number, title: string) => ({
+      id, title: 'Soft Signal', isrc: null, durationMs: 198_000, artist: { id: 1, name: 'Mira Vale' }, artists: [{ id: 1, name: 'Mira Vale' }],
+      album: { id, title, coverUrl: `https://cdn-images.dzcdn.net/images/cover/${id}/1000x1000.jpg` }, discNumber: 1, trackNumber: 2, explicit: false,
+    }) as unknown as DeezerTrack
+    const cover = async () => (await db.select({ id: albums.artworkAssetId }).from(albums).where(eq(albums.id, album.albumId)))[0]!.id
+    await deezerTopTrackRow(mira.id, '1', track(901, 'Blue Hour (Deluxe Edition)'))
+    expect(await cover()).toBeNull()
+    await deezerTopTrackRow(mira.id, '1', track(902, 'Blue Hour'))
+    expect(await cover()).not.toBeNull()
   })
 
   it('credit a featured artist to the row of that name instead of a second row', async () => {
