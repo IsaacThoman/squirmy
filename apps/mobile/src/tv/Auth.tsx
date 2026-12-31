@@ -2,39 +2,32 @@ import { Image } from 'expo-image';
 import { tvDiscovery, type DiscoveredServer } from '../../modules/tv-discovery';
 import { ApiError } from '@squirmy/client-core';
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
+import { useEffect, useRef, useState, type ComponentRef, type Ref } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, View, type Pressable, type TextInputProps } from 'react-native';
-import { BrandMark } from '../BrandMark';
 import { displayAddress, isExposedHttp } from '../account/address';
-import { unsavedSignIn, useAccount } from '../account/AccountProvider';
+import { unsavedSignIn, useAccount, type LibraryChoice } from '../account/AccountProvider';
 import type { AccountChoice } from '../account/accounts';
 import { signInErrorMessage } from '../account/auth';
-import { ConnectError, findServer, type Server } from '../account/server';
+import { ConnectError, externalServer, findServer, profileServerSummary, protocolNames, type Server } from '../account/server';
 import { useApprovalSocket } from '../account/approval';
 import { lastUsername, rememberUsername } from '../account/storage';
-import { Button } from './Button';
+import { Button, SystemButton } from './Button';
 import { Focusable } from './Focusable';
-import { Backdrop } from './Page';
+import { AuthCard, Note } from './AuthCard';
+import { LibraryPicker, PlexLink, QuickConnect } from './ExternalAuth';
 import { useMenuKey } from './player/useMenuKey';
 import { colors, type } from './theme';
 import { usePairing } from './usePairing';
 
-const addressHint = 'For example music.example.com or http://192.168.1.20:4747.';
-
-/** A centred card over the backdrop, as the system's sign-in screens are. */
-function AuthCard({ title, message, compact, children }: { title: string; message: string; compact?: boolean; children: ReactNode }) {
-  return <View style={styles.page}>
-    <Backdrop />
-    <ScrollView contentContainerStyle={styles.cardContainer} showsVerticalScrollIndicator={false}>
-      <View style={styles.card}>
-        <BrandMark size={compact ? 80 : 120} />
-        <Text accessibilityRole="header" style={[styles.title, compact && styles.compactGap]}>{title}</Text>
-        <Text style={styles.message}>{message}</Text>
-        <View style={[styles.fields, compact && styles.compactGap]}>{children}</View>
-      </View>
-    </ScrollView>
-  </View>;
-}
+const serverTypes = { squirmy: 'Squirmy', ...protocolNames };
+type ServerType = keyof typeof serverTypes;
+const serverHints: Record<ServerType, string> = {
+  squirmy: 'Choose a nearby Squirmy server or enter its address.',
+  subsonic: 'Enter the address of your OpenSubsonic or Subsonic server, including Navidrome.',
+  jellyfin: 'Enter your Jellyfin server address to use Quick Connect or sign in with a password.',
+  plex: 'Link your Plex account or enter a Plex Media Server address to connect directly.',
+  emby: 'Enter the address of your Emby Server to sign in with a local account.',
+};
 
 type FieldTarget = ComponentRef<typeof Pressable> & { requestTVFocus?: () => void };
 
@@ -82,13 +75,19 @@ function Field({ ref, label, value, onChange, onSubmit, onFocus, secure, disable
   </Focusable>;
 }
 
-function Note({ text, error }: { text: string | null | undefined; error?: boolean }) {
-  if (!text) return null;
-  return <Text style={[styles.note, error && styles.error]}>{text}</Text>;
-}
-
 function profileName({ user }: AccountChoice) {
   return user.displayName ?? user.username;
+}
+
+function profileLabel(account: AccountChoice, profiles: AccountChoice[]) {
+  const { server, user } = account;
+  const name = profileName(account);
+  const matches = profiles.filter(other => other.key !== account.key && profileName(other) === name);
+  const showUser = user.username !== name && matches.some(other => other.server.url === server.url && other.user.username !== user.username);
+  const origin = server.external || matches.some(other => other.server.external)
+    ? profileServerSummary(server, matches.map(other => other.server))
+    : matches.some(other => other.server.url !== server.url) && displayAddress(server.url);
+  return [name, showUser && user.username, origin, !account.signedIn && 'Signed Out'].filter(Boolean).join(' · ');
 }
 
 // Switching tears down the current screen. Carry only an explicit choice to the next sign-in,
@@ -104,31 +103,29 @@ function SavedProfiles({ title = 'Switch profile', onFocus, onSelectUsername }: 
   title?: string; onFocus?: () => void; onSelectUsername?: (username: string) => void;
 }) {
   const { accounts, state, switchTo } = useAccount();
-  const signingInHere = (account: AccountChoice) => !account.signedIn && state.status === 'signIn' && account.server.url === state.server.url;
+  const signingInHere = ({ signedIn, server }: AccountChoice) => {
+    if (signedIn || state.status !== 'signIn' || server.url !== state.server.url || server.protocol !== state.server.protocol) return false;
+    // Another library on this server needs its own sign-in, even for the same username.
+    return !server.external || (server.external.userId === state.server.external?.userId && server.external.libraryId === state.server.external.libraryId);
+  };
   const profiles = accounts.filter(account => !account.current && (onSelectUsername || !signingInHere(account)));
   if (!profiles.length) return null;
   return <View style={styles.profiles}>
-    <Text accessibilityRole="header" style={styles.note}>{title}</Text>
+    <Text accessibilityRole="header" style={styles.profileTitle}>{title}</Text>
     <View style={styles.secondary}>
-      {profiles.map(account => {
-        const name = profileName(account);
-        const duplicates = profiles.filter(other => other.key !== account.key && profileName(other) === name);
-        const sameServer = duplicates.some(other => other.server.url === account.server.url);
-        const otherServer = duplicates.some(other => other.server.url !== account.server.url);
-        const label = [name, sameServer && account.user.username, otherServer && displayAddress(account.server.url)].filter(Boolean).join(' · ');
-        return <Button key={account.key} label={account.signedIn ? label : `${label} · Signed Out`}
-          style={styles.profile} onFocus={onFocus} onPress={() => {
-            if (onSelectUsername && signingInHere(account)) onSelectUsername(account.user.username);
-            else switchProfile(account, switchTo);
-          }} />;
-      })}
+      {profiles.map(account => <Button key={account.key} label={profileLabel(account, profiles)}
+        style={styles.profile} onFocus={onFocus} onPress={() => {
+          if (onSelectUsername && signingInHere(account)) onSelectUsername(account.user.username);
+          else switchProfile(account, switchTo);
+        }} />)}
     </View>
   </View>;
 }
 
-function useLocalServers() {
+function useLocalServers(enabled: boolean) {
   const [servers, setServers] = useState<DiscoveredServer[]>([]);
   useEffect(() => {
+    if (!enabled) return;
     const discovery = tvDiscovery();
     if (!discovery) return;
     const subscription = discovery.addListener('serversChanged', event => setServers(event.servers));
@@ -137,14 +134,16 @@ function useLocalServers() {
       subscription.remove();
       void discovery.stop().catch(() => undefined);
     };
-  }, []);
-  return servers;
+  }, [enabled]);
+  return enabled ? servers : [];
 }
 
 export function TvConnectScreen() {
   const { state, cancelAdd, connect } = useAccount();
   const previous = state.status === 'connect' ? state.previous : null;
-  const servers = useLocalServers();
+  const [kind, setKind] = useState<ServerType>(previous?.protocol ?? 'squirmy');
+  const [link, setLink] = useState(false);
+  const servers = useLocalServers(kind === 'squirmy');
   const [address, setAddress] = useState(previous ? displayAddress(previous.url) : '');
   const search = useRef<AbortController | null>(null);
   const addressField = useRef<FieldTarget>(null);
@@ -153,7 +152,8 @@ export function TvConnectScreen() {
   const markFocused = () => { initialFocusPlaced.current = true; };
   useEffect(() => () => { search.current?.abort(); }, []);
   const lookup = useMutation({
-    mutationFn: (input: string) => {
+    mutationFn: async (input: string) => {
+      if (kind !== 'squirmy') return externalServer(input, kind);
       search.current = new AbortController();
       return findServer(input, undefined, search.current.signal);
     },
@@ -166,21 +166,36 @@ export function TvConnectScreen() {
     search.current?.abort();
     lookup.reset();
   };
-  useMenuKey(lookup.isPending || Boolean(cancelAdd), () => {
+  useMenuKey(!link && (lookup.isPending || Boolean(cancelAdd)), () => {
     if (lookup.isPending) cancelLookup();
     else cancelAdd?.();
   });
   const submit = (value = address) => {
     if (value.trim() && !lookup.isPending) lookup.mutate(value, { onSuccess: connect });
   };
-  return <AuthCard title="Connect to your server" message="Choose a nearby Squirmy server or enter its address.">
+  if (link) return <PlexLink onBack={() => setLink(false)} />;
+  const addressHint = kind === 'squirmy' ? 'For example music.example.com or http://192.168.1.20:4747.'
+    : 'Use https:// or include http:// for a local server without HTTPS.';
+  return <AuthCard title="Connect to your server" message={serverHints[kind]} compact={Boolean(previous || cancelAdd)}>
+    <View style={styles.secondary}>
+      <SystemButton label={`Server Type · ${serverTypes[kind]}`} icon="chevron.up.chevron.down" disabled={lookup.isPending} menu={{
+        actions: Object.entries(serverTypes).map(([id, title]) => ({ id, title, checked: id === kind })),
+        onAction: id => {
+          if (id === kind || !Object.hasOwn(serverTypes, id)) return;
+          cancelLookup();
+          setKind(id as ServerType);
+          setAddress('');
+        },
+      }} />
+      {kind === 'plex' && <Button label="Link with Plex" prominent onPress={() => setLink(true)} />}
+    </View>
     {servers.length > 0 && <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.serverStrip} contentContainerStyle={styles.localServers}>
       {servers.map((server, index) => <Button key={server.name} label={server.name} disabled={lookup.isPending}
         onFocus={markFocused} hasTVPreferredFocus={index === 0 && !initialFocusPlaced.current && !lookup.isPending && !lookup.error}
         onPress={() => { setAddress(server.url); submit(server.url); }} />)}
     </ScrollView>}
     <Field ref={addressField} label="Server address" value={address} keyboard="url" kind="URL" onFocus={markFocused}
-      hasTVPreferredFocus={!initialFocusPlaced.current && !servers.length && !lookup.isPending}
+      hasTVPreferredFocus={kind === 'squirmy' && !initialFocusPlaced.current && !servers.length && !lookup.isPending}
       onChange={value => {
         markFocused();
         setAddress(value);
@@ -199,7 +214,6 @@ export function TvConnectScreen() {
     {!lookup.isPending && <SavedProfiles title="Saved profiles" onFocus={markFocused} />}
   </AuthCard>;
 }
-
 
 function pairingHost(verificationUrl: string, fallbackUrl: string): string {
   try {
@@ -237,14 +251,17 @@ function TvPairingScreen({ onPassword, username }: { onPassword?: () => void; us
 
 export function TvSignInScreen() {
   const { state } = useAccount();
-  return state.status === 'signIn' ? <ServerSignIn key={state.server.url} server={state.server} /> : null;
+  if (state.status !== 'signIn') return null;
+  const { server } = state;
+  const key = [server.protocol, server.url, server.external?.userId, server.external?.libraryId].join('|');
+  return <ServerSignIn key={key} server={server} />;
 }
 
 function ServerSignIn({ server }: { server: Server }) {
   const [username, setUsername] = useState(() => selectedProfile?.url === server.url ? selectedProfile.username : undefined);
   const [usePassword, setUsePassword] = useState(Boolean(username));
   useEffect(() => { selectedProfile = undefined; }, []);
-  if (!usePassword || server.passwordLogin === false) {
+  if (!server.protocol && (!usePassword || server.passwordLogin === false)) {
     return <TvPairingScreen username={username} onPassword={server.passwordLogin === false ? undefined : () => setUsePassword(true)} />;
   }
   return <TvPasswordSignIn initialUsername={username} onPair={name => { setUsername(name); setUsePassword(false); }} />;
@@ -252,6 +269,12 @@ function ServerSignIn({ server }: { server: Server }) {
 
 function TvPasswordSignIn({ onPair, initialUsername }: { onPair: (username: string) => void; initialUsername?: string }) {
   const { state, unsaved, signIn, signInWithCode, addAccount, loginSignal, cancelLogin } = useAccount();
+  const [choice, setChoice] = useState<LibraryChoice | null>(null);
+  const [apiKey, setApiKey] = useState(false);
+  const [quick, setQuick] = useState(0);
+  const [link, setLink] = useState(false);
+  const protocol = state.status === 'signIn' ? state.server.protocol : undefined;
+  const plex = protocol === 'plex';
   // Set once the password was right and the account wants a code from an authenticator app too.
   const [challenge, setChallenge] = useState<string | null>(null);
   const [code, setCode] = useState('');
@@ -267,12 +290,17 @@ function TvPasswordSignIn({ onPair, initialUsername }: { onPair: (username: stri
     mutationFn: async (signal: AbortSignal) => {
       if (signal.aborted) return;
       if (challenge) return signInWithCode(challenge, code);
+      if (plex) return signIn('', password.trim());
+      if (apiKey) return signIn('', password.trim(), true);
       return signIn(username, password);
     },
     onSuccess: (result, signal) => {
-      if (signal.aborted) return;
-      if (result?.twoFactor) setChallenge(result.twoFactor);
-      else rememberUsername(serverUrl, username.trim());
+      if (signal.aborted) return result?.choose?.cancel();
+      if (result?.choose) {
+        setPassword('');
+        setChoice(result.choose);
+      } else if (result?.twoFactor) setChallenge(result.twoFactor);
+      else if (!protocol) rememberUsername(serverUrl, username.trim());
     },
     onError: (error, signal) => {
       if (signal.aborted) return;
@@ -293,6 +321,7 @@ function TvPasswordSignIn({ onPair, initialUsername }: { onPair: (username: stri
     if (attempt.error.code === 'invalid_credentials' || attempt.error.code === 'invalid_challenge') passwordField.current?.requestTVFocus?.();
   }, [attempt.error]);
   const back = () => {
+    if (protocol && !apiKey) return addAccount();
     cancelLogin();
     submitted.current = null;
     attempt.reset();
@@ -300,14 +329,26 @@ function TvPasswordSignIn({ onPair, initialUsername }: { onPair: (username: stri
       setChallenge(null);
       setCode('');
       setPassword('');
+    } else if (apiKey) {
+      setPassword('');
+      setApiKey(false);
     } else onPair(username.trim());
   };
-  useMenuKey(state.status === 'signIn', back);
+  useMenuKey(state.status === 'signIn' && !choice && !quick && !link, back);
   if (state.status !== 'signIn') return null;
   const { server, notice } = state;
-  const ready = Boolean(username.trim() && password);
-  const error = attempt.error ? signInErrorMessage(attempt.error, server.name) : null;
-  const warning = isExposedHttp(server.url) ? 'This server doesn’t use HTTPS, so your password is sent unencrypted.' : null;
+  if (choice) return <LibraryPicker choice={choice} folders={protocol === 'subsonic'} onBack={() => {
+    cancelLogin();
+    setChoice(null);
+    setQuick(0);
+  }} />;
+  if (quick) return <QuickConnect key={quick} onBack={() => { cancelLogin(); setQuick(0); }}
+    onRetry={() => setQuick(n => n + 1)} onChoice={setChoice} />;
+  if (link) return <PlexLink onBack={() => setLink(false)} />;
+  const ready = plex || (apiKey ? Boolean(password.trim()) : Boolean(username.trim() && (password || protocol === 'jellyfin' || protocol === 'emby')));
+  const error = protocol && attempt.error instanceof ApiError ? attempt.error.message
+    : attempt.error ? signInErrorMessage(attempt.error, server.name) : null;
+  const warning = isExposedHttp(server.url) ? 'This server doesn’t use HTTPS, so your sign-in details are sent unencrypted.' : null;
   const submit = () => {
     if (submitted.current || attempt.isPending || !(challenge ? code.trim() : ready)) return;
     submitted.current = loginSignal;
@@ -335,13 +376,19 @@ function TvPasswordSignIn({ onPair, initialUsername }: { onPair: (username: stri
     </AuthCard>;
   }
   // New accounts are made on a phone or in a browser; the TV only signs in.
-  return <AuthCard title="Sign in"
-    message={notice ?? (unsaved ? unsavedSignIn : `Sign in to listen to ${server.name} at ${displayAddress(server.url)}.`)}>
-    <Field label="Username" value={username} disabled={attempt.isPending}
-      onChange={edit(setUsername)} kind="username" hasTVPreferredFocus={!remembered} />
-    <Field ref={passwordField} label="Password" value={password} disabled={attempt.isPending}
+  const secret = plex ? 'Plex token' : apiKey ? 'API key' : 'Password';
+  const hint = plex ? 'Enter a server token, never your Plex password. Leave blank only if this server allows local access without a token.'
+    : apiKey ? 'Enter the API key issued by your server.'
+    : protocol === 'emby' ? 'Use your local Emby username and password.' : null;
+  return <AuthCard title={protocol ? `Sign in to ${protocolNames[protocol]}` : 'Sign in'} compact={Boolean(protocol)}
+    message={protocol ? displayAddress(server.url) : notice ?? (unsaved ? unsavedSignIn : `Sign in to listen to ${server.name} at ${displayAddress(server.url)}.`)}>
+    {protocol && <Note text={notice ?? (unsaved ? unsavedSignIn : null)} />}
+    <Note text={hint} />
+    {!plex && !apiKey && <Field label="Username" value={username} disabled={attempt.isPending}
+      onChange={edit(setUsername)} kind="username" hasTVPreferredFocus={!remembered} />}
+    <Field key={secret} ref={passwordField} label={secret} value={password} disabled={attempt.isPending}
       onChange={edit(setPassword)} secure kind="password"
-      hasTVPreferredFocus={Boolean(remembered)} onSubmit={submit} />
+      hasTVPreferredFocus={plex || apiKey || Boolean(remembered)} onSubmit={submit} />
     <Note text={error ?? warning} error={Boolean(error)} />
     {/* The main action straight under the fields, so moving down from the password reaches it. */}
     <View style={styles.actions}>
@@ -350,10 +397,16 @@ function TvPasswordSignIn({ onPair, initialUsername }: { onPair: (username: stri
         : <Button label="Sign In" prominent disabled={!ready} onPress={submit} style={styles.primary} />}
     </View>
     <View style={styles.secondary}>
-      <Button label="Use Phone" onPress={back} />
+      {!protocol && <Button label="Use Phone" onPress={back} />}
+      {protocol === 'jellyfin' && <Button label="Use Quick Connect" disabled={attempt.isPending}
+        onPress={() => { setPassword(''); attempt.reset(); setQuick(1); }} />}
+      {protocol === 'subsonic' && <Button label={apiKey ? 'Use Password' : 'Use an API Key'} disabled={attempt.isPending}
+        onPress={() => { setPassword(''); attempt.reset(); setApiKey(!apiKey); }} />}
+      {plex && <Button label="Link with Plex" disabled={attempt.isPending}
+        onPress={() => { setPassword(''); attempt.reset(); setLink(true); }} />}
       <Button label="Change Server" onPress={addAccount} />
     </View>
-    {!attempt.isPending && <SavedProfiles onSelectUsername={name => {
+    {!attempt.isPending && <SavedProfiles onSelectUsername={protocol ? undefined : name => {
       if (submitted.current) return;
       attempt.reset();
       setUsername(name);
@@ -382,13 +435,6 @@ export function TvPendingScreen() {
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1 },
-  cardContainer: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 48 },
-  card: { width: 1000, alignItems: 'center' },
-  title: { ...type.title1, marginTop: 36, textAlign: 'center' },
-  message: { ...type.body, color: colors.secondary, textAlign: 'center', marginTop: 14, maxWidth: 900 },
-  fields: { alignSelf: 'stretch', marginTop: 56, gap: 22 },
-  compactGap: { marginTop: 16 },
   field: { flexDirection: 'row', alignItems: 'center', height: 96, paddingHorizontal: 40, borderRadius: 20, backgroundColor: colors.platter, gap: 24 },
   fieldFocused: { backgroundColor: colors.focused },
   fieldLabel: { ...type.body, fontWeight: '600', width: 260 },
@@ -396,8 +442,6 @@ const styles = StyleSheet.create({
   placeholder: { color: colors.tertiary },
   inkFocused: { color: colors.onFocused },
   hiddenInput: { position: 'absolute', width: 1, height: 1, opacity: 0 },
-  note: { ...type.caption, color: colors.secondary, textAlign: 'center', marginTop: 4 },
-  error: { color: colors.danger },
   actions: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 28, marginTop: 30 },
   primary: { minWidth: 420 },
   serverStrip: { overflow: 'visible', marginHorizontal: -32 },
@@ -406,6 +450,7 @@ const styles = StyleSheet.create({
   qr: { width: 252, height: 252, backgroundColor: '#fff', borderRadius: 12 },
   code: { ...type.title2, fontVariant: ['tabular-nums'], letterSpacing: 5 },
   secondary: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 28 },
+  profileTitle: { ...type.caption, color: colors.secondary, textAlign: 'center' },
   profiles: { gap: 16, marginTop: 12 },
   profile: { maxWidth: '100%' },
   placeholderFocused: { color: colors.onFocusedTertiary },

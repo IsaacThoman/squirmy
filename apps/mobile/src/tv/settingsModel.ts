@@ -25,6 +25,7 @@ export type ChoiceContent = {
   normalization: readonly Option<NormalizationMode>[];
   target: readonly Option<NormalizationTarget>[];
   quality: readonly Option<StreamQuality>[];
+  qualityNote?: string;
   dolbyAtmos: readonly Option<DolbyAtmosMode>[];
   dolbyAtmosNote: string;
   normalizationNote: string;
@@ -63,7 +64,7 @@ export function choiceSpec(choice: Choice, content: ChoiceContent): ChoiceSpec {
   const quality = content.quality;
   return {
     title: 'Streaming Quality',
-    note: tvQualityNote,
+    note: content.qualityNote ?? tvQualityNote,
     options: quality,
     current: settings => settings.qualityWifi,
     change: value => ({ qualityWifi: value as StreamQuality }),

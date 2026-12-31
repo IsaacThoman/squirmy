@@ -7,7 +7,7 @@ import { Icon } from '../ui';
 import { displayAddress, serverVersion } from './address';
 import { unsavedSignIn } from './AccountProvider';
 import { appLine, useAccountSheet, useListeningNow } from './accountSheetModel';
-import { protocolNames, type Server } from './server';
+import { protocolNames, selectedLibraryName, serverSummary, type Server } from './server';
 import { accountTitle } from './storageUsage';
 import { useShowsUploads } from './uploads';
 
@@ -31,7 +31,7 @@ export function AccountSheet() {
   const { server, user } = state;
   const name = user.displayName ?? user.username;
   const roleOrProtocol = external ? protocolNames[external.kind] : user.role === 'admin' ? 'Admin' : 'Member';
-  const libraryName = external?.libraryId ? external.libraries?.find(item => item.id === external.libraryId)?.name : undefined;
+  const libraryName = selectedLibraryName(external);
   const serverTitle = libraryName ? `${server.name} · ${libraryName}` : server.name;
 
   return (
@@ -103,19 +103,6 @@ export function AccountSheet() {
       {accountMenu.sheet}
     </>
   );
-}
-
-/** Server name with protocol and selected library for external servers, for the switcher. */
-function serverSummary(server: Server): string {
-  const external = server.external;
-  if (!external) return server.name;
-  const protocol = protocolNames[external.kind];
-  const library = external.libraryId ? external.libraries?.find(item => item.id === external.libraryId)?.name : undefined;
-  return [
-    server.name,
-    server.name.toLowerCase() === protocol.toLowerCase() ? null : protocol,
-    library,
-  ].filter(Boolean).join(' · ');
 }
 
 function versionNote(server: Server): string {

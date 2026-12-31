@@ -5,7 +5,7 @@ import { ActivityIndicator, FlatList, type Pressable, ScrollView, StyleSheet, Te
 import type { Api } from '../../account/AccountProvider';
 import { useAllLikedMixes, useAllPlaylists, useGenreAlbums, useGenres, useLibraryItems, useLibraryList, usePlaylistFolders, useServerAlbums } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
-import { useCapabilities } from '../../library/capabilities';
+import { liftPinnedCollections, uniqueCollections, useCapabilities } from '../../library/capabilities';
 import { playAllFailure } from '../../library/failures';
 import { emptyServer } from '../../library/libraryEmpty';
 import { pageHref, type Page } from '../../library/links';
@@ -56,14 +56,15 @@ const selectDelayMs = 220;
  */
 export function LibraryScreen() {
   useEnsureOwnPlaylists();
-  const { customMixes } = useCapabilities();
+  const { customMixes, external } = useCapabilities();
   const [selected, setSelected] = useState<CategoryId>('all');
   const [chosen, setChosen] = useState<Partial<Record<CategoryId, SortName>>>({});
   const genres = useGenres();
   const genreItems = useMemo(() => (genres.data ?? []).slice(0, genreLimit).map(genre => genreCategory(genre.name)), [genres.data]);
   const [destination, setDestination] = useState<ComponentRef<typeof Pressable> | null>(null);
   const visible = customMixes ? categories : categories.filter(item => item.id !== 'mixes');
-  const all = [...visible, serverCategory, ...genreItems];
+  // Other servers already list every accessible album under Albums.
+  const all = [...visible, ...(external ? [] : [serverCategory]), ...genreItems];
   const category = all.find(item => item.id === selected) ?? categories[0]!;
   const sort = categorySort(category.id, chosen[category.id]);
   const setSort = (name: SortName) => setChosen(current => ({ ...current, [category.id]: name }));
@@ -75,8 +76,8 @@ export function LibraryScreen() {
     <TVFocusGuideView autoFocus destinations={destination ? [destination] : undefined} style={styles.categories}>
       <ScrollView style={styles.visible} contentContainerStyle={styles.categoryList} showsVerticalScrollIndicator={false}>
         {visible.map(row)}
-        <View style={styles.divider} />
-        {row(serverCategory)}
+        {(!external || genreItems.length > 0) && <View style={styles.divider} />}
+        {!external && row(serverCategory)}
         {genreItems.length > 0 && <Text style={styles.groupTitle}>Genres</Text>}
         {genreItems.map(row)}
       </ScrollView>
@@ -150,8 +151,9 @@ type Paged = { data?: unknown; isError: boolean; error: unknown; refetch: () => 
 /** The phone's Library: everything saved, the pins first. It always has Liked Songs. */
 function AllContent({ category, sort, onSort }: ContentProps) {
   const list = useLibraryItems(sortOptions[sort]);
+  const { external } = useCapabilities();
   // The server lists the pins first; whether each item is pinned is known here, so its menu offers Pin or Unpin.
-  const items = useMemo(() => list.items.map((item: LibraryItem): Collection => {
+  const collections = useMemo(() => list.items.map((item: LibraryItem): Collection => {
     const pinned = { pinned: item.pinned };
     switch (item.kind) {
       case 'liked': return { ...likedCollection(link), ...pinned };
@@ -161,7 +163,8 @@ function AllContent({ category, sort, onSort }: ContentProps) {
       case 'mix': return { ...mixCollection(item.mix, link), ...pinned };
     }
   }), [list.items, sort]);
-  return <Grid category={category} detail={countLabel(list.items.length, !list.hasNextPage, 'item')} sort={sort} onSort={onSort} list={list} items={items} />;
+  const items = useMemo(() => external ? liftPinnedCollections(uniqueCollections(collections)) : collections, [collections, external]);
+  return <Grid category={category} detail={countLabel(items.length, !list.hasNextPage, 'item')} sort={sort} onSort={onSort} list={list} items={items} />;
 }
 
 /**
@@ -170,7 +173,7 @@ function AllContent({ category, sort, onSort }: ContentProps) {
  */
 function PlaylistsContent({ category, sort, onSort }: ContentProps) {
   const list = useAllPlaylists();
-  const { playlistFolders } = useCapabilities();
+  const { playlistFolders, externalKind } = useCapabilities();
   const folders = usePlaylistFolders(playlistFolders);
   const availableFolders = playlistFolders ? folders.data : undefined;
   // The Library's own list says which playlists are pinned; All has it already.
@@ -181,8 +184,9 @@ function PlaylistsContent({ category, sort, onSort }: ContentProps) {
     : item.kind === 'liked' ? [likedCollection(link).key] : item.kind === 'playlist' ? [item.playlist.id] : [])), [library.items]);
   const items = useMemo(() => {
     const shown = playlistsShown(list.items, { folder, folders: availableFolders, searching: false }).map(playlist => playlistCollection(playlist, link));
-    return pinnedFirst(folder ? shown : [likedCollection(link), recentCollection(link), ...shown], pins);
-  }, [availableFolders, folder, list.items, pins]);
+    const history = externalKind === 'subsonic' ? [] : [recentCollection(link)];
+    return pinnedFirst(folder ? shown : [likedCollection(link), ...history, ...shown], pins);
+  }, [availableFolders, externalKind, folder, list.items, pins]);
   const shownFolders = folder ? [] : availableFolders ?? [];
   return <Grid category={category} title={folder?.name} detail={countLabel(items.length, !list.hasNextPage, 'playlist')}
     sort={sort} onSort={onSort} list={list} items={items}
@@ -205,18 +209,20 @@ function MixesContent({ category, sort, onSort }: ContentProps) {
 }
 
 function ArtistsContent({ category, sort, onSort }: ContentProps) {
+  const { external } = useCapabilities();
   // Artists are listed by name, as on web.
   const list = useLibraryList('artists', 'title');
   const items = useMemo(() => list.items.map(artist => artistCollection(artist, link)), [list.items]);
   return <Grid category={category} detail={countLabel(items.length, !list.hasNextPage, 'artist')} sort={sort} onSort={onSort} list={list} items={items}
-    empty={<Empty icon="music.mic" title="No artists yet" description="Artists you save, and the artists of albums you save, show up here." />} />;
+    empty={<Empty icon="music.mic" title="No artists yet" description={external ? 'There are no artists in this library.' : 'Artists you save, and the artists of albums you save, show up here.'} />} />;
 }
 
 function AlbumsContent({ category, sort, onSort }: ContentProps) {
+  const { external } = useCapabilities();
   const list = useLibraryList('albums', listSort(sort));
   const items = useMemo(() => list.items.map(album => albumCollection(album, link, albumSubtitle(album, sort))), [list.items, sort]);
   return <Grid category={category} detail={countLabel(items.length, !list.hasNextPage, 'album')} sort={sort} onSort={onSort} list={list} items={items}
-    empty={<Empty icon="square.stack" title="No albums yet" description="Albums you save show up here, with the albums you upload." />} />;
+    empty={<Empty icon="square.stack" title="No albums yet" description={external ? 'There are no albums in this library.' : 'Albums you save show up here, with the albums you upload.'} />} />;
 }
 
 /** On this server: the server's albums, whatever is in the library, as Home's See all on the phone. */
@@ -257,6 +263,7 @@ const songContext = { type: 'other', id: null, title: 'Songs' } as const;
 
 /** The library's songs as a list, with Play and Shuffle for all of them. */
 function SongsContent({ category, sort, onSort }: ContentProps) {
+  const { external } = useCapabilities();
   const server = listSort(sort);
   const list = useLibraryList('tracks', server);
   const fetchPage = useMemo(() => tracksPage(server), [server]);
@@ -294,7 +301,7 @@ function SongsContent({ category, sort, onSort }: ContentProps) {
         </>} />
       {playAll.failed && <Text style={styles.note}>{playAllFailure}</Text>}
       <ListState list={list} what={libraryWhat(category)} empty={list.data && !list.items.length
-        ? <Empty icon="music.note" title="No songs yet" description="Songs you save, and the songs of albums you save, show up here." /> : undefined} />
+        ? <Empty icon="music.note" title="No songs yet" description={external ? 'There are no songs in this library.' : 'Songs you save, and the songs of albums you save, show up here.'} /> : undefined} />
     </View>}
     ListFooterComponent={<MoreSpinner loading={list.isFetchingNextPage} />}
   />;
@@ -308,7 +315,8 @@ function SongsContent({ category, sort, onSort }: ContentProps) {
 function Header({ category, title, detail, sort, onSort, buttons }: {
   category: Category; title?: string; detail?: string; sort: SortName; onSort: (name: SortName) => void; buttons?: ReactNode;
 }) {
-  const sorts = categorySorts(category.id);
+  const { externalKind } = useCapabilities();
+  const sorts = externalKind === 'subsonic' && category.id === 'songs' ? [] : categorySorts(category.id);
   return <TVFocusGuideView autoFocus={Boolean(buttons) || sorts.length > 1} style={styles.header}>
     <View style={styles.headerWords}>
       <Text accessibilityRole="header" style={styles.title} numberOfLines={1}>{title ?? category.title}</Text>

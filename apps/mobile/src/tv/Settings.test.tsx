@@ -2,9 +2,11 @@
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { createElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ExternalKind } from '@squirmy/client-core';
 import type { MenuAction } from './Menu';
 
 const mocks = vi.hoisted(() => ({
+  kind: undefined as ExternalKind | undefined,
   disconnect: vi.fn(),
   switchProfile: vi.fn(),
   profiles: vi.fn((): unknown[] => []),
@@ -68,7 +70,10 @@ vi.mock('../account/AccountProvider', () => ({
   useAccount: () => ({
     state: {
       status: 'signedIn',
-      server: { name: 'Home', url: 'https://music.example', version: 'dev+ad5cf83af' },
+      server: {
+        name: 'Home', url: 'https://music.example', version: 'dev+ad5cf83af',
+        external: mocks.kind ? { kind: mocks.kind, libraryId: '2', libraries: [{ id: '2', name: 'Records' }] } : undefined,
+      },
       user: { id: 'u1', username: 'alex', displayName: 'Alex', role: 'admin' },
     },
     unsaved: false,
@@ -140,10 +145,27 @@ import { TvSettingsChoiceScreen, TvSettingsScreen } from './Settings';
 describe('TV Settings', () => {
   afterEach(() => {
     cleanup();
+    mocks.kind = undefined;
     mocks.menus.clear();
     mocks.disconnect.mockClear();
     mocks.switchProfile.mockClear();
     mocks.profiles.mockReset();
+  });
+
+  it.each([
+    ['subsonic', 'OpenSubsonic', true], ['jellyfin', 'Jellyfin', false],
+    ['plex', 'Plex', true], ['emby', 'Emby', false],
+  ] as const)('shows the selected %s library and only supported settings', (kind, name, ratings) => {
+    mocks.kind = kind;
+    const view = render(createElement(TvSettingsScreen));
+    expect(view.getByText(`Home · ${name} · Records`)).toBeDefined();
+    expect(Boolean(view.queryByText('Show Star Ratings'))).toBe(ratings);
+    for (const label of ['Include Server Music', 'Allow Explicit Content', 'Privacy', 'Scrobbling', 'Dolby Atmos']) {
+      expect(view.queryByText(label)).toBeNull();
+    }
+    fireEvent.focus(view.getByRole('button', { name: /Streaming Quality/ }));
+    expect(view.getByText(/this profile on Apple TV/)).toBeDefined();
+    expect(view.getByText('Add Profile')).toBeDefined();
   });
 
   it('only mentions other profiles on Sign Out when there are any', () => {

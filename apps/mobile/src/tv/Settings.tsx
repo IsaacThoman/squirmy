@@ -8,6 +8,8 @@ import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, View } from 're
 import { BrandMark } from '../BrandMark';
 import { appVersion, displayAddress, shownServerVersion } from '../account/address';
 import { unsavedSignIn, useAccount } from '../account/AccountProvider';
+import { profileServerSummary, protocolNames, serverSummary } from '../account/server';
+import { useCapabilities } from '../library/capabilities';
 import { serviceNames } from '../account/scrobbling';
 import {
   adaptiveQualityNote, dolbyAtmosNote, dolbyAtmosOptions, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
@@ -38,6 +40,8 @@ import { TabRoot } from './Sidebar';
 
 /** What the screen says about scrobbling, as the TV can't open the services' sign-in pages. */
 const connectElsewhere = 'Connect ListenBrainz or Last.fm in Squirmy on your iPhone or iPad, or in the web app. Once connected, what you play on Apple TV is sent too.';
+
+const externalQualityNote = 'Original keeps the source file when possible. High requests up to 320 kbps and Data Saver up to 192 kbps. This setting applies to this profile on Apple TV.';
 
 /**
  * The system's Settings layout: the app's mark on the left with a word about the focused row
@@ -102,7 +106,7 @@ function Row({ title, value, chevron, checked, disabled, note, onNote, onPress, 
   >
     {({ focused }) => <>
       <Text numberOfLines={2} style={[styles.rowTitle, focused && styles.inkFocused, disabled && styles.dimmed]}>{title}</Text>
-      {value ? <Text numberOfLines={1} style={[styles.value, focused && styles.valueFocused, disabled && styles.dimmed]}>{value}</Text> : null}
+      {value ? <Text numberOfLines={2} style={[styles.value, focused && styles.valueFocused, disabled && styles.dimmed]}>{value}</Text> : null}
       {checked && <Icon name="checkmark" size={30} color={focused ? colors.onFocused : colors.accent} />}
       {chevron && <Icon name="chevron.right" size={24} color={focused ? colors.onFocusedSecondary : colors.tertiary} />}
     </>}
@@ -124,8 +128,11 @@ export function TvSettingsScreen() {
   const router = useRouter();
   const { state, unsaved, signOut, addAccount, switchTo } = useAccount();
   const storage = useStorageSection();
-  const profiles = useAccountStorage().filter(profile => !profile.account.current);
+  const stored = useAccountStorage();
+  const profiles = stored.filter(profile => !profile.account.current);
+  const servers = stored.map(profile => profile.account.server);
   const screen = useSettingsScreen();
+  const { external, externalKind, ratings } = useCapabilities();
   const [note, setNote] = useState<string | null>(null);
   const boosts = useNormalizationBoosts();
   const equalizerAvailable = useEqualizerAvailable();
@@ -140,7 +147,8 @@ export function TvSettingsScreen() {
   const { server, user } = state;
   const { settings } = screen;
   const name = user.displayName ?? user.username;
-  const role = user.role === 'admin' ? 'Admin' : 'Member';
+  const role = externalKind ? protocolNames[externalKind] : user.role === 'admin' ? 'Admin' : 'Member';
+  const currentServer = profileServerSummary(server, servers);
 
   const confirm = (title: string, message: string, action: string, perform: () => void) => {
     Alert.alert(title, message, [
@@ -154,22 +162,23 @@ export function TvSettingsScreen() {
     <Section title="Account" error={unsaved ? unsavedSignIn : null}>
       <Row title={name} value={role} onNote={setNote} hasTVPreferredFocus
         note={user.displayName ? `Signed in as ${user.username}.` : `Signed in to ${server.name}.`} />
-      <Row title="Server" value={server.name} onNote={setNote} note={displayAddress(server.url)} />
-      <Row title="Sign Out" onNote={setNote} note={`Sign out of ${server.name} on this Apple TV.${profiles.length ? ' The other profiles stay.' : ''}`}
-        onPress={() => confirm(`Sign out of ${server.name}?`, 'You can sign back in at any time.', 'Sign Out', signOut)} />
+      <Row title="Server" value={serverSummary(server)} onNote={setNote} note={displayAddress(server.url)} />
+      <Row title="Sign Out" onNote={setNote} note={`Sign out of ${currentServer} on this Apple TV.${profiles.length ? ' The other profiles stay.' : ''}`}
+        onPress={() => confirm(`Sign out of ${currentServer}?`, 'You can sign back in at any time.', 'Sign Out', signOut)} />
     </Section>
 
     {/* The household's other accounts on this Apple TV: one press opens one, signed in still. */}
     <Section title="Profiles" footer={profiles.length ? 'Hold a profile to remove it from this Apple TV.' : null}>
       {profiles.map(({ account, title, cacheLine, removeAccount }) => <Row key={account.key} title={title}
-        value={account.signedIn ? account.server.name : 'Signed Out'} onNote={setNote}
-        note={`${account.signedIn ? 'Switch to' : 'Sign in as'} ${title} on ${account.server.name}, at ${displayAddress(account.server.url)}. Streaming cache: ${cacheLine}.`}
+        value={account.signedIn ? profileServerSummary(account.server, servers)
+          : account.server.external ? `${profileServerSummary(account.server, servers)} · Signed Out` : 'Signed Out'} onNote={setNote}
+        note={`${account.signedIn ? 'Switch to' : 'Sign in as'} ${title} on ${serverSummary(account.server)}, at ${displayAddress(account.server.url)}. Streaming cache: ${cacheLine}.`}
         onPress={() => switchProfile(account, switchTo)}
         menu={removeAccount ? {
           actions: [{ id: 'remove', title: 'Remove Profile', image: 'person.crop.circle.badge.minus', destructive: true }],
           onAction: () => removeAccount(),
         } : undefined} />)}
-      <Row title="Add Profile" onNote={setNote} note="Sign in to another Squirmy server, or as someone else on this one. This profile stays signed in."
+      <Row title="Add Profile" onNote={setNote} note="Sign in to another music server, library or account. This profile stays signed in."
         onPress={addAccount} />
     </Section>
 
@@ -179,10 +188,10 @@ export function TvSettingsScreen() {
           note={normalizationNote(boosts)} onNote={setNote} onPress={() => open('normalization')} />
         {settings.normalization !== 'off' && <Row title="Target Loudness" value={optionLabel(targetOptions, normalizationTarget(settings))} chevron
           note={targetNote(boosts)} onNote={setNote} onPress={() => open('target')} />}
-        <Row title="Dolby Atmos" value={optionLabel(dolbyAtmosOptions, settings.dolbyAtmos ?? 'off')} chevron
-          note={dolbyAtmosNote} onNote={setNote} onPress={() => open('dolby-atmos')} />
+        {!external && <Row title="Dolby Atmos" value={optionLabel(dolbyAtmosOptions, settings.dolbyAtmos ?? 'off')} chevron
+          note={dolbyAtmosNote} onNote={setNote} onPress={() => open('dolby-atmos')} />}
         <Row title="Streaming Quality" value={optionLabel(qualityOptions, settings.qualityWifi)} chevron
-          note={tvQualityNote} onNote={setNote} onPress={() => open('quality')} />
+          note={external ? externalQualityNote : tvQualityNote} onNote={setNote} onPress={() => open('quality')} />
         <Row title="Adaptive Quality" value={onOff(settings.adaptiveQuality)} note={adaptiveQualityNote} onNote={setNote}
           onPress={() => screen.update({ adaptiveQuality: !settings.adaptiveQuality })} />
         {equalizerAvailable && <Row title="Equalizer" value={equalizerLabel(equalizer, settings.equalizerProfiles)} chevron
@@ -192,22 +201,23 @@ export function TvSettingsScreen() {
         {smartAvailable && <Row title={smartTransitionsLabel} value={onOff(smartTransitions)} note={smartTransitionsNote} onNote={setNote}
           onPress={() => setSmartTransitions(!smartTransitions)} />}
       </Section>
-      <Section title="Library" error={screen.errors.library}>
-        <Row title="Include Server Music" value={onOff(settings.libraryIncludesServerMusic)} note={serverMusicNote} onNote={setNote}
-          onPress={() => screen.setLibraryIncludesServerMusic(!settings.libraryIncludesServerMusic)} />
+      {ratings && <Section title="Library" error={screen.errors.library}>
+        {!external && <Row title="Include Server Music" value={onOff(settings.libraryIncludesServerMusic)} note={serverMusicNote} onNote={setNote}
+          onPress={() => screen.setLibraryIncludesServerMusic(!settings.libraryIncludesServerMusic)} />}
         {/* No press while an admin keeps explicit content off for the account: the note says why. */}
-        <Row title="Allow Explicit Content" value={onOff(screen.allowExplicit)} note={screen.explicitRestricted ? explicitRestrictedNote : explicitNote} onNote={setNote}
-          disabled={screen.explicitRestricted} onPress={() => screen.setAllowExplicit(!screen.allowExplicit)} />
+        {!external && <Row title="Allow Explicit Content" value={onOff(screen.allowExplicit)} note={screen.explicitRestricted ? explicitRestrictedNote : explicitNote} onNote={setNote}
+          disabled={screen.explicitRestricted} onPress={() => screen.setAllowExplicit(!screen.allowExplicit)} />}
         {/* Your account's, as on the phone: Rating joins every song's menu. */}
-        <Row title="Show Star Ratings" value={onOff(settings.showRatings ?? false)} note={ratingsNote} onNote={setNote}
+        <Row title="Show Star Ratings" value={onOff(settings.showRatings ?? false)} note={externalKind === 'plex'
+          ? 'Plex treats four or five stars as a favorite. Removing the heart clears the rating.' : ratingsNote} onNote={setNote}
           onPress={() => screen.setShowRatings(!settings.showRatings)} />
-      </Section>
-      <Section title="Privacy" error={screen.errors.privacy}>
+      </Section>}
+      {!external && <Section title="Privacy" error={screen.errors.privacy}>
         <Row title={shareActivityLabel} value={onOff(settings.shareActivity)} note={shareActivityNote} onNote={setNote}
           onPress={() => screen.setShareActivity(!settings.shareActivity)} />
         <Row title="Share Now Playing (Subsonic)" value={onOff(settings.shareNowPlaying ?? false)} note={shareNowPlayingNote} onNote={setNote}
           onPress={() => screen.setShareNowPlaying(!settings.shareNowPlaying)} />
-      </Section>
+      </Section>}
     </> : <Section title="Playback">
       {screen.settingsFailure
         ? <Row title="Couldn’t load your settings" value={screen.settingsFailure.retry ? 'Try again' : undefined}
@@ -237,13 +247,14 @@ export function TvSettingsScreen() {
         disabled={storage.empty} onPress={storage.clear} />
     </Section>
 
-    <Scrobbling screen={screen} onNote={setNote} />
+    {!external && <Scrobbling screen={screen} onNote={setNote} />}
 
     <Section title="About">
       <Row title="Squirmy for Apple TV" value={appVersion(Constants.expoConfig?.version, Constants.platform?.ios?.buildNumber)}
         note="The version of this app, for bug reports." onNote={setNote} />
       {/* The phone's words: "Version 1.4.0", or "Development build" for a server run from source. */}
-      <Row title={server.name} value={shownServerVersion(server.version)} note={`The version of Squirmy on ${server.name}, at ${displayAddress(server.url)}.`} onNote={setNote} />
+      {server.version ? <Row title={server.name} value={shownServerVersion(server.version)}
+        note={`The version of ${externalKind ? protocolNames[externalKind] : 'Squirmy'} on ${server.name}, at ${displayAddress(server.url)}.`} onNote={setNote} /> : null}
     </Section>
   </SettingsLayout>;
 }
@@ -293,6 +304,7 @@ export function TvSettingsChoiceScreen() {
   const { choice: rawChoice } = useLocalSearchParams<{ choice?: string | string[] }>();
   const choice = Array.isArray(rawChoice) ? rawChoice[0] : rawChoice;
   const settings = useUserSettings();
+  const { external } = useCapabilities();
   const update = useUpdateSettings();
   const [error, setError] = useState<string | null>(null);
   const boosts = useNormalizationBoosts();
@@ -307,6 +319,7 @@ export function TvSettingsChoiceScreen() {
   if (!settings.data) return <QueryPageState query={settings} what="your settings" />;
   const spec = choiceSpec(choice, {
     normalization: normalizationOptions, target: targetOptions, quality: qualityOptions,
+    qualityNote: external ? externalQualityNote : tvQualityNote,
     dolbyAtmos: dolbyAtmosOptions, dolbyAtmosNote,
     normalizationNote: normalizationNote(boosts), targetNote: targetNote(boosts),
   });
