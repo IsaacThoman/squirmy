@@ -183,19 +183,15 @@ extension Image {
   }
 }
 
-/// Squirmy's icon, or its one-color drawing where iOS tints widgets. A Live Activity draws a gray
+/// Squirmy's icon, for full color only: toned to one color its eyes go hollow, so views leave it out there. A Live Activity draws a gray
 /// box for any image larger than its space, so the small sizes have pictures of their own.
 struct WormMark: View {
   /// Nil fills the space there is, as a cover does.
   var size: CGFloat?
-  @Environment(\.widgetRenderingMode) private var rendering
 
   var body: some View {
     ZStack {
-      if rendering != .fullColor {
-        Color.primary.opacity(0.18)
-        Image("WormGlyph").resizable().scaledToFit().widgetAccentable()
-      } else if let size, size <= 44 {
+      if let size, size <= 44 {
         Image(size <= 24 ? "WormIconSmall" : "WormIcon").resizable()
       } else {
         Color.wormField
@@ -238,13 +234,9 @@ struct WormScene: View {
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
       } else {
-        VStack(alignment: .leading, spacing: 10) {
-          WormMark(size: 44)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-          text
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        text
+          .padding(16)
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       }
     }
     .dynamicTypeSize(...DynamicTypeSize.large)
@@ -286,9 +278,19 @@ struct SquareImage: View {
 /// The song's cover, or Squirmy for one without.
 struct SongCover: View {
   let image: UIImage?
+  @Environment(\.widgetRenderingMode) private var rendering
 
   var body: some View {
-    if let image { SquareImage(image: image) } else { WormMark() }
+    if let image {
+      SquareImage(image: image)
+    } else if rendering == .fullColor {
+      WormMark()
+    } else {
+      Color.primary.opacity(0.16)
+        .aspectRatio(1, contentMode: .fit)
+        .overlay { Image(systemName: "music.note").font(.title.weight(.semibold)) }
+        .accessibilityHidden(true)
+    }
   }
 }
 

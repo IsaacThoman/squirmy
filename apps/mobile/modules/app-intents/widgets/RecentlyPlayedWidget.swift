@@ -51,6 +51,7 @@ struct RecentlyPlayedWidget: Widget {
 struct RecentlyPlayedView: View {
   let entry: RecentlyPlayedEntry
   @Environment(\.widgetFamily) private var family
+  @Environment(\.widgetRenderingMode) private var rendering
 
   /// Medium fits one row of four; Large is Home's Jump Back In, two rows of three.
   private var columns: Int { family == .systemLarge ? 3 : 4 }
@@ -80,8 +81,10 @@ struct RecentlyPlayedView: View {
         HStack {
           Text("Jump Back In").font(.headline)
           Spacer(minLength: 4)
-          WormMark(size: 24)
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+          if rendering == .fullColor {
+            WormMark(size: 24)
+              .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+          }
         }
         ForEach(0..<rows, id: \.self) { row in
           Spacer(minLength: 6)

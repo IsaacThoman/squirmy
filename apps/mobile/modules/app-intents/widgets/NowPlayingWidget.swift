@@ -273,10 +273,6 @@ struct NowPlayingView: View {
 
   private var rectangular: some View {
     HStack(spacing: 8) {
-      if entry.item == nil {
-        WormMark(size: 40)
-          .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-      }
       VStack(alignment: .leading, spacing: 1) {
         if let item = entry.item {
           if let device = item.device {
@@ -349,8 +345,10 @@ struct NowPlayingView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(entry.live ? "Pause" : "Play")
       } else {
-        WormMark()
-          .clipShape(Circle())
+        Image(systemName: "music.note")
+          .font(.title2.weight(.semibold))
+          .widgetAccentable()
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
           .accessibilityLabel("Open Squirmy")
       }
     }
