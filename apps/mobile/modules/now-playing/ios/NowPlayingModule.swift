@@ -38,15 +38,26 @@ private final class RoutePickerDelegate: NSObject, AVRoutePickerViewDelegate {
   }
 
   func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {
-    pending?.resolve()
-    pending = nil
+    didPresent(routePickerView, finished: false)
   }
 
   func routePickerViewDidEndPresentingRoutes(_ routePickerView: AVRoutePickerView) {
-    pending?.resolve()
-    pending = nil
-    routePickerView.delegate = nil
-    routePickerView.removeFromSuperview()
+    didPresent(routePickerView, finished: true)
+  }
+
+  private func didPresent(_ picker: AVRoutePickerView, finished: Bool) {
+    // tvOS can deliver dismissal on PineBoard's XPC queue. Serialize both callbacks
+    // with the presentation timeout and ignore a late reply from a retired picker.
+    DispatchQueue.main.async { [weak self] in
+      guard let self, picker.delegate === self else { return }
+      let pending = self.pending
+      self.pending = nil
+      if finished {
+        picker.delegate = nil
+        picker.removeFromSuperview()
+      }
+      pending?.resolve()
+    }
   }
 }
 #endif

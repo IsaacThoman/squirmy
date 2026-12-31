@@ -1,6 +1,6 @@
 import type { FetchLike } from '@squirmy/client-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ConnectError, externalServer, fetchWithTimeout, findServer, preferredResult, reachedRoot } from './server';
+import { ConnectError, externalServer, fetchWithTimeout, findServer, preferredResult, profileServerSummary, reachedRoot, serverSummary } from './server';
 
 /** `redirectedTo` is the root the answer finally came from; `afterMs` delays it, and `hang` never answers. */
 type Answer = { status: number; body: unknown; redirectedTo?: string; afterMs?: number } | 'unreachable' | 'hang';
@@ -192,6 +192,22 @@ describe('preferredResult', () => {
 });
 
 describe('external music server addresses', () => {
+  it('distinguishes identically named profiles without repeating the protocol or an unneeded address', () => {
+    const server = {
+      ...externalServer('music.example.com', 'plex'), name: 'Studio Plex',
+      external: {
+        kind: 'plex' as const, userId: '1', username: 'alex', serverName: 'Studio Plex', version: '1',
+        deviceId: 'tv', canDownload: true, libraryId: '1',
+        libraries: [{ id: '1', name: 'Music' }, { id: '2', name: 'Archive' }],
+      },
+    };
+    const archive = { ...server, external: { ...server.external, libraryId: '2' } };
+    expect(profileServerSummary(server, [archive, server])).toBe('Studio Plex · Music');
+    expect(profileServerSummary(server, [{ ...server, url: 'https://second.example.com' }])).toBe('Studio Plex · Music · music.example.com');
+    expect(serverSummary({ ...server, name: 'Navidrome', external: { ...server.external, kind: 'subsonic', libraryId: undefined } }))
+      .toBe('Navidrome · OpenSubsonic · All Music Folders');
+  });
+
   it('keeps a reverse proxy prefix and removes pasted client suffixes', () => {
     expect(externalServer('http://localhost:32400/web/index.html#!/home', 'plex')).toMatchObject({
       url: 'http://localhost:32400', protocol: 'plex', name: 'Plex',

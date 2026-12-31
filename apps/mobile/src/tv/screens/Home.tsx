@@ -108,7 +108,10 @@ function HomeEmptyState() {
   const viewer = useViewer();
   const scan = useScanProgress();
   const router = useRouter();
-  const empty = homeEmpty({ canFindMusic: canFetch(viewer), isAdmin: state.status === 'signedIn' && state.user.role === 'admin', scan });
+  const empty = homeEmpty({
+    canFindMusic: canFetch(viewer), isAdmin: state.status === 'signedIn' && state.user.role === 'admin', scan,
+    external: state.status === 'signedIn' && Boolean(state.server.external),
+  });
   return <Page>
     <EmptyMessage icon={<Icon name={empty.icon} size={96} color={colors.secondary} />} title={empty.title} description={empty.description} />
     {/* Someone the server fetches music for is sent to Search, as on the phone. */}

@@ -4,7 +4,7 @@ description: Play music on Apple TV with Squirmy. Sign in from your phone, brows
 
 # Apple TV
 
-Use the Squirmy Apple TV app to play music through your TV or speakers in your shared playback session, controlled with the Siri Remote or your phone.
+Use the Squirmy Apple TV app to play music through your TV or speakers with the Siri Remote. Connect to Squirmy for shared playback with your phone, or play directly from another music server.
 
 ## Getting the app
 
@@ -14,11 +14,26 @@ Accept your Squirmy TestFlight invite on an iPhone or iPad using the same Apple 
 
 ## Signing in
 
+### Squirmy
+
+Leave **Server Type** set to **Squirmy**.
+
 1. Allow **Local Network** access if asked. Pick a nearby server when [LAN discovery](../server/authentication.md) is on, or enter your server address (`music.example.com` or `http://192.168.1.20:4747`) and select **Continue**.
 2. Scan the QR code with your phone (browser or **Open in Squirmy for iOS**), or enter the 8-character code under **Account → Sign in a Device…** (iOS/Android).
 3. Confirm the details on your phone and tap **Approve TV**. Codes expire after 10 minutes (**Get a New Code** refreshes them).
 
 If password sign-in is enabled, choose **Use Password** instead. Apple TV cannot create accounts—sign up on your phone or in a browser first (see [Quick start](../server/quick-start.md) and [Reverse proxies](../server/reverse-proxy.md)).
+
+### Other music servers
+
+Open **Server Type** on the connection screen. If you’re already signed in, open **Settings → Profiles → Add Profile** first. Enter your server address, including any reverse proxy path. A bare address uses HTTPS. Include `http://` and the port for a local server using HTTP.
+
+- Choose **OpenSubsonic** for Navidrome or another Subsonic server. Enter your username and password or choose **Use an API Key**. You can select one music folder or **All Music Folders**.
+- Choose **Jellyfin** and enter your username and password, or select **Use Quick Connect** and approve the displayed code on another device signed in to Jellyfin.
+- Choose **Plex** and select **Link with Plex** to skip entering an address. Enter the code at [plex.tv/link](https://plex.tv/link) and choose a reachable server. For a direct connection, enter a server address and its **Plex token**. Never enter your Plex password here.
+- Choose **Emby** and sign in with your local Emby Server account.
+
+Choose a music library if prompted. Add a separate profile for each library you want to switch between. The queue and playback controls are local to this Apple TV. The server supplies music, playlists and lyrics. Shared playback, Listen Together, custom mixes and Squirmy account settings require a Squirmy server. See [Playing from other music servers](../other-music-servers.md) for sign-in options and server differences.
 
 ## Navigating with the Siri Remote
 
@@ -47,7 +62,7 @@ Home, Library, mixes, Search, and shared playback follow the [web app](./web.md)
 
 ## Phone remote, AirPlay and volume
 
-Apple TV shares your playback session with your phone and browsers (see [Playback](../server/playback.md)):
+With a Squirmy server, Apple TV shares your [playback session](../server/playback.md) with your phone and browsers. AirPlay and Bluetooth are available with any server.
 
 - **Transfer & remote control**: move playback to Apple TV from the playback device picker, and control playback, queue, and volume from your phone or browser. Over HomePod, AirPlay speakers, or Bluetooth headphones, remote volume adjusts system volume in sync with the Siri Remote; over fixed HDMI to a TV or receiver, it adjusts Squirmy's playback volume instead.
 - **AirPlay and Bluetooth**: open the playback device panel while Apple TV plays to route audio to AirPlay or Bluetooth outputs.
@@ -56,7 +71,7 @@ Apple TV shares your playback session with your phone and browsers (see [Playbac
 ## Profiles and storage cache
 
 - **Profiles**: under **Settings → Profiles**, add or switch household accounts across any server; switching stops playback and each profile keeps its own cache. Hold a profile to **Remove Profile**.
-- **Audio & scrobbling**: streams at your Wi-Fi quality (including Ethernet) and supports **Dolby Atmos** (**Automatic** or **Off**). **Equalizer** presets (custom editing is iPhone-only), **Crossfade** (2–12 s), and **Smart Transitions** are device-local. Connect [ListenBrainz or Last.fm](../server/integrations.md) on web or iPhone, then toggle or disconnect in **Settings → Scrobbling**.
+- **Audio & scrobbling**: streams at your Wi-Fi quality (including Ethernet). With a Squirmy server you can also configure **Dolby Atmos** (**Automatic** or **Off**) and scrobbling. **Equalizer** presets (custom editing is iPhone-only), **Crossfade** (2–12 s), and **Smart Transitions** are device-local. Connect [ListenBrainz or Last.fm](../server/integrations.md) on web or iPhone, then toggle or disconnect in **Settings → Scrobbling**.
 - **Storage cache**: in **Settings → Storage**, set the device-wide **Streaming Cache** limit (**Off**, 1–10 GB), view **Used by This Profile**, or **Clear Streaming Cache** (tvOS may also reclaim cache automatically).
 
 To build from source with Xcode and tvOS installed, run `npm ci && npm run build:packages`, then `npm run tv:prebuild && npm run tv` in `apps/mobile`.

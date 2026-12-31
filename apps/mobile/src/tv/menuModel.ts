@@ -19,8 +19,10 @@ export function tvTrackActions(actions: readonly TrackAction[]): TrackAction[] {
 }
 
 export function trackMenuEntry(action: TrackAction): MenuAction {
+  // UIKit draws the checkmark for the selected rating.
+  const image = action.id === 'rate' && action.checked ? 'star.fill' : action.icon;
   return {
-    id: trackActionKey(action), title: action.title, subtitle: action.subtitle, image: action.icon, destructive: action.destructive,
+    id: trackActionKey(action), title: action.title, subtitle: action.subtitle, image, destructive: action.destructive,
     checked: action.checked, children: action.children?.map(trackMenuEntry),
   };
 }

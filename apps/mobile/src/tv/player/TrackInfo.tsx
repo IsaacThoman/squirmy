@@ -7,6 +7,7 @@ import { ActivityIndicator, Animated, ScrollView, StyleSheet, Text, TVFocusGuide
 import { useTrackSonic, useTrackVersions } from '../../data/queries';
 import { useRealtime } from '../../data/realtime';
 import { announce } from '../../inlineFeedback';
+import { useCapabilities } from '../../library/capabilities';
 import { useVersionPick } from '../../library/useVersionPick';
 import { usePlaybackState } from '../../playback';
 import { analysisLine, trackInfoNote, trackInfoSections, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from '../../player/trackInfo';
@@ -31,14 +32,15 @@ const TextScroll = TVTextScrollView as unknown as ComponentType<ScrollViewProps>
 export function TrackInfoScreen() {
   const { track, signal, output, session } = usePlaybackState();
   const { offline } = useRealtime();
+  const { sonicAnalysis, formatPicker } = useCapabilities();
   const current = session.current;
-  const versions = useTrackVersions(current?.trackId, current?.albumId ?? null, { enabled: !offline });
-  const versionRows = offline ? [] : trackVersionRows(versions.data, {
+  const versions = useTrackVersions(current?.trackId, current?.albumId ?? null, { enabled: formatPicker && !offline });
+  const versionRows = offline || !formatPicker ? [] : trackVersionRows(versions.data, {
     albumId: current?.albumId ?? null,
     playing: signal?.trackId === current?.trackId ? signal?.source.versionId ?? undefined : undefined,
   });
   const router = useRouter();
-  const analysis = analysisLine(useTrackSonic(track?.id).data);
+  const analysis = analysisLine(useTrackSonic(sonicAnalysis ? track?.id : undefined).data);
   const close = () => { if (router.canGoBack()) router.back(); };
   useMenuKey(useIsFocused(), close);
   const appear = useRef(new Animated.Value(0)).current;

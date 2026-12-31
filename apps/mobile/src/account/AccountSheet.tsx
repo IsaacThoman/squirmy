@@ -14,7 +14,7 @@ import { displayAddress, serverHost, serverVersion, shownServerVersion } from '.
 import { unsavedSignIn } from './AccountProvider';
 import { AccountPagesSheet } from './AccountPages';
 import { appLine, useAccountSheet, useListeningNow } from './accountSheetModel';
-import { protocolNames, type Server } from './server';
+import { protocolNames, serverSummary, type Server } from './server';
 import { accountTitle } from './storageUsage';
 import { useShowsUploads } from './uploads';
 import { materialGalleryEnabled } from '../dev/gallery';
@@ -45,7 +45,7 @@ export function AccountSheet() {
             background(colors.muted), clipShape('circle')]}>{initial(name)}</Text>
           <VStack alignment="leading" spacing={2}>
             <Text modifiers={[font({ textStyle: 'title3', weight: 'semibold' }), lineLimit(1)]}>{name}</Text>
-            <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted), lineLimit(1)]}>{serverSummary(server)}</Text>
+            <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted), lineLimit(isExternal ? 2 : 1)]}>{serverSummary(server)}</Text>
             {/* On one line, shrunk then shortened in the middle: wrapped, SwiftUI hyphenates a host name. */}
             <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted), lineLimit(1), minimumScaleFactor(0.7),
               truncationMode('middle')]}>{Platform.isTV ? displayAddress(server.url) : serverHost(server.url)}</Text>
@@ -81,19 +81,6 @@ export function AccountSheet() {
 const accountMenu: readonly MenuEntry[] = [
   { id: 'remove', title: 'Remove Account', icon: 'person.crop.circle.badge.minus', destructive: true },
 ];
-
-/** Server name with protocol and selected library for external servers, for the card and switcher. */
-function serverSummary(server: Server): string {
-  const external = server.external;
-  if (!external) return server.name;
-  const protocol = protocolNames[external.kind];
-  const library = external.libraryId ? external.libraries?.find(item => item.id === external.libraryId)?.name : undefined;
-  return [
-    server.name,
-    server.name.toLowerCase() === protocol.toLowerCase() ? null : protocol,
-    library,
-  ].filter(Boolean).join(' · ');
-}
 
 function versionNote(server: Server): string {
   const formatVersion = Platform.isTV ? serverVersion : shownServerVersion;

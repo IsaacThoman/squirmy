@@ -10,6 +10,7 @@ import { cacheUsage, removeStreamingCache } from '../streamingCache/database';
 import type { CacheSummary } from '../streamingCache/manager';
 import { useAccount } from './AccountProvider';
 import { otherAccountsBytes, usageLine, type AccountChoice, type Usage } from './accounts';
+import { profileServerSummary } from './server';
 import { deviceNoun } from '../thisDevice';
 import { showAlert } from '../dialog';
 
@@ -56,9 +57,10 @@ export function useRemoveAccount(onRemoved?: () => void): (account: AccountChoic
   return useCallback((account: AccountChoice) => {
     if (account.current) return;
     const title = accountTitle(account);
+    const server = profileServerSummary(account.server, accounts.map(other => other.server));
     confirm(
       `Remove ${title} from this ${device}?`,
-      `This ${device} forgets ${title} on ${account.server.name}, with its ${Platform.isTV ? '' : 'downloads, '}streaming cache and saved library. You can sign in again at any time.`,
+      `This ${device} forgets ${title} on ${server}, with its ${Platform.isTV ? '' : 'downloads, '}streaming cache and saved library. You can sign in again at any time.`,
       Platform.isTV ? 'Remove Profile' : 'Remove Account',
       () => {
         if (!Platform.isTV) removeAccountDownloads(account.key, downloadFiles().remove);

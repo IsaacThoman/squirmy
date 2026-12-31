@@ -243,6 +243,41 @@ describe('AccountProvider', () => {
     }
   });
 
+  it.each(['plex', 'jellyfin', 'emby', 'subsonic'] as const)('keeps cached lists but reads %s settings from local storage after launch and profile switches', async kind => {
+    const server: Server = { ...serverA, protocol: kind, external: {
+      kind, serverId: 'srv', userId: 'listener', username: 'alice', deviceId: 'd1',
+      serverName: 'Living Room', version: '1', canDownload: true, libraries: [],
+    } };
+    mocks.initial = { currentKey: keyA, server, token: 'key:secret', user: userA };
+    mocks.accounts[0]!.server = server;
+    const snapshot = { qualityWifi: 'data_saver' };
+    vi.mocked(restoreCache).mockImplementation(async (client, key) => {
+      client.setQueryData(['home'], { profile: key });
+      client.setQueryData(queryKeys.settings(), snapshot);
+    });
+    const view = renderHook(() => ({ account: useAccount(), client: useQueryClient() }), { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.account.state.status).toBe('signedIn'));
+      const { client } = view.result.current;
+      const checkExternal = async () => {
+        expect(client.getQueryData(['home'])).toEqual({ profile: keyA });
+        const settings = await client.fetchQuery({
+          queryKey: queryKeys.settings(), queryFn: () => view.result.current.account.api!.userdata.settings(), staleTime: 30_000,
+        });
+        expect(settings.qualityWifi).toBe('original');
+      };
+      await checkExternal();
+      await act(async () => { await view.result.current.account.switchTo(keyB); });
+      expect(client.getQueryData(queryKeys.settings())).toEqual(snapshot);
+      await act(async () => { await view.result.current.account.switchTo(keyA); });
+      await checkExternal();
+    } finally {
+      vi.mocked(restoreCache).mockReset();
+      view.result.current.client.clear();
+      view.unmount();
+    }
+  });
+
   it.each(['plex', 'jellyfin', 'emby', 'subsonic'] as const)('shortens stalled %s reads only in CarPlay and preserves edits', async kind => {
     const server: Server = { ...serverA, protocol: kind, external: {
       kind, serverId: 'srv', userId: 'listener', username: 'alice', deviceId: 'd1', extensions: ['formPost'],
@@ -402,7 +437,7 @@ describe('AccountProvider', () => {
           libraries: [{ id: '1', name: 'Music' }, { id: '2', name: 'Concerts' }] },
       }),
     };
-    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    const view = renderHook(() => ({ ...useAccount(), client: useQueryClient() }), { wrapper: AccountProvider });
     try {
       await waitFor(() => expect(view.result.current.state.status).toBe('connect'));
       const link = () => view.result.current.linkPlex(choice, new AbortController().signal);
@@ -411,7 +446,11 @@ describe('AccountProvider', () => {
       await first?.choose.select('1');
       expect(view.result.current.state.status).toBe('connect');
       const result = await link();
+      vi.mocked(restoreCache).mockImplementationOnce(async client => {
+        client.setQueryData(queryKeys.settings(), { qualityWifi: 'data_saver' });
+      });
       await act(async () => { await result?.choose.select('2'); });
+      expect(view.result.current.client.getQueryData(queryKeys.settings())).toBeUndefined();
       expect(view.result.current.state).toMatchObject({
         status: 'signedIn', token: 'plex:secret', user: { username: 'alice' },
         server: { url: choice.url, protocol: 'plex', external: { kind: 'plex', libraryId: '2' } },
