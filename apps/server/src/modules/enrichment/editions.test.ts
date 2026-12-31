@@ -152,6 +152,34 @@ describe('an owned album a store files under a larger edition', () => {
     expect(page).toMatchObject({ title: 'SOS', trackCount: 23, ownedTrackCount: 6 })
     expect(await restoreStandardEditions()).toBe(0)
   })
+
+  it('counts distinct recordings when multiple file formats exist and leaves legitimate deluxe editions untouched on repair', async () => {
+    // 6 standard tracks with 4 copies each = 24 media_files (> 23 standard track count) still fit standard.
+    const id = await owned(standardSongs)
+    const files = await db.select().from(mediaFiles).where(eq(mediaFiles.albumId, id))
+    for (let copy = 1; copy <= 3; copy++) {
+      for (const file of files) {
+        await db.insert(mediaFiles).values({
+          ...file,
+          id: crypto.randomUUID(),
+          relPath: `${file.relPath}.copy${copy}.mp3`,
+          lossless: false,
+          codec: 'mp3',
+        })
+      }
+    }
+    const shown = (await hydrateAlbum(id))!
+    expect(await albumRow(shown)).toMatchObject({ title: 'SOS', editionOfId: null, mbid: expect.any(String) })
+    expect(await albumDetail(userId, shown)).toMatchObject({ trackCount: 23, ownedTrackCount: 6 })
+
+    // A legitimate deluxe edition (with bonus track BMF) is NOT re-written by restoreStandardEditions.
+    const deluxeId = await owned([...standardSongs, 'BMF'])
+    await hydrateAlbum(deluxeId)
+    const before = (await albumRow(deluxeId)).updatedAt
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    expect(await restoreStandardEditions()).toBe(0)
+    expect((await albumRow(deluxeId)).updatedAt.getTime()).toBe(before.getTime())
+  })
 })
 
 describe('duplicate store editions', () => {

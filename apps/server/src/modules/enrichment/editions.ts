@@ -23,7 +23,7 @@ import { mergeAlbum } from '../matching/merge.js'
 import { deezer } from '../metadata/index.js'
 import { labelFreeKey } from '../search/keys.js'
 import type { DeezerAlbum } from '../metadata/deezer.js'
-import { hydrateAlbum } from './album.js'
+import { restoreStandardEditionIfFit } from './album.js'
 import { attempt, changed } from './rows.js'
 
 type Group = { id: string; title: string; artistCredit: string; primaryArtistId: string | null; type: string; year: number | null; releaseDate: string | null; trackCount: number }
@@ -125,15 +125,23 @@ export async function restoreStandardEditions(): Promise<number> {
   const rows = await db.execute<{ id: string }>(sql`
     select a.id from albums a join albums g on g.id = a.edition_of_id and g.title_key = a.title_key
     where a.merged_into_id is null and a.mbid is null
-      and exists (select 1 from media_files f where f.album_id = a.id and f.collected)
+      and exists (select 1 from media_files f where f.album_id = a.id and f.collected and (f.missing_since is null or f.remote))
+      and not exists (
+        select 1 from media_files f
+        where f.album_id = a.id and f.collected and (f.missing_since is null or f.remote)
+          and coalesce(f.tags->>'mbReleaseId', f.tags->>'barcode') is not null
+      )
+      and (
+        g.canonical_release_id is null
+        or (select count(distinct f.recording_id) from media_files f where f.album_id = a.id and f.collected and (f.missing_since is null or f.remote))
+          <= coalesce((select rl.track_count from releases rl where rl.id = g.canonical_release_id), 9999)
+      )
       and exists (select 1 from external_ids e where e.provider = 'deezer' and e.entity_type = 'album' and e.entity_id = a.id)
     order by md5(a.id::text || current_date::text) limit ${batch}`)
   let restored = 0
   for (const { id } of rows) {
     await attempt('standard edition', async () => {
-      const after = await hydrateAlbum(id, { force: true })
-      const [row] = await db.execute<{ standard: boolean }>(sql`select edition_of_id is null as standard from albums where id = ${after}`)
-      if (row?.standard) restored++
+      if (await restoreStandardEditionIfFit(id)) restored++
     })
   }
   return restored
