@@ -20,7 +20,7 @@ import { artworkVariables, backdropFlat } from '@/lib/backdrop'
 import { useLibraryCommands } from '@/player/library-context'
 import { nowPlayingOutput, PlaybackVisibilityContext, usePlayer } from '@/player/player-context'
 import { letterIsTaken } from '@/player/shortcuts'
-import { useLateLabel } from '@/player/use-still-loading'
+import { STILL_LOADING_LABEL, useStillLoading } from '@/player/use-still-loading'
 import { AmbientArtwork } from './AmbientArtwork'
 import { NowPlayingDevices } from './Devices'
 import { GuestCode } from './GuestCode'
@@ -162,7 +162,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
   // In short landscape the song, seek bar and transport already use the full height.
   // Temporarily replace the source label so Undo never pushes Play off screen.
   const statusInToolbar = useMediaQuery('(orientation: landscape) and (max-height: 32rem)')
-  const late = useLateLabel(item?.entry, state.waiting)
+  const late = useStillLoading(item?.entry, state.waiting)
   const creditLine = useRef<HTMLParagraphElement>(null)
   const { resolved, overrideBackdrop } = useAppearance()
   const visual = display.enabled
@@ -221,7 +221,9 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
         {item && (
           // The menu also reaches each artist, including links cut off in the credit.
           <p ref={creditLine} data-inline-links title={late ? undefined : item.track.artistCredit} className="truncate text-base text-muted-foreground">
-            {late ?? <ArtistLinks credit={item.track} onNavigate={close} />}
+            {late
+              ? STILL_LOADING_LABEL
+              : <ArtistLinks credit={item.track} onNavigate={close} />}
           </p>
         )}
         {!statusInToolbar && <PlayerStatusLine status={state.status} className="mt-1 text-sm" />}

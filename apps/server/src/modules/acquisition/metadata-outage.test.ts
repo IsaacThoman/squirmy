@@ -4,7 +4,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createMockProvider, type MockProvider } from '@squirmy/adapter-mock'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
@@ -16,13 +16,13 @@ import { updateServerSettings } from '../../lib/settings.js'
 import { signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum } from '../../test/factories.js'
-import { importsModule } from '../imports/index.js'
+import { importsModule, sweepImports } from '../imports/index.js'
 import { libraryModule } from '../library/index.js'
 import { insertRoot } from '../library/roots.js'
 import { matchingModule } from '../matching/index.js'
 import { requestRecording } from './coverage.js'
 import { acquisitionModule } from './index.js'
-import { configureAcquisition } from './jobs.js'
+import { configureAcquisition, sweepJobs } from './jobs.js'
 import { updateAcquisitionPolicy } from './policy.js'
 import { createProvider } from './providers.js'
 
@@ -91,6 +91,24 @@ describe('fetching while the metadata service fails', () => {
       // None of them has been identified: that still waits for the metadata service.
       const deliveries = await db.select({ status: imports.status }).from(imports)
       expect(deliveries.map((row) => row.status)).toEqual(songs.map(() => 'processing'))
+
+      // Periodic sweeps must not re-enqueue already-announced deliveries or reset deferred import backoffs.
+      await vi.waitFor(async () => {
+        const [active] = await db.execute<{ n: number }>(sql`
+          select count(*)::int as n from pgboss.job
+          where name = 'acquisition.finish' and state in ('created', 'retry', 'active')`)
+        expect(active?.n).toBe(0)
+      }, { timeout: 10_000, interval: 100 })
+      await sweepJobs()
+      await sweepImports()
+      const [finishQueued] = await db.execute<{ n: number }>(sql`
+        select count(*)::int as n from pgboss.job
+        where name = 'acquisition.finish' and state in ('created', 'retry', 'active')`)
+      expect(finishQueued?.n).toBe(0)
+      const [priorityZeroImports] = await db.execute<{ n: number }>(sql`
+        select count(*)::int as n from pgboss.job
+        where name = 'imports.process' and state in ('created', 'retry') and priority = 0`)
+      expect(priorityZeroImports?.n).toBe(0)
     } finally {
       await unlisten()
     }

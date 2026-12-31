@@ -6,8 +6,6 @@ import { track } from '@/fixtures/catalog'
 import { devices, thisDeviceId } from '@/fixtures/server'
 import { PlaybackVisibilityContext, PositionClock, PositionContext, type Player, type PlayerControls, type PlayerState } from '@/player/player-context'
 import { LOADING_SPINNER_DELAY_MS, STILL_LOADING_MS } from '@/player/use-still-loading'
-import { FetchStatusStore } from '@/player/fetch-status'
-import { OnDemandContext } from '@/player/on-demand-context'
 import { renderWithApp } from '@/test/render'
 import { MiniPlayer, PlayerBar } from './PlayerBar'
 import { SeekBar, VolumeControl } from './Transport'
@@ -206,21 +204,6 @@ describe('PlayerBar while the music is on its way', () => {
     act(() => { vi.advanceTimersByTime(200) })
     expect(within(region).getByText('Still loading…')).toBeInTheDocument()
     expect(within(region).queryByRole('link', { name: song.artistCredit })).toBeNull()
-  })
-
-  it('says how far the server is with a song it fetches that takes long', () => {
-    const fetches = new FetchStatusStore()
-    const update = (status: string) => act(() => fetches.update({ type: 'acquisition.updated', jobId: 'job', trackId: song.id, status }))
-    renderWithApp(<OnDemandContext value={{ viewer: null, fetches }}>{bar(player('preparing', 'entry-fetched'))}</OnDemandContext>)
-    const region = screen.getByRole('region', { name: 'Player' })
-    update('queued')
-    expect(within(region).queryByText('Waiting for the source…')).toBeNull()
-    act(() => { vi.advanceTimersByTime(STILL_LOADING_MS + 100) })
-    expect(within(region).getByText('Waiting for the source…')).toBeInTheDocument()
-    update('downloading')
-    expect(within(region).getByText('Getting the song…')).toBeInTheDocument()
-    update('completed')
-    expect(within(region).getByText('Still loading…')).toBeInTheDocument()
   })
 
   it('goes back to the artist once the music plays', () => {

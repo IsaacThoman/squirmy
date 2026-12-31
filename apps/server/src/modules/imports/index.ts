@@ -4,7 +4,7 @@ import { Id } from '@squirmy/contracts'
 import { and, eq, inArray, lt } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { imports } from '../../database/schema.js'
-import { enqueue, schedule } from '../../jobs/index.js'
+import { enqueue, findJob, schedule } from '../../jobs/index.js'
 import { AppError } from '../../lib/errors.js'
 import type { ServerModule } from '../types.js'
 import { startInbox, stopInbox } from './inbox.js'
@@ -39,7 +39,8 @@ export async function sweepImports(now = Date.now()) {
     })
   }
   for (const { id } of await db.select({ id: imports.id }).from(imports).where(eq(imports.status, 'processing'))) {
-    await enqueue('imports.process', { importId: id }, { singletonKey: id })
+    const held = await findJob('imports.process', `${id}:0`) ?? await findJob('imports.process', `${id}:1`)
+    if (!held) await enqueue('imports.process', { importId: id }, { singletonKey: id, priority: -5 })
   }
   const names = (await readdir(stagingRoot()).catch(() => [])).filter((name) => Id.safeParse(name).success)
   const live = new Set((names.length === 0 ? [] : await db.select({ id: imports.id }).from(imports)

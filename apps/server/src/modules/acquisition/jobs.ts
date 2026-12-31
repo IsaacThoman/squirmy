@@ -1184,8 +1184,18 @@ export async function sweepJobs(now = Date.now()) {
         // Nothing came, for no reason anyone gave: unknown, unless the provider is failing.
         await finishJob(job.id, { status: 'failed', error, missed: providerFailure ? job.recordingIds : [], providerFailure, cause: 'error' })
       } else if (status === 'importing') {
-        // Behind new deliveries: this one is mostly heard already and waits for its import.
-        await enqueue<FinishJob>('acquisition.finish', { jobId: job.id }, { singletonKey: job.id, priority: -5 })
+        const current = job.importId ? await getImport(job.importId).catch((error: unknown) => {
+          if (error instanceof AppError && error.code === 'import_not_found') return null
+          throw error
+        }) : null
+        // Once every requested recording already has a present file from the delivery while the
+        // import is still processing (waiting on matching), `finishDelivery` intentionally left
+        // early and `deliveryEnded` will re-queue it when the import ends. Only re-queue here if
+        // the import is gone or finished, or if any recording still needs early verification.
+        const stillProcessing = current?.status === 'processing'
+        if (!stillProcessing || !await allRecordingsPresent(job)) {
+          await enqueue<FinishJob>('acquisition.finish', { jobId: job.id, heard: !stillProcessing }, { singletonKey: job.id, priority: -5 })
+        }
       } else if (status === 'resolving') {
         if (job.updatedAt.getTime() < now - timing.stuckMs) await enqueue<StartJob>('acquisition.start', { jobId: job.id }, { singletonKey: job.id })
       } else if (job.providerJobId && job.updatedAt.getTime() < now - timing.quietMs) {
@@ -1202,6 +1212,17 @@ export async function sweepJobs(now = Date.now()) {
     isNotNull(acquisitionJobs.importId), gt(acquisitionJobs.completedAt, new Date(now - timing.recentMs)),
   )).orderBy(asc(acquisitionJobs.completedAt)).limit(100)
   for (const job of ended) await discardUnrequested(job).catch(report)
+}
+
+async function allRecordingsPresent(job: JobRow): Promise<boolean> {
+  if (!job.importId || job.recordingIds.length === 0) return false
+  const filter = requestedTier(job)
+    ? sql`import_id = ${job.importId} and missing_since is null`
+    : sql`missing_since is null`
+  const [row] = await db.execute<{ count: number }>(sql`
+    select count(distinct recording_id)::int as count from media_files
+    where ${filter} and recording_id = any(${uuidArray(job.recordingIds)})`)
+  return (row?.count ?? 0) >= job.recordingIds.length
 }
 
 /** What a job is for, in words: the track or album title. */
