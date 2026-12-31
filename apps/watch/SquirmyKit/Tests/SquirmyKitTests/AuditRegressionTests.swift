@@ -273,6 +273,25 @@ struct AuditRegressionTests {
     repeating.cancel()
   }
 
+  @Test func cancellingOneReadKeepsTheAccountClientUsable() async throws {
+    let transport = SignOutMockTransport(behavior: .hold)
+    defer { transport.cleanup() }
+    let api = APIClient(baseURL: transport.base, token: { "fixture" }, session: transport.session)
+    let read = Task { try await api.call(.me) }
+    try await waitUntil { transport.heldCount == 1 }
+    read.cancel()
+    do {
+      _ = try await read.value
+      Issue.record("expected the cancelled read to fail")
+    } catch {
+      #expect(error.asAPIError == .cancelled)
+    }
+    try await waitUntil { transport.allHeldStopped }
+    transport.setBehavior(.respond(204, Data()))
+    _ = try await api.call(.logout)
+    #expect(transport.recorded.count == 2)
+  }
+
   @Test func signOutLogoutUsesIndependentTransportAfterAccountTeardownAndOwnedSessionInvalidation() async throws {
     let probe = InvalidationProbeDelegate()
     let accountTransport = SignOutMockTransport(behavior: .hold, delegate: probe)
@@ -283,12 +302,16 @@ struct AuditRegressionTests {
     }
 
     let tokenBox = Mutex<String?>("departing-token")
+    let tokenReads = Mutex(0)
     let unauthorizedCount = Mutex(0)
     let logoutAPI: APIClient
     do {
       let accountAPI = APIClient(
         baseURL: accountTransport.base,
-        token: { tokenBox.withLock { $0 } },
+        token: {
+          tokenReads.withLock { $0 += 1 }
+          return tokenBox.withLock { $0 }
+        },
         session: accountTransport.session,
         ownsSession: true,
         onUnauthorized: { unauthorizedCount.withLock { $0 += 1 } }
@@ -303,6 +326,7 @@ struct AuditRegressionTests {
       logoutAPI = try #require(accountAPI.logoutClient(session: logoutTransport.session))
       accountAPI.cancelAll()
       tokenBox.withLock { $0 = "next-account-token" }
+      let readsAtSignOut = tokenReads.withLock { $0 }
 
       // In-flight account work cancels immediately.
       do {
@@ -323,6 +347,7 @@ struct AuditRegressionTests {
         #expect(error.asAPIError == .cancelled)
       }
       #expect(accountTransport.recorded.count == 1)
+      #expect(tokenReads.withLock { $0 } == readsAtSignOut)
     }
 
     // Releasing the account client invalidates its owned URLSession in deinit.

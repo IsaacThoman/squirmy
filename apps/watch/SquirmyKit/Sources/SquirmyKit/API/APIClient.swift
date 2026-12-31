@@ -83,7 +83,8 @@ public final class APIClient: Sendable {
     self.baseURL = baseURL
     self.token = token
     self.session = session
-    self.ownsSession = ownsSession
+    // Other clients still use the shared session for sign-in and logout.
+    self.ownsSession = ownsSession && session !== Self.defaultSession
     self.client = client
     self.onUnauthorized = onUnauthorized
   }
@@ -206,6 +207,7 @@ public final class APIClient: Sendable {
   }
 
   func response<T>(_ endpoint: Endpoint<T>, ifNoneMatch etag: String?) async throws -> Response {
+    guard !isClosed else { throw APIError.cancelled }
     let token = self.token()
     var request = URLRequest(url: url(endpoint))
     request.httpMethod = endpoint.method
