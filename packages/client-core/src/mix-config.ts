@@ -153,8 +153,7 @@ export const MIX_TEMPLATES: readonly MixTemplate[] = [
     'Artists you haven’t played yet, close to the ones you do',
     {
       sources: [
-        { kind: 'discover', weight: 70, familiarity: 'new' },
-        { kind: 'library', weight: 30, scope: 'library', focus: 'deepCuts' },
+        { kind: 'discover', weight: 100, familiarity: 'new' },
       ],
       filters: { notPlayedInDays: 90 },
       trackCount: 30,

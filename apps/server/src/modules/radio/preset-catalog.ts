@@ -612,8 +612,7 @@ const DISCOVERY_PRESETS: MixPresetDefinition[] = [
     description: 'Artists you haven’t played yet, close to the ones you do',
     keywords: ['new to you', 'discover', 'discovery', 'fresh', 'new artists', 'explore'],
     config: makeConfig([
-      { kind: 'discover', weight: 70, familiarity: 'new' },
-      { kind: 'library', weight: 30, scope: 'server', focus: 'unheard' },
+      { kind: 'discover', weight: 100, familiarity: 'new' },
     ], { notPlayedInDays: 90 }),
   },
   {
