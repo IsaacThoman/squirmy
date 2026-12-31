@@ -70,6 +70,12 @@ public class TVMenuModule: Module {
       return DispatchQueue.main.sync { MenuVisibilityTracker.shared.isOpen }
     }
 
+    View(TVTabPage.self)
+    View(TVLibraryList.self)
+    View(TVTabFocusView.self) {
+      Events("onFocusWithinChange")
+    }
+
     View(TVMenuView.self) {
       Events("onAction")
       Prop("title") { (view: TVMenuView, title: String?) in

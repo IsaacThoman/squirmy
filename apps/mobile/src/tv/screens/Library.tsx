@@ -68,20 +68,23 @@ export function LibraryScreen() {
   const sort = categorySort(category.id, chosen[category.id]);
   const setSort = (name: SortName) => setChosen(current => ({ ...current, [category.id]: name }));
 
+  const LibrarySidebar = useSidebarChrome()?.native
+    ? (require('../NativeSidebar') as typeof import('../NativeSidebar')).LibrarySidebar : null;
   const row = (item: Category) => <CategoryRow key={item.id} category={item} selected={item.id === category.id}
     onSelectedRef={setDestination} onPress={setSelected} />;
   return <TabRoot><View style={styles.page}>
     <Backdrop />
-    <TVFocusGuideView autoFocus destinations={destination ? [destination] : undefined} style={styles.categories}>
-      <ScrollView style={styles.visible} contentContainerStyle={styles.categoryList} showsVerticalScrollIndicator={false}>
-        {visible.map(row)}
-        <View style={styles.divider} />
-        {row(serverCategory)}
-        {genreItems.length > 0 && <Text style={styles.groupTitle}>Genres</Text>}
-        {genreItems.map(row)}
-      </ScrollView>
-      <LinearGradient pointerEvents="none" colors={[colors.background, colors.background, 'transparent']} locations={[0, 0.25, 1]} style={styles.categoryFade} />
-    </TVFocusGuideView>
+    {LibrarySidebar ? <LibrarySidebar categories={[...visible, serverCategory]} genres={genreItems} selected={category.id} onSelect={setSelected} />
+      : <TVFocusGuideView autoFocus destinations={destination ? [destination] : undefined} style={styles.categories}>
+        <ScrollView style={styles.visible} contentContainerStyle={styles.categoryList} showsVerticalScrollIndicator={false}>
+          {visible.map(row)}
+          <View style={styles.divider} />
+          {row(serverCategory)}
+          {genreItems.length > 0 && <Text style={styles.groupTitle}>Genres</Text>}
+          {genreItems.map(row)}
+        </ScrollView>
+        <LinearGradient pointerEvents="none" colors={[colors.background, colors.background, 'transparent']} locations={[0, 0.25, 1]} style={styles.categoryFade} />
+      </TVFocusGuideView>}
     {/* Right from any category enters the page beside it, at what was focused there last, whatever the rows' heights. */}
     <TVFocusGuideView autoFocus style={styles.content}>
       <CategoryContent key={category.id} category={category} sort={sort} onSort={setSort} />

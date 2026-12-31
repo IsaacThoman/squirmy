@@ -1,11 +1,12 @@
 import MaskedViewClass from '@react-native-masked-view/masked-view';
-import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useIsFocused, useRouter } from 'expo-router';
-import { useEffect, useRef, type ComponentRef, type ComponentType, type ReactElement, type ReactNode, type Ref } from 'react';
+import { useEffect, useRef, useState, type ComponentRef, type ComponentType, type ReactElement, type ReactNode, type Ref } from 'react';
 import { Animated, Pressable, ScrollView, StyleSheet, Text, View, type ViewProps } from 'react-native';
+import { useReducedMotion } from 'react-native-reanimated';
 import { Icon } from '../../ui';
 import { Focusable } from '../Focusable';
+import { Glass } from '../Glass';
 import { colors, type } from '../theme';
 import { useMenuKey } from './useMenuKey';
 
@@ -16,27 +17,38 @@ export type PanelRowRef = ComponentRef<typeof Pressable> & { requestTVFocus?: ()
 
 /** A glass panel at the side of Now Playing, as the system's own audio picker opens. A new `contentKey` starts its list from the top. */
 export function SidePanel({ title, subtitle, contentKey, children }: { title: string; subtitle: string; contentKey?: string; children: ReactNode }) {
+  const [height, setHeight] = useState<number>();
+  return <TrailingPanel width={panelWidth} fit>
+    <View style={panel.header}>
+      <Text accessibilityRole="header" style={panel.title}>{title}</Text>
+      <Text numberOfLines={3} style={panel.subtitle}>{subtitle}</Text>
+    </View>
+    <MaskedView style={[panel.scroll, { height }]} maskElement={listEdges}>
+      <ScrollView key={contentKey} contentContainerStyle={panel.content} onContentSizeChange={(_, size) => setHeight(size)}>
+        {children}
+      </ScrollView>
+    </MaskedView>
+  </TrailingPanel>;
+}
+
+/** Keep Now Playing visible on the left. tvOS form sheets center even at a custom width. */
+export function TrailingPanel({ width, children, fit }: { width: number; children: ReactNode; fit?: boolean }) {
   const router = useRouter();
-  // Menu closes the panel, back to Now Playing.
   useMenuKey(useIsFocused(), () => { if (router.canGoBack()) router.back(); });
-  const appear = useRef(new Animated.Value(0)).current;
+  const reduceMotion = useReducedMotion();
+  const offset = useRef(new Animated.Value(reduceMotion ? 0 : 80)).current;
   useEffect(() => {
-    Animated.spring(appear, { toValue: 1, speed: 14, bounciness: 0, useNativeDriver: true }).start();
-  }, [appear]);
+    if (reduceMotion) {
+      offset.setValue(0);
+      return;
+    }
+    const slide = Animated.spring(offset, { toValue: 0, speed: 14, bounciness: 0, useNativeDriver: true });
+    slide.start();
+    return () => slide.stop();
+  }, [offset, reduceMotion]);
   return <View style={panel.screen}>
-    <Animated.View style={[panel.dim, { opacity: appear }]} />
-    <Animated.View style={[panel.panel, { opacity: appear, transform: [{ translateX: appear.interpolate({ inputRange: [0, 1], outputRange: [80, 0] }) }] }]}>
-      <BlurView tint="dark" intensity={90} style={StyleSheet.absoluteFill} />
-      <View style={panel.wash} />
-      <View style={panel.header}>
-        <Text accessibilityRole="header" style={panel.title}>{title}</Text>
-        <Text numberOfLines={3} style={panel.subtitle}>{subtitle}</Text>
-      </View>
-      <MaskedView style={panel.scroll} maskElement={listEdges}>
-        <ScrollView key={contentKey} contentContainerStyle={panel.content}>
-          {children}
-        </ScrollView>
-      </MaskedView>
+    <Animated.View style={[panel.panel, !fit && panel.fullHeight, { width, transform: [{ translateX: offset }] }]}>
+      <Glass style={[panel.surface, !fit && panel.fullHeight]}>{children}</Glass>
     </Animated.View>
   </View>;
 }
@@ -85,18 +97,17 @@ export function PanelRow({ title, subtitle, icon, value, active, busy, disabled,
 
 /** Shared with what a panel draws between its rows. */
 export const panel = StyleSheet.create({
-  screen: { flex: 1 },
-  dim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.45)' },
-  panel: { position: 'absolute', top: 60, bottom: 60, right: 60, width: panelWidth, borderRadius: 44, overflow: 'hidden' },
-  // The blur darkened a little, with no tint of its own: the colour comes from what is under it.
-  wash: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.18)' },
+  screen: { flex: 1, padding: 37, alignItems: 'flex-end', backgroundColor: 'rgba(0,0,0,0.32)' },
+  panel: { maxHeight: '100%' },
+  fullHeight: { flex: 1 },
+  surface: { flexShrink: 1, borderRadius: 44 },
   header: { paddingHorizontal: 44, paddingTop: 44, paddingBottom: 16 },
-  scroll: { flex: 1, marginBottom: 24 },
+  scroll: { flexShrink: 1, marginBottom: 24 },
   content: { paddingHorizontal: 44, paddingTop: 24, paddingBottom: 36 },
   title: { ...type.title2 },
   subtitle: { ...type.body, color: colors.secondary, marginTop: 6 },
   rows: { marginHorizontal: -20, gap: 6 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 24, paddingHorizontal: 20, paddingVertical: 16, borderRadius: 22 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 24, paddingHorizontal: 20, paddingVertical: 16, borderRadius: 40 },
   rowFocused: { backgroundColor: colors.focused },
   rowUnavailable: { backgroundColor: colors.platterStrong },
   icon: { width: 68, height: 68, borderRadius: 34, backgroundColor: colors.platter, alignItems: 'center', justifyContent: 'center' },

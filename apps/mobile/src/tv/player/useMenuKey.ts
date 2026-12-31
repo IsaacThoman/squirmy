@@ -16,13 +16,15 @@ const pressGapMs = 300;
 export function useMenuKey(active: boolean, onMenu: () => void) {
   const sidebar = useSidebarActions();
   const chrome = useSidebarChrome();
+  const native = chrome?.native;
   const latest = useRef(onMenu);
   latest.current = onMenu;
   const open = useRef(false);
   open.current = chrome?.isOpen ?? false;
   useEffect(() => {
     if (!active) return;
-    sidebar?.setMenuOwner(true);
+    sidebar?.setMenuOwner(() => latest.current());
+    if (native) return () => sidebar?.setMenuOwner(null);
     // Outside the tabs no sidebar holds the key: take a ref-counted hold while here.
     const releaseKey = sidebar ? null : acquireTVMenuKey();
     let last = 0;
@@ -36,8 +38,8 @@ export function useMenuKey(active: boolean, onMenu: () => void) {
     });
     return () => {
       subscription.remove();
-      sidebar?.setMenuOwner(false);
+      sidebar?.setMenuOwner(null);
       releaseKey?.();
     };
-  }, [active, sidebar]);
+  }, [active, sidebar, native]);
 }

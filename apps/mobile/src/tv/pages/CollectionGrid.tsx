@@ -6,6 +6,7 @@ import { CollectionLockup } from '../CollectionLockup';
 import { useCollectionMenu } from '../menus';
 import { OfflineMark } from '../OfflineMark';
 import { Backdrop } from '../Page';
+import { usePushedPageTop } from '../Sidebar';
 import { colors, tv, type } from '../theme';
 import { useFirstFocus } from '../screens/useFirstFocus';
 
@@ -80,10 +81,11 @@ export function GridPage({ title, detail, lead, items, state, onEndReached, load
 }) {
   // The lead and grid share one initial focus, even if they load in a different order.
   const first = useFirstFocus();
+  const paddingTop = usePushedPageTop();
   return <View style={styles.page} onFocusCapture={first.onFocusCapture}>
     <Backdrop />
     <CollectionGrid items={items} columns={gridColumns} size={gridTile} focusFirst={!lead && first.preferred} onEndReached={onEndReached}
-      contentStyle={styles.pageContent}
+      contentStyle={[styles.pageContent, { paddingTop }]}
       header={<View style={[styles.header, lead && styles.afterLead]}>
         {detail ? <Text style={styles.detail} numberOfLines={1}>{detail}</Text> : null}
         <Text accessibilityRole="header" style={styles.title} numberOfLines={1}>{title}</Text>
@@ -105,7 +107,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', marginBottom: 56 },
   more: { marginVertical: 40 },
   end: { height: 1 },
-  pageContent: { paddingHorizontal: tv.gutter, paddingTop: tv.pushedTop, paddingBottom: 120 },
+  pageContent: { paddingHorizontal: tv.gutter, paddingBottom: 120 },
   header: { marginBottom: 44 },
   afterLead: { marginBottom: 30 },
   detail: { ...type.title3, color: colors.secondary },

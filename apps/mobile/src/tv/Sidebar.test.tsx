@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from '@testing-library/react';
-import { createElement, useEffect, useImperativeHandle, type ReactNode, type Ref } from 'react';
+import { createElement, useEffect, useImperativeHandle, type ComponentType, type ReactNode, type Ref } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type BackListener = () => boolean;
@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   loading: true,
   focusFirst: vi.fn(),
   navigate: vi.fn(),
+  back: vi.fn(),
   remotes: [] as ((event: { eventType: string }) => void)[],
   fireRemote(eventType: string) {
     for (const handler of mocks.remotes) handler({ eventType });
@@ -70,14 +71,29 @@ vi.mock('react-native', () => {
 
 vi.mock('expo-blur', () => ({ BlurView: ({ children }: { children?: ReactNode }) => createElement('div', null, children) }));
 vi.mock('expo-glass-effect', () => ({ isLiquidGlassAvailable: () => false, GlassView: ({ children }: { children?: ReactNode }) => createElement('div', null, children) }));
+vi.mock('expo', () => ({
+  requireNativeView: () => ({ children }: { children?: ReactNode }) => children,
+}));
+vi.mock('@expo/ui/swift-ui/modifiers', () => ({ tabViewStyle: vi.fn() }));
+vi.mock('@expo/ui/swift-ui', () => {
+  const host = ({ children }: { children: ReactNode }) => children;
+  const Tab = ({ label, children }: { label: string; children: ReactNode }) => createElement('section', { 'aria-label': label }, children);
+  return { Host: host, RNHostView: host, TabView: Object.assign(host, { Tab }) };
+});
 vi.mock('expo-router', () => ({
+  TabRouter: vi.fn(),
+  createStandardRouterNavigator: (Content: ComponentType<Record<string, unknown>>) => () => createElement(Content, {
+    state: { routes: [{ key: 'home-key', name: '(home)' }], index: 0 },
+    descriptors: { 'home-key': { render: () => 'Home content' } },
+    actions: { navigate: mocks.navigate },
+  }),
   useSegments: () => mocks.segments,
   useIsFocused: () => mocks.isFocused,
   useFocusEffect: (effect: () => void | (() => void)) => {
     const active = mocks.isFocused;
     useEffect(() => active ? effect() : undefined, [active, effect]);
   },
-  useRouter: () => ({ navigate: mocks.navigate }),
+  useRouter: () => ({ navigate: mocks.navigate, back: mocks.back }),
 }));
 vi.mock('../account/AccountProvider', () => ({
   useWantlistEnabled: () => false,
@@ -136,6 +152,7 @@ vi.mock('./Focusable', () => ({
   }, typeof children === 'function' ? children({ focused: false, pressed: false }) : children),
 }));
 
+import { NativeTabs } from './NativeSidebar';
 import { focusClock, focusMemory } from './Focusable';
 import { focusAfterScroll, useTabScroll } from './screens/useTabScroll';
 import { HomeScreen } from './screens/Home';
@@ -350,6 +367,62 @@ describe('Sidebar', () => {
     act(() => { homeAgain.blur(); });
     act(() => { vi.advanceTimersByTime(100); });
     expect(state.chrome?.isOpen).toBe(false);
+  });
+
+  it('shows all five native tabs when the router has only mounted Home', () => {
+    const screen = render(<SidebarProvider native><NativeTabs /></SidebarProvider>);
+    expect(screen.getAllByRole('region').map(tab => tab.getAttribute('aria-label')))
+      .toEqual(['Search', 'Home', 'Library', 'Now Playing', 'Settings']);
+    expect(screen.getByRole('region', { name: 'Home' }).textContent).toBe('Home content');
+    expect(screen.getByRole('region', { name: 'Library' }).textContent).toBe('');
+  });
+
+  it('pops a pushed page before the system takes Back and leaves modals to their own handlers', () => {
+    const state: { chrome: ReturnType<typeof useSidebarChrome> } = { chrome: null };
+    function Page() {
+      state.chrome = useSidebarChrome();
+      return null;
+    }
+    mocks.segments = ['(tabs)', '(home)', 'album', '[id]'];
+    const tree = () => <SidebarProvider native><Page /></SidebarProvider>;
+    const screen = render(tree());
+    act(() => { state.chrome?.onExit?.(); });
+    expect(mocks.back).toHaveBeenCalledOnce();
+
+    mocks.segments = ['devices'];
+    screen.rerender(tree());
+    expect(state.chrome?.onExit).toBeUndefined();
+  });
+
+  it('leaves Menu and the tab UI to SwiftUI except for a screen action or a scroll to top', () => {
+    const menu = vi.fn();
+    const scroll = vi.fn();
+    const state: { chrome: ReturnType<typeof useSidebarChrome> } = { chrome: null };
+    function Page({ controls }: { controls: boolean }) {
+      state.chrome = useSidebarChrome();
+      useMenuKey(controls, menu);
+      return <TabRoot>{null}</TabRoot>;
+    }
+    const tree = (controls: boolean) => <SidebarProvider native><Page controls={controls} /></SidebarProvider>;
+    const screen = render(tree(false));
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(state.chrome?.onExit).toBeUndefined();
+    act(() => {
+      state.chrome?.setScrollToTop(scroll);
+      state.chrome?.setScrolled(true);
+    });
+    screen.rerender(tree(true));
+    act(() => { state.chrome?.onExit?.(); });
+    expect(menu).toHaveBeenCalledOnce();
+    expect(scroll).not.toHaveBeenCalled();
+    screen.rerender(tree(false));
+    act(() => { state.chrome?.onExit?.(); });
+    expect(scroll).toHaveBeenCalledOnce();
+    act(() => { state.chrome?.setOpen(true); });
+    expect(state.chrome?.onExit).toBeUndefined();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(mocks.enableTVMenuKey).not.toHaveBeenCalled();
+    expect(mocks.backListeners).toHaveLength(0);
   });
 
   it('keeps the Menu key enabled when an external modal unmounts after tabs become active', () => {
