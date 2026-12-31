@@ -141,6 +141,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Rebuilt on Expo Router (`tv-app/`) for tvOS 17, with the system sidebar, context menus, search field and focus effects through native modules
 - [x] Manual server connection and password sign-in, remote navigation and library browsing
 - [x] Bonjour server discovery and phone-approved QR sign-in
+- [x] [Direct connections to OpenSubsonic, Jellyfin, Plex and Emby](./use/apple-tv.md#other-music-servers), with library selection and saved profiles
 - [x] Now Playing, lyrics, queue and Connect playback transfer, and AirPlay from the playback device panel
 - [x] Seek from synced lyrics with the remote, with automatic return to the sung line
 - [x] Shift Now Playing artwork and labels slightly during idle playback when Reduce Motion is off

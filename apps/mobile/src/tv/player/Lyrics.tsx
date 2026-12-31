@@ -4,7 +4,7 @@ import { Host, Text as SwiftText, VStack } from '@expo/ui/swift-ui';
 import { animation, Animation, blur, fixedSize, font, foregroundStyle, frame, opacity } from '@expo/ui/swift-ui/modifiers';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ComponentType, type ReactNode } from 'react';
 import {
-  AccessibilityInfo, ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet, Text, TVTextScrollView, useTVEventHandler, View,
+  AccessibilityInfo, ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet, Text, TVFocusGuideView, TVTextScrollView, useTVEventHandler, View,
   type ScrollViewProps, type TVRemoteEvent,
 } from 'react-native';
 import { useLyrics } from '../../data/queries';
@@ -216,7 +216,11 @@ function SyncedLyrics({ lines, credit, live, middle, active, controls, awake, on
     // Adjacent lines are already visible. Only snap on first placement or a long jump back to the song.
     const animated = blurs && lastTarget.current !== null && (!moveFocus || Math.abs(target - lastTarget.current) <= 1);
     lastTarget.current = target;
-    scroll.current?.scrollTo({ y: Math.max(0, box.top - sungLineTop(box.height, 0, centre)), animated });
+    const y = Math.max(0, box.top - sungLineTop(box.height, 0, centre));
+    // An immediate jump can precede the native scroll listener, leaving the visible lines
+    // faded out until the next cue (indefinitely while paused or on the last line).
+    if (!animated) frame.scrollY.setValue(y);
+    scroll.current?.scrollTo({ y, animated });
     if (!moveFocus) return;
     const previous = focused.current;
     const next = requestAnimationFrame(() => {
@@ -229,7 +233,7 @@ function SyncedLyrics({ lines, credit, live, middle, active, controls, awake, on
       }
     });
     return () => cancelAnimationFrame(next);
-  }, [blurs, centre, following, live, placed, target]);
+  }, [blurs, centre, following, frame.scrollY, live, placed, target]);
 
   return <>
     {active && alternates.length > 0 && <Animated.View style={[styles.alternates, { opacity: controls }]}>
@@ -365,12 +369,14 @@ function NoLyrics({ empty, retry }: { empty: ReturnType<typeof lyricsEmptyState>
       <ActivityIndicator size="large" color={ink.muted} />
     </View>;
   }
-  return <View style={styles.empty}>
+  // Up from the playback buttons on the right would otherwise pass the narrow
+  // retry button on the left and open the sidebar.
+  return <TVFocusGuideView autoFocus={Boolean(empty.retry)} style={styles.empty}>
     <Icon name={empty.icon} size={64} color={ink.muted} />
     <Text style={styles.emptyTitle}>{empty.title}</Text>
     {empty.detail ? <Text style={styles.emptyDetail}>{empty.detail}</Text> : null}
     {empty.retry && <Button label="Try again" icon="arrow.clockwise" onPress={retry} />}
-  </View>;
+  </TVFocusGuideView>;
 }
 
 const styles = StyleSheet.create({

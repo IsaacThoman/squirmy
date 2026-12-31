@@ -115,6 +115,12 @@ function twoFactorChallenge(details: unknown): string | undefined {
   return challenge;
 }
 
+// External profiles write their settings to local storage immediately. The last saved
+// library can predate that write and still count as fresh on a quick relaunch.
+function discardCachedExternalSettings(queryClient: QueryClient, server: Server) {
+  if (server.external) queryClient.removeQueries({ queryKey: queryKeys.settings(), exact: true });
+}
+
 /**
  * Reads the stored session and the saved lists, so the first screen shows them at once.
  * The server is not asked here: the `me` query confirms the session in the background, and
@@ -140,6 +146,7 @@ async function restore(queryClient: QueryClient, store: AccountStore): Promise<A
     if (cacheKey !== key) queryClient.clear();
   }
   if (key && key !== cacheKey) await restoreCache(queryClient, key);
+  if (stored.token) discardCachedExternalSettings(queryClient, stored.server);
   return { type: 'restored', ...stored };
 }
 
@@ -370,8 +377,10 @@ export function AccountProvider({ children }: PropsWithChildren) {
         } else void AppIntents?.clearMusicMemory?.().catch(() => undefined);
         // Close the player and queries before reading a different library into this cache.
         dispatch({ type: 'switching' });
-        if (next) await restoreCache(queryClient, targetKey);
-        else rememberUsername(target.url, user.username);
+        if (next) {
+          await restoreCache(queryClient, targetKey);
+          discardCachedExternalSettings(queryClient, target);
+        } else rememberUsername(target.url, user.username);
         dispatch({ type: 'restored', server: target, token: next, user: next ? user : null });
       } finally {
         switching.current = false;
@@ -402,6 +411,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
         if (abandoned() || switching.current) return;
         await open(user, target.url, abandoned);
         if (abandoned()) return;
+        discardCachedExternalSettings(queryClient, target);
         if (state.status === 'connect') dispatch({ type: 'connected', server: target });
         dispatch({ type: 'signedIn', token: next, user, server: target });
       }),

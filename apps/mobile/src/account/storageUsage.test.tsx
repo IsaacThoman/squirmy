@@ -93,6 +93,22 @@ describe('useRemoveAccount', () => {
     expect(mocks.showAlert).not.toHaveBeenCalled();
   });
 
+  it('identifies the library and address when removing one of two matching external profiles', () => {
+    const music: Server = {
+      ...server, name: 'Studio Plex', protocol: 'plex',
+      external: {
+        kind: 'plex', userId: '1', username: 'alex', serverName: 'Studio Plex', version: '1',
+        deviceId: 'tv', canDownload: true, libraryId: '2', libraries: [{ id: '2', name: 'Archive' }],
+      },
+    };
+    const target = { ...otherAccount, server: music };
+    mocks.accounts = [{ ...currentAccount, server: { ...music, url: 'https://other.example.com' } }, target];
+    const { result } = renderHook(() => useRemoveAccount());
+    act(() => result.current(target));
+    expect(mocks.showAlert.mock.calls[0]![1]).toContain('Studio Plex · Archive · music.example.com');
+    expect(mocks.forget).not.toHaveBeenCalled();
+  });
+
   it('asks for confirmation and removes downloads, cache and account data on confirm', () => {
     const onRemoved = vi.fn();
     const { result } = renderHook(() => useRemoveAccount(onRemoved));

@@ -1,4 +1,4 @@
-import { ApiError, startPlexLink, type PlexServerChoice } from '@squirmy/client-core';
+import { ApiError, type PlexServerChoice } from '@squirmy/client-core';
 import { DEFAULT_PENDING_MESSAGE } from '@squirmy/contracts/runtime';
 import { useMutation } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
@@ -14,8 +14,9 @@ import {
 import { useApprovalSocket } from './approval';
 import { signOutText } from './accountSheetModel';
 import { DeleteAccountScreen } from './DeleteAccountScreen';
-import { ConnectError, externalServer, fetchWithTimeout, findServer, protocolNames, type Server } from './server';
-import { clientDevice, lastUsername, rememberUsername } from './storage';
+import { ConnectError, externalServer, findServer, protocolNames, type Server } from './server';
+import { lastUsername, rememberUsername } from './storage';
+import { usePlexConnection, usePlexLinkCode, useQuickConnectCode } from './useLinkCode';
 import { accountTitle } from './storageUsage';
 import { deviceNoun } from '../thisDevice';
 import { showAlert } from '../dialog';
@@ -212,71 +213,29 @@ function Connect() {
 function PlexLink({ onBack, addresses }: { onBack: () => void; addresses?: PlexServerChoice[] }) {
   const navigation = useContext(AuthNavigation);
   const push = navigation?.push;
-  const { linkPlex, cancelAdd } = useAccount();
-  const [code, setCode] = useState('');
+  const { cancelAdd } = useAccount();
   const [servers, setServers] = useState<PlexServerChoice[]>(addresses ?? []);
   const [libraries, setLibraries] = useState<LibraryChoice | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const connection = useRef<AbortController | null>(null);
-  useEffect(() => {
-    if (addresses) return () => connection.current?.abort();
-    const controller = new AbortController();
-    const { signal } = controller;
-    let timer: ReturnType<typeof setTimeout>;
-    const fail = (e: unknown) => { if (!signal.aborted) setError(e instanceof ApiError ? e.message : signInErrorMessage(e, 'Plex')); };
-    void clientDevice().then(device => startPlexLink({ deviceId: device.id, fetch: fetchWithTimeout(15000) })).then(session => {
-      if (signal.aborted) return;
-      setCode(session.code);
-      const poll = () => {
-        void session.poll(signal).then(result => {
-          if (signal.aborted) return;
-          if (result && push) push({ name: 'servers', servers: result });
-          else if (result) setServers(result);
-          else timer = setTimeout(poll, 3000);
-        }, fail);
-      };
-      timer = setTimeout(poll, 3000);
-    }, fail);
-    return () => { controller.abort(); connection.current?.abort(); clearTimeout(timer); };
-  }, [addresses, push]);
-  const choose = async (server: PlexServerChoice) => {
-    if (connection.current) return;
-    const controller = new AbortController();
-    connection.current = controller;
-    const { signal } = controller;
-    setBusy(true);
-    setError('');
-    try {
-      const result = await linkPlex(server, signal);
-      if (result?.choose && !signal.aborted) {
-        if (navigation) navigation.push({ name: 'library', choice: result.choose, plex: true });
-        else setLibraries(result.choose);
-      }
-    } catch (cause) {
-      if (!signal.aborted) setError(cause instanceof ApiError ? cause.message : signInErrorMessage(cause, server.name));
-    } finally {
-      if (connection.current === controller) connection.current = null;
-      if (!signal.aborted) setBusy(false);
-    }
-  };
-  const back = () => {
-    if (connection.current) {
-      connection.current.abort();
-      connection.current = null;
-      setBusy(false);
-    } else if (libraries) { libraries.cancel(); setLibraries(null); }
+  const { code, error: linkError } = usePlexLinkCode(result => {
+    if (push) push({ name: 'servers', servers: result });
+    else setServers(result);
+  }, !addresses);
+  const { busy, error, choose, back } = usePlexConnection(choice => {
+    if (push) push({ name: 'library', choice, plex: true });
+    else setLibraries(choice);
+  }, () => {
+    if (libraries) { libraries.cancel(); setLibraries(null); }
     else onBack();
-  };
+  });
   const message = busy ? 'Connecting…' : libraries ? 'Choose a music library.'
     : servers.length ? 'Choose a server address. HTTPS keeps the connection private.'
     : code ? 'Enter this code at plex.tv/link to approve Squirmy, then return here.' : 'Requesting a code from Plex…';
-  return <AuthPage onCancel={cancelAdd ?? undefined} onBack={back} title="Link with Plex" message={error || message}>
+  return <AuthPage onCancel={cancelAdd ?? undefined} onBack={back} title="Link with Plex" message={linkError || error || message}>
     {libraries ? <AuthSection>
       {libraries.libraries.map(lib => <AuthLink key={lib.id} title={lib.name} onPress={() => void libraries.select(lib.id)} />)}
     </AuthSection> : servers.length ? <AuthSection>
       {servers.map(server => <AuthLink key={server.url} title={server.name + ' · ' + server.url} onPress={() => void choose(server)} />)}
-    </AuthSection> : code && !error ? <>
+    </AuthSection> : code && !linkError && !error ? <>
       <AuthSection><AuthCode code={code} /></AuthSection>
       <AuthSubmit title="Open Plex" icon="safari" onPress={() => void Linking.openURL('https://plex.tv/link/?pin=' + encodeURIComponent(code))} />
     </> : null}
@@ -287,31 +246,7 @@ function PlexLink({ onBack, addresses }: { onBack: () => void; addresses?: PlexS
 /** Keep the secret inside the request closure. Leaving the page cancels any pending sign-in. */
 function QuickConnect({ onBack, onChoice }: { onBack: () => void; onChoice: (choice: LibraryChoice) => void }) {
   const account = useAccount();
-  // Keep the same pairing session through account metadata changes and the pop animation.
-  const [quickConnect] = useState(() => account.quickConnect);
-  const [code, setCode] = useState('');
-  const [error, setError] = useState('');
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    let timer: ReturnType<typeof setTimeout>;
-    const fail = (reason: unknown) => {
-      if (!signal.aborted) setError(signInErrorMessage(reason, 'Jellyfin'));
-    };
-    void quickConnect().then(session => {
-      if (signal.aborted) return;
-      setCode(session.code);
-      const poll = () => {
-        void session.poll(signal).then(result => {
-          if (signal.aborted) return;
-          if (!result) timer = setTimeout(poll, 5000);
-          else if (result.choose) onChoice(result.choose);
-        }, fail);
-      };
-      timer = setTimeout(poll, 5000);
-    }, fail);
-    return () => { controller.abort(); clearTimeout(timer); };
-  }, [quickConnect, onChoice]);
+  const { code, error } = useQuickConnectCode(onChoice);
   return <AuthPage onCancel={account.cancelAdd ?? undefined} onBack={onBack} title="Quick Connect" message={error || (code
     ? 'Open Quick Connect in Jellyfin on a device where you’re signed in. Enter this code to approve sign-in.'
     : 'Requesting a code from Jellyfin…')}>

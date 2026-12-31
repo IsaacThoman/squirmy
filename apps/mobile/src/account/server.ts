@@ -247,3 +247,28 @@ export function externalServer(address: string, protocol: ExternalKind): Server 
     pendingMessage: '', wantlistEnabled: false, sharingEnabled: false,
   };
 }
+
+export function selectedLibraryName(external?: ExternalAccount): string | undefined {
+  if (!external) return undefined;
+  if (external.libraryId) return external.libraries?.find(item => item.id === external.libraryId)?.name;
+  return external.kind === 'subsonic' && (external.libraries?.length ?? 0) > 1 ? 'All Music Folders' : undefined;
+}
+
+/** Server name with protocol and selected library for external servers, for the card and switcher. */
+export function serverSummary(server: Server): string {
+  const external = server.external;
+  if (!external) return server.name;
+  const protocol = protocolNames[external.kind];
+  return [
+    server.name,
+    server.name.toLowerCase().includes(protocol.toLowerCase()) ? null : protocol,
+    selectedLibraryName(external),
+  ].filter(Boolean).join(' · ');
+}
+
+/** Two profiles can have the same server name and library at different addresses. */
+export function profileServerSummary(server: Server, others: readonly Server[]): string {
+  const summary = serverSummary(server);
+  return others.some(other => other.url !== server.url && serverSummary(other) === summary)
+    ? `${summary} · ${displayAddress(server.url)}` : summary;
+}

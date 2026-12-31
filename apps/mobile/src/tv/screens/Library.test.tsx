@@ -7,7 +7,7 @@ import type { SystemButton } from '../Button';
 import { LibraryScreen } from './Library';
 
 const chrome = vi.hoisted(() => ({ isOpen: false, settling: false }));
-const capabilities = vi.hoisted(() => ({ customMixes: true, playlistFolders: true }));
+const capabilities = vi.hoisted(() => ({ customMixes: true, playlistFolders: true, external: false, externalKind: '' }));
 const folders = vi.hoisted(() => vi.fn(() => ({ data: [{ id: 'one', name: 'Folder' }] })));
 const api = vi.hoisted(() => ({ catalog: { tracks: vi.fn() } }));
 const playTracks = vi.hoisted(() => vi.fn());
@@ -15,7 +15,9 @@ vi.mock('../../account/AccountProvider', () => ({ useSignedInApi: () => api }));
 vi.mock('../../library-store/hooks', () => ({ useLibraryStore: () => null }));
 vi.mock('../../data/library', () => ({ useTrackStore: () => ({ prime: vi.fn() }) }));
 vi.mock('../../player/usePlaybackStatus', () => ({ playbackStatus: { report: vi.fn() } }));
-vi.mock('../../library/capabilities', () => ({ useCapabilities: () => capabilities }));
+vi.mock('../../library/capabilities', async importOriginal => ({
+  ...await importOriginal<typeof import('../../library/capabilities')>(), useCapabilities: () => capabilities,
+}));
 vi.mock('react-native', () => {
   const host = ({ children }: { children?: ReactNode }) => createElement('div', null, children);
   return {
@@ -62,6 +64,8 @@ afterEach(() => {
   vi.useRealTimers();
   chrome.isOpen = chrome.settling = false;
   capabilities.customMixes = capabilities.playlistFolders = true;
+  capabilities.external = false;
+  capabilities.externalKind = '';
   vi.clearAllMocks();
 });
 
@@ -88,6 +92,20 @@ it.each([true, false])('gates Mixes and playlist folders when supported is %s', 
   fireEvent.click(screen.getByRole('button', { name: 'Playlists' }));
   expect(folders).toHaveBeenCalledWith(supported);
   expect(Boolean(screen.queryByRole('button', { name: 'Folder' }))).toBe(supported);
+});
+
+it.each(['subsonic', 'jellyfin', 'plex', 'emby'])('shows only supported library controls on %s', externalKind => {
+  Object.assign(capabilities, { external: true, externalKind, customMixes: false, playlistFolders: false });
+  const screen = render(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(LibraryScreen)));
+  expect(screen.queryByRole('button', { name: 'On this server' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Mixes' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Playlists' }));
+  expect(screen.queryByRole('button', { name: 'Folder' })).toBeNull();
+  // Liked Songs is always present. Subsonic has no listening-history playlist.
+  expect(screen.getByText(externalKind === 'subsonic' ? '1 playlist' : '2 playlists')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Songs' }));
+  expect(Boolean(screen.queryByText('Sort'))).toBe(externalKind !== 'subsonic');
+  expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy();
 });
 
 it('waits for sustained focus, cancels on blur and targets the selected category on return', () => {
