@@ -11,12 +11,13 @@ import { newId } from '../../lib/ids.js'
 import { clearReadCache } from '../../lib/read-cache.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { body, errorCode, signIn } from '../../test/api.js'
-import { createAsset, createPlay } from '../../test/catalog.js'
+import { createAsset, createFile, createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist } from '../../test/factories.js'
 import * as enrichment from '../enrichment/detail.js'
 import { VECTOR_LENGTH } from '../sonic/dsp/analyzer.js'
 import * as customMixesMod from './custom-mixes.js'
+import { decadeSamples } from './decade.js'
 import { CURATED_PRESETS, deduplicateMixSources, presetMixId } from './preset-catalog.js'
 import { buildMadeForYou, clearPresetSignalsCache, drainPresetMixRefreshes, madeForYouMixes, prunePresetMixes, setPresetSignalsCacheTtlMs } from './preset-mixes.js'
 import { clearSonicQuantilesCache } from './sonic.js'
@@ -895,6 +896,11 @@ describe('lazy preset mixes, discovery, and mix search', () => {
     const url = '/api/v1/mixes/preset/decade%3A1950s'
     const detail = body(await app.inject({ method: 'GET', url, headers }), MixDetail)
     expect(detail.tracks.map(t => t.id)).toEqual([song])
+    // A second listener sees the same cached sample, but cannot play the blocked song.
+    const blocked = await signIn({ canAcquire: true })
+    await db.insert(likes).values({ userId: blocked.id, entityType: 'artist', entityId: artist.id })
+    await db.insert(blockedTracks).values({ userId: blocked.id, recordingId: song })
+    expect(errorCode(await app.inject({ method: 'GET', url, headers: blocked.headers }), 409)).toBe('not_playable')
     covered.delete(song)
     const other = await signIn({ canAcquire: true })
     expect(errorCode(await app.inject({ method: 'GET', url, headers: other.headers }), 409)).toBe('not_playable')
@@ -934,5 +940,22 @@ describe('lazy preset mixes, discovery, and mix search', () => {
       method: 'GET', url: '/api/v1/mixes/preset/decade%3A1980s', headers: listener.headers,
     }), MixDetail)
     expect(detail.tracks.map(t => t.id)).toEqual([song])
+  })
+
+  it('samples unique songs only from the requested era on a cold fallback', async () => {
+    const album = await createAlbum({ year: 1983, owned: true, tracks: [{ title: 'One song' }] })
+    const recordingId = album.tracks[0]!.recordingId
+    await createFile({ rootId: album.rootId!, albumId: album.albumId, recordingId })
+    await createAlbum({ year: 1991, owned: true })
+    const samples = await decadeSamples(false, 12, { from: 1980, to: 1989 })
+    expect(samples.map(row => row.decade)).toEqual([1980])
+    expect(samples[0]?.sampleAlbums.find(a => a.id === album.albumId)?.trackIds).toEqual([recordingId])
+  })
+
+  it('omits short intros with a duration only on the release track', async () => {
+    const album = await createAlbum({ year: 1954, owned: true, tracks: [{ title: 'Intro', durationMs: 15_000 }] })
+    await db.execute(sql`update recordings set duration_ms = null where id = ${album.tracks[0]!.recordingId}`)
+    const samples = await decadeSamples(false, 12)
+    expect(samples.flatMap(row => row.sampleAlbums.map(a => a.id))).not.toContain(album.albumId)
   })
 })

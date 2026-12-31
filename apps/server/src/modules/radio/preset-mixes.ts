@@ -424,10 +424,10 @@ async function buildLibrarySignals(
 
   const decades: DecadeStat[] = []
   const playableAlbums = decadeListener
-    ? await visibleDecadeAlbums(decadeListener, catalog.decades.flatMap(d => d.sampleAlbums))
+    ? await visibleDecadeAlbums(decadeListener, catalog.decades.flatMap(d => d.sampleAlbums).filter(isUnblocked))
     : new Set<string>()
   for (const stat of catalog.decades) {
-    const visible = stat.sampleAlbums.filter(album => playableAlbums.has(album.id) && isUnblocked(album))
+    const visible = stat.sampleAlbums.filter(album => playableAlbums.has(album.id))
     if (!visible.length) continue
     const albumCount = blockedArtists.size > 0 && stat.albumCount <= stat.sampleAlbums.length
       ? visible.length
@@ -888,7 +888,7 @@ function remakePreset(
     const primary = await generateCustomMixTracks(userId, preset.config, {
       seed,
       discoveryFallback: era ? async (requester) => {
-        const decades = getCachedCatalogSignals(requester)?.decades ?? await decadeSamples(requester, SAMPLE_ALBUMS_PER_BUCKET)
+        const decades = getCachedCatalogSignals(requester)?.decades ?? await decadeSamples(requester, SAMPLE_ALBUMS_PER_BUCKET, era)
         return decades.filter(d => d.decade >= era.from && d.decade <= era.to)
           .flatMap(d => d.sampleAlbums.flatMap(album => album.trackIds.map(id => ({ id, albumId: album.id }))))
       } : undefined,

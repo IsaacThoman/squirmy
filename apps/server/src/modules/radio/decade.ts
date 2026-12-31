@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import { trackAvailability } from '../catalog/availability.js'
+import { heldFile, trackAvailability } from '../catalog/availability.js'
 import { recordingNotBlocked } from '../catalog/blocked.js'
 import { trackExplicit } from '../catalog/credits.js'
 import { viewerFlags } from '../catalog/explicit.js'
@@ -45,31 +45,47 @@ export async function visibleDecadeAlbums(userId: string, albums: DecadeAlbum[])
 }
 
 /** Bounded album samples for the shared discovery cache. Check coverage without scheduling fetches. */
-export async function decadeSamples(requester: boolean, sampleSize: number) {
+export async function decadeSamples(requester: boolean, sampleSize: number, era = { from: 1950, to: 2029 }) {
+  // Start from the server's files for listeners who cannot request music. The catalog can
+  // contain many thousands of unowned albums for a small collection.
   const rows = await db.execute<{ decade: number; albumCount: number; sampleAlbumIds: string[] }>(sql`
-    with candidates as materialized (
-      select al.id, al.created_at, (floor(${albumYear} / 10.0) * 10)::int as decade,
-        ${hasHeldTrack} as held
+    with held as materialized (
+      select distinct f.album_id as id from media_files f
+      where f.album_id is not null and f.recording_id is not null and ${heldFile('f')}
+    ), buckets as (
+      select (floor(${albumYear} / 10.0) * 10)::int as decade, count(*)::int as "albumCount",
+        array_agg(al.id order by (h.id is not null) desc, al.created_at desc, al.id) as ids
       from albums al
-      where al.merged_into_id is null and ${albumYear} between 1950 and 2029
+      ${requester ? sql`left join` : sql`join`} held h on h.id = al.id
+      where al.merged_into_id is null and ${albumYear} between ${era.from} and ${era.to}
+      group by 1
     )
-    select decade, count(*)::int as "albumCount",
-      (array_agg(al.id order by al.held desc, al.created_at desc, al.id))[1:${sampleSize}] as "sampleAlbumIds"
-    from candidates al
-    where al.held ${requester ? sql`or ${hasCatalogTracks}` : sql``}
-    group by 1 order by 1 desc`)
+    -- Check for track lists in sample order so we can stop as soon as the bucket is full.
+    select decade, "albumCount", ${requester ? sql`array(
+      select al.id from unnest(ids) al(id)
+      where ${hasHeldTrack} or ${hasCatalogTracks}
+      limit ${sampleSize}
+    )` : sql`ids[1:${sampleSize}]`} as "sampleAlbumIds"
+    from buckets order by decade desc`)
   if (!rows.length) return []
 
   const tracks = await db.execute<{ albumId: string; id: string; title: string; durationMs: number }>(sql`
-    select a.id as "albumId", t.id, r.title, coalesce(r.duration_ms, 0) as "durationMs"
+    select a.id as "albumId", t.id, r.title,
+      coalesce(r.duration_ms, (
+        select rt.duration_ms from release_tracks rt
+        join releases rel on rel.id = rt.release_id
+        join albums al on al.id = rel.album_id
+        where rt.recording_id = r.id and al.id = a.id
+        order by (rel.id = al.canonical_release_id) is true desc, rt.id limit 1
+      ), 0) as "durationMs"
     from unnest(${uuidArray(rows.flatMap(row => row.sampleAlbumIds))}) a(id)
     cross join lateral (
-      (select f.recording_id as id from media_files f
-       where f.album_id = a.id and f.recording_id is not null and (f.missing_since is null or f.remote)
+      (select distinct f.recording_id as id from media_files f
+       where f.album_id = a.id and f.recording_id is not null and ${heldFile('f')}
        limit 12)
       ${requester ? sql`
       union
-      (select rt.recording_id as id from releases rel join release_tracks rt on rt.release_id = rel.id
+      (select distinct rt.recording_id as id from releases rel join release_tracks rt on rt.release_id = rel.id
        where rel.album_id = a.id limit 12)
       union
       (select r.id from recordings r where r.album_hint_id = a.id and r.merged_into_id is null limit 12)` : sql``}
