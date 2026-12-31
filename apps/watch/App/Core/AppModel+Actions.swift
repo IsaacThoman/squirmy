@@ -91,8 +91,7 @@ extension AppModel {
 
   /// Nothing plays on another device the user can see, so a new list plays on the watch.
   var shouldPlayHere: Bool {
-    guard let active = snapshot.session.activeDeviceId, active != deviceId else { return true }
-    return !snapshot.devices.contains { $0.id == active } || !snapshot.session.playing
+    snapshot.shouldPlayHere(deviceId: deviceId, isOffline: isOffline)
   }
 
   func togglePlay() {
@@ -100,9 +99,7 @@ extension AppModel {
     if playingNow {
       session.dispatch(.pause)
     } else {
-      let active = session.snapshot.session.activeDeviceId
-      let activeUnavailable = active == nil || isOffline || (active != deviceId && !session.snapshot.devices.contains { $0.id == active })
-      session.dispatch(.play(playHere: shouldPlayHere && activeUnavailable))
+      session.resumePlayback(isOffline: isOffline)
     }
     Haptics.tap()
   }
@@ -157,7 +154,9 @@ extension AppModel {
   }
 
   /// Plays an entry of the queue or its history.
-  func jump(to entryId: String) { session?.dispatch(.playQueueEntry(entryId: entryId)) }
+  func jump(to entryId: String) {
+    session?.dispatch(.playQueueEntry(entryId: entryId, playHere: snapshot.shouldPlayQueueEntryHere(deviceId: deviceId, isOffline: isOffline)))
+  }
   func removeFromQueue(_ entryId: String) { session?.dispatch(.removeFromQueue(entryId: entryId)) }
   func moveInQueue(_ entryId: String, to index: Int) { session?.dispatch(.moveInQueue(entryId: entryId, toIndex: index)) }
   func clearQueue() { session?.dispatch(.clearQueue) }
