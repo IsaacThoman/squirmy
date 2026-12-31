@@ -6,6 +6,7 @@ import { Link, MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary'
+import { LazyDialog } from '@/components/layout/LazyDialog'
 import { track } from '@/fixtures/catalog'
 import { lazy } from '@/lib/lazy'
 import { RealtimeContext, type Realtime } from '@/realtime/realtime-context'
@@ -85,4 +86,24 @@ it('says an album never loaded needs a connection instead of loading forever', a
   connection(false)
   await userEvent.click(screen.getByRole('link', { name: 'Open album' }))
   expect(await screen.findByRole('heading', { level: 1, name: 'This page needs a connection' })).toBeInTheDocument()
+})
+
+it('retries a failed LazyDialog only when reopened, not when closed', async () => {
+  const load = vi.fn<() => Promise<{ default: typeof Shown }>>().mockImplementationOnce(missing).mockResolvedValue({ default: Shown })
+  const Part = lazy(load)
+  function Host({ open }: { open: boolean }) {
+    return (
+      <LazyDialog open={open} onClose={() => {}} title="Dialog">
+        <Part />
+      </LazyDialog>
+    )
+  }
+  const { rerender } = render(<Host open />)
+  expect(await screen.findByRole('button', { name: 'Reload' })).toBeInTheDocument()
+  expect(load).toHaveBeenCalledTimes(1)
+  rerender(<Host open={false} />)
+  expect(load).toHaveBeenCalledTimes(1)
+  rerender(<Host open />)
+  expect(await screen.findByRole('heading', { name: 'Library' })).toBeInTheDocument()
+  expect(load).toHaveBeenCalledTimes(2)
 })

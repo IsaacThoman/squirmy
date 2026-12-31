@@ -65,13 +65,14 @@ function offlineShell(): Plugin {
         for (const match of html.matchAll(/(?:src|href)="\/([^"]+)"/g)) paths.add(match[1]!)
 
         // What someone can use without the server, even if they never opened it before: Downloads, the
-        // pages of music (which show what was loaded earlier), the player and settings, and Login after an
-        // offline sign-out. They are lazy imports, so walk their static dependencies too. Admin, imports
-        // and uploads do nothing offline.
+        // core music pages (which show what was loaded earlier), Now Playing, and Login after an
+        // offline sign-out. They are lazy imports, so walk their static dependencies too. Settings,
+        // PlaylistTools (which pull Zod schemas), Admin, imports, uploads, wantlist, genre and mix
+        // stay out of the install precache and recover via `PageFailure` when reconnected.
         const roots = [
-          '/src/SignedInApp.tsx', '/src/lib/service-worker.ts', '/src/pages/account.tsx', '/src/pages/downloads.tsx', '/src/pages/settings.tsx',
-          ...['album', 'artist', 'genre', 'library', 'mix', 'playlist', 'search', 'wantlist'].map(page => `/src/pages/music/${page}.tsx`),
-          '/src/components/layout/PlaylistTools.tsx', '/src/components/player/NowPlaying.tsx',
+          '/src/SignedInApp.tsx', '/src/lib/service-worker.ts', '/src/pages/account.tsx', '/src/pages/downloads.tsx',
+          ...['album', 'artist', 'library', 'playlist', 'search'].map(page => `/src/pages/music/${page}.tsx`),
+          '/src/components/player/NowPlaying.tsx',
         ]
         const visited = new Set<string>()
         const walkStatic = (fileName: string) => {
@@ -103,7 +104,7 @@ function offlineShell(): Plugin {
 
         const files = [...paths]
           .filter(file => diskFiles.includes(file) && file !== 'sw.js' && !file.endsWith('.map'))
-          .filter(file => !/^assets\/(?:autoeq|admin|external-adapters|milkdrop)/i.test(file))
+          .filter(file => !/^assets\/(?:autoeq|admin|settings|external-adapters|milkdrop)/i.test(file))
           .sort()
         const worker = readFileSync(new URL('./public/sw.js', import.meta.url), 'utf8')
         const hash = createHash('sha256').update(worker)

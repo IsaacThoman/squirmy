@@ -160,14 +160,14 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       })
       .filter(section => section.items.length > 0)
   }, [filter, discover.data, savedMixes, query])
-  const mixList = likedMixList.error ? likedMixList : customMixList
   const retryMixes = () => {
-    if (likedMixList.error) void likedMixList.refetch()
-    if (customMixList.error) void customMixList.refetch()
+    if (likedMixList.error || likedMixList.fetchStatus === 'paused') void likedMixList.refetch()
+    if (customMixList.error || customMixList.fetchStatus === 'paused') void customMixList.refetch()
   }
   // Without the playlists, Liked Songs and the albums still show; the page says the rest failed.
   // Under All the server lists them, so only a search of All (which lists them here) needs them.
-  const playlistsFailed = showsPlaylists && (filter === 'playlists' || searchesServer(query)) && !playlists && Boolean(playlistList.error)
+  const playlistsFailure = showsPlaylists && (filter === 'playlists' || searchesServer(query)) ? firstLoadFailure(playlistList) : undefined
+  const playlistsFailed = Boolean(playlistsFailure)
   const liked = useLikedTracks()
 
   const searchText = filter === 'playlists' || filter === 'mixes' ? '' : query
@@ -178,7 +178,8 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const searchFailed = searching && !found.pending && found.data === undefined && Boolean(found.error)
   const matched = searching ? found.data : undefined
   const listed = filter === 'all' ? all : filter === 'artists' ? artists : filter === 'songs' ? songs : filter === 'albums' ? albums : null
-  const mixesFailed = filter === 'mixes' && !savedMixes && Boolean(likedMixList.error || customMixList.error)
+  const mixesFailure = filter === 'mixes' && !savedMixes ? (firstLoadFailure(likedMixList) ?? firstLoadFailure(customMixList)) : undefined
+  const mixesFailed = Boolean(mixesFailure)
   // The list's first answer failed. The page stays: the chips, and under All the playlists, are still usable.
   const listFailure = listed ? firstLoadFailure(listed) : undefined
   const listFailed = Boolean(listFailure) || mixesFailed
@@ -301,9 +302,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       onClearGenre={() => setParam('genre', undefined)}
       items={items}
       madeForYou={madeForYou}
-      madeForYouFailure={filter === 'mixes' && daily.error && !daily.data && !discover.data?.sections.length
-        ? { error: daily.error, retrying: daily.isFetching, onRetry: () => void daily.refetch() }
-        : undefined}
+      madeForYouFailure={filter === 'mixes' && !daily.data && !discover.data?.sections.length ? firstLoadFailure(daily) : undefined}
       discoverSections={discoverSections}
       playlistFolders={filter === 'playlists' && folders && (
         <Suspense fallback={null}>
@@ -315,9 +314,9 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       tracks={tracks}
       // All lists collections; a search also finds songs, which follow them rather than going unsaid.
       songMatches={filter === 'all' ? matched?.tracks : undefined}
-      playlistsFailure={playlistsFailed ? { error: playlistList.error, onRetry: () => void playlistList.refetch() } : undefined}
-      listFailure={listFailed ? (mixesFailed
-        ? { error: mixList.error, retrying: likedMixList.isFetching || customMixList.isFetching, onRetry: retryMixes }
+      playlistsFailure={playlistsFailure}
+      listFailure={listFailed ? (mixesFailure
+        ? { error: mixesFailure.error, retrying: likedMixList.isFetching || customMixList.isFetching, onRetry: retryMixes }
         : listFailure) : undefined}
       searchFailure={searchFailed ? { error: found.error, onRetry: () => void found.refetch() } : undefined}
       count={count}

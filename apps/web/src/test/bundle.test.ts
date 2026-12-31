@@ -115,10 +115,10 @@ describe('production bundle', () => {
     expect(bootFiles.filter(file => !shellPaths.includes('/' + file))).toEqual([])
     // These work without the server, even on a first visit.
     for (const id of [
-      '/src/lib/service-worker.ts', '/src/pages/account.tsx', '/src/pages/downloads.tsx', '/src/pages/settings.tsx',
-      '/src/pages/music/album.tsx', '/src/pages/music/artist.tsx', '/src/pages/music/genre.tsx', '/src/pages/music/library.tsx',
-      '/src/pages/music/mix.tsx', '/src/pages/music/playlist.tsx', '/src/pages/music/search.tsx', '/src/pages/music/wantlist.tsx',
-      '/src/components/layout/PlaylistTools.tsx', '/src/components/player/NowPlaying.tsx',
+      '/src/lib/service-worker.ts', '/src/pages/account.tsx', '/src/pages/downloads.tsx',
+      '/src/pages/music/album.tsx', '/src/pages/music/artist.tsx', '/src/pages/music/library.tsx',
+      '/src/pages/music/playlist.tsx', '/src/pages/music/search.tsx',
+      '/src/components/player/NowPlaying.tsx',
     ]) {
       const route = chunks.find(chunk => chunk.facadeModuleId?.endsWith(id))
       expect(route).toBeDefined()
@@ -126,7 +126,7 @@ describe('production bundle', () => {
       const required = [...files, ...collectStaticCss(files)].map(file => '/' + file)
       expect(required.filter(path => !shellPaths.includes(path))).toEqual([])
     }
-    expect(shellPaths.filter(path => /^\/assets\/(?:autoeq|admin|imports|uploads|jam|milkdrop|butterchurn|p\d{3})/i.test(path))).toEqual([])
+    expect(shellPaths.filter(path => /^\/assets\/(?:autoeq|admin|settings|imports|uploads|jam|milkdrop|butterchurn|p\d{3})/i.test(path))).toEqual([])
     const leaked = bootFiles.filter(file => /^assets\/(?:autoeq|admin|settings|schemas|external-adapters|milkdrop|butterchurnExtraImages)/i.test(file))
     expect(leaked).toEqual([])
 
