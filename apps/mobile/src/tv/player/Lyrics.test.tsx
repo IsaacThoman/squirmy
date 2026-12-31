@@ -73,6 +73,8 @@ vi.mock('react-native', () => {
     ScrollView: host('div'),
     StyleSheet: { create: <T,>(styles: T) => styles },
     Text: host('span'),
+    TVFocusGuideView: ({ children, autoFocus }: { children: ReactNode; autoFocus: boolean }) =>
+      createElement('div', { 'data-focus-guide': autoFocus }, children),
     TVTextScrollView: host('div'),
     View: host('div'),
   };
@@ -114,7 +116,7 @@ vi.mock('../../playback', () => ({
 
 vi.mock('../../ui', () => ({ Icon: () => null }));
 vi.mock('../Button', () => ({
-  Button: ({ label }: { label: string }) => createElement('button', null, label),
+  Button: ({ label, onPress }: { label: string; onPress: () => void }) => createElement('button', { onClick: onPress }, label),
   SystemButton: ({ label, onPress, selected }: { label: string; onPress?: () => void; selected?: boolean }) =>
     createElement('button', { onClick: onPress, 'aria-pressed': selected }, label),
 }));
@@ -131,6 +133,7 @@ describe('TV Lyrics', () => {
     cleanup();
     mocks.plain = '';
     mocks.lyrics.isError = false;
+    mocks.lyrics.refetch.mockClear();
     mocks.layouts = [];
     mocks.scrollTo.mockClear();
     mocks.setScrollY.mockClear();
@@ -235,9 +238,13 @@ describe('TV Lyrics', () => {
     mocks.plain = ' ';
     screen.rerender(createElement(Lyrics, { ...props, height: 810, onFocusableChange }));
     expect(onFocusableChange).toHaveBeenLastCalledWith(false);
+    expect(screen.container.querySelector('[data-focus-guide="true"]')).toBeNull();
     mocks.lyrics.isError = true;
     screen.rerender(createElement(Lyrics, { ...props, height: 820, onFocusableChange }));
-    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    const retry = screen.getByRole('button', { name: 'Try again' });
+    expect(retry.closest('[data-focus-guide="true"]')).toBeTruthy();
+    fireEvent.click(retry);
+    expect(mocks.lyrics.refetch).toHaveBeenCalledOnce();
     expect(onFocusableChange).toHaveBeenLastCalledWith(true);
   });
 

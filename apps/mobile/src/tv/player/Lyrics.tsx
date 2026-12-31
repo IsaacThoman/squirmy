@@ -4,7 +4,7 @@ import { Host, Text as SwiftText, VStack } from '@expo/ui/swift-ui';
 import { animation, Animation, blur, fixedSize, font, foregroundStyle, frame, opacity } from '@expo/ui/swift-ui/modifiers';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef, type ComponentType, type ReactNode } from 'react';
 import {
-  AccessibilityInfo, ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet, Text, TVTextScrollView, useTVEventHandler, View,
+  AccessibilityInfo, ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet, Text, TVFocusGuideView, TVTextScrollView, useTVEventHandler, View,
   type ScrollViewProps, type TVRemoteEvent,
 } from 'react-native';
 import { useLyrics } from '../../data/queries';
@@ -369,12 +369,14 @@ function NoLyrics({ empty, retry }: { empty: ReturnType<typeof lyricsEmptyState>
       <ActivityIndicator size="large" color={ink.muted} />
     </View>;
   }
-  return <View style={styles.empty}>
+  // Up from the playback buttons on the right would otherwise pass the narrow
+  // retry button on the left and open the sidebar.
+  return <TVFocusGuideView autoFocus={Boolean(empty.retry)} style={styles.empty}>
     <Icon name={empty.icon} size={64} color={ink.muted} />
     <Text style={styles.emptyTitle}>{empty.title}</Text>
     {empty.detail ? <Text style={styles.emptyDetail}>{empty.detail}</Text> : null}
     {empty.retry && <Button label="Try again" icon="arrow.clockwise" onPress={retry} />}
-  </View>;
+  </TVFocusGuideView>;
 }
 
 const styles = StyleSheet.create({
