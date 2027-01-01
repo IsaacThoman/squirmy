@@ -5,7 +5,7 @@ import { useWatchSnapshot } from '../watch/store';
 import { supportsPasskeys } from '../../modules/passkeys';
 import { useAccount } from './AccountProvider';
 import { AccountPagesSheet } from './AccountPages';
-import { equalizerPage } from './EqualizerPage';
+import { EqualizerPage } from './EqualizerPage';
 import {
   AudioFormatPage, CrossfadePage, InterfaceSettingsPage, LibrarySettingsPage, NormalizationPage, PasskeysPage, PrivacyPage, ScrobblingPage,
   StoragePage, StreamingQualityPage, UnavailableSettingsPage, WatchPage,
@@ -34,7 +34,7 @@ export function SettingsSectionScreen({ section: explicit }: { section?: string 
       case 'audio-format': return isExternal ? null : <AudioFormatPage onClose={onClose} />;
       case 'streaming-quality': return <StreamingQualityPage onClose={onClose} />;
       case 'normalization': return <NormalizationPage onClose={onClose} />;
-      case 'equalizer': return equalizerAvailable ? equalizerPage('settings/equalizer') : null;
+      case 'equalizer': return equalizerAvailable ? <EqualizerPage onClose={onClose} /> : null;
       case 'crossfade': return crossfadeAvailable ? <CrossfadePage onClose={onClose} /> : null;
       case 'library': return showRatings ? <LibrarySettingsPage onClose={onClose} /> : null;
       case 'interface': return <InterfaceSettingsPage onClose={onClose} />;

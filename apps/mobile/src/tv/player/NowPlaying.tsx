@@ -21,7 +21,7 @@ import { nowPlayingMenu } from '../menuModel';
 import { useTrackMenu } from '../menus';
 import { Ambience } from './Ambience';
 import { QueuePane } from './QueuePane';
-import { GuestCode, guestCodeHeight, guestCodeSize } from './GuestCode';
+import { GuestCode, guestCodeSize } from './GuestCode';
 import { ink } from './ink';
 import { Controls } from './Controls';
 import { Lyrics } from './Lyrics';
@@ -103,14 +103,14 @@ function Playing() {
   const split = centered && panel !== 'none';
   const showCaption = compact || (!centered && panel === 'none');
   const lyricTop = idle ? 0 : 104;
-  // Beside a panel the cover stands on the code's side, so it makes room there.
-  const albumLeft = split && codeId ? tv.gutter + guestCodeSize + 60 : (split ? columnCenter : 960) - coverSize / 2;
+  // Leave room for the focused cover to lift beside the guest code.
+  const albumLeft = split && codeId ? tv.gutter + guestCodeSize + 40 : (split ? columnCenter : 960) - coverSize / 2;
   const albumOffset = useArtworkOffset(albumLeft, centered && !shift.reduceMotion);
   const captionTop = compact && idle ? compactIdleTop : compactTop;
   const captionOffset = useArtworkOffset(captionTop, compact && !shift.reduceMotion);
   // The code sits in the corner. The controls send it up beside the cover, or above the small caption.
   const captionShown = showCaption && (compact || !visual || !idle);
-  const codeTop = captionShown ? captionTop - 32 - guestCodeHeight : idle ? 1080 - 60 - guestCodeHeight : coverTop + coverSize - guestCodeSize;
+  const codeTop = captionShown ? captionTop - 32 - guestCodeSize : idle ? 1080 - 60 - guestCodeSize : coverTop + coverSize - guestCodeSize;
   const codeOffset = useArtworkOffset(codeTop, codeId !== undefined && !shift.reduceMotion);
   const lyricBottom = compact ? captionTop - 12 : idle ? 1080 : 782;
   const lyricCenter = centered ? coverMiddle : compact ? 390 : 464;
@@ -147,7 +147,7 @@ function Playing() {
           <QueuePane awake={awake} idle={chrome !== 'shown'} live={visible} />
         </View>}
       </View>
-      {codeId && <GuestCode key={codeId} id={codeId} artwork={track?.album?.artwork} top={codeTop} offset={codeOffset} />}
+      {codeId && <GuestCode key={codeId} id={codeId} top={codeTop} offset={codeOffset} />}
     </Animated.View>
     {milkdrop && <PresetCaption key={presetId} id={presetId} reduceMotion={shift.reduceMotion} />}
     <SidebarPill fixed hidden={chrome !== 'shown'} />

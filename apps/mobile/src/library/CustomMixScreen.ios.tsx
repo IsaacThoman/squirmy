@@ -465,18 +465,22 @@ function SourceRows({ source, percent, blended, editor }: {
   const set = (patch: Partial<MixSource>) => editor.updateSource(source.key, patch);
   const remove = () => editor.removeSource(source.key);
   const value = main?.type === 'choice' ? titleCase(choiceLabel(main.options, main.value)) : '';
+  const stacked = useLargeText();
+  const lines = stacked ? [] : [lineLimit(1)];
+  const choice = <HStack spacing={5}>
+    <Text modifiers={[foregroundStyle(colors.muted), ...lines]}>{value}</Text>
+    <Symbol name="chevron.up.chevron.down" size={12} color={colors.muted} />
+  </HStack>;
   const header = <Menu modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(blended ? `${label}, ${percent}%, ${value}` : `${label}, ${value}`)]}
-    label={<HStack spacing={12} modifiers={[frame({ maxWidth: Infinity, minHeight: 32 }), hitShape]}>
+    label={<HStack spacing={12} modifiers={[frame({ maxWidth: Infinity, minHeight: 32, alignment: 'leading' }), hitShape]}>
       <HStack modifiers={[frame({ width: 24 })]}><Symbol name={sourceIcons[source.kind]} size={17} color={colors.muted} /></HStack>
       <VStack alignment="leading" spacing={1}>
-        <Text modifiers={[foregroundStyle(colors.text), lineLimit(1)]}>{label}</Text>
+        <Text modifiers={[foregroundStyle(colors.text), ...lines]}>{label}</Text>
         {blended && <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.muted), monospacedDigit()]}>{`${percent}% of the mix`}</Text>}
+        {stacked && choice}
       </VStack>
-      <Spacer minLength={8} />
-      <HStack spacing={5}>
-        <Text modifiers={[foregroundStyle(colors.muted), lineLimit(1)]}>{value}</Text>
-        <Symbol name="chevron.up.chevron.down" size={12} color={colors.muted} />
-      </HStack>
+      {!stacked && <Spacer minLength={8} />}
+      {!stacked && choice}
     </HStack>}>
     {main?.type === 'choice' && main.options.map(option => <Button key={option.value} label={titleCase(option.label)}
       systemImage={option.value === main.value ? 'checkmark' : undefined} onPress={() => set(main.patch(option.value))} />)}
@@ -668,7 +672,9 @@ const quickCounts = [20, 30, 40, 50, 75].filter(count => count >= CUSTOM_MIX_MIN
 /** When it refreshes (and on which days, at what hour), then how many songs and in what order. */
 function SchedulePage({ editor }: { editor: CustomMixEditor }) {
   const colors = useColors();
-  const large = useLargeText();
+  const { width, fontScale } = useWindowDimensions();
+  // Keep the seven touch targets whole between the form margins and the row's six-point insets.
+  const stacked = isAccessibilitySize(fontScale) || width < weekOrder.length * 44 + 2 * (22 + 6);
   const prominent = useProminentTint();
   const { draft } = editor;
   const { schedule } = draft;
@@ -676,26 +682,31 @@ function SchedulePage({ editor }: { editor: CustomMixEditor }) {
   return <>
     <Section title="Refresh" footer={schedule.cadence !== 'manual' && schedule.timezone !== deviceTimeZone()
       ? <Text modifiers={[muted]}>{`Times are in ${schedule.timezone.replace(/_/g, ' ')}.`}</Text> : undefined}>
-      {/* Four segments fit beside each other until the accessibility sizes, where the choice is a menu row. */}
-      {large
+      {stacked
         ? <SheetPickerRow label="Refresh" value={schedule.cadence} options={titled(cadenceChoices)} onChange={cadence => editor.setSchedule({ cadence })} />
         : <Picker selection={schedule.cadence} onSelectionChange={(cadence: typeof schedule.cadence) => editor.setSchedule({ cadence })}
           modifiers={[pickerStyle('segmented'), accessibilityLabel('Refresh')]}>
           {cadenceChoices.map(choice => <Text key={choice.value} modifiers={[tag(choice.value)]}>{cadenceShort[choice.value] ?? titleCase(choice.label)}</Text>)}
         </Picker>}
-      {schedule.cadence === 'weekly' && <HStack spacing={6} modifiers={[frame({ maxWidth: Infinity }), padding({ vertical: 4 })]}>
-        {weekOrder.map(day => {
-          const on = schedule.daysOfWeek.includes(day);
-          const name = weekdayNames[day]!;
-          return <Button key={day} onPress={() => editor.toggleWeekday(day)}
-            modifiers={[plainButton, accessibilityLabel(name), ...on ? [accessibilityAddTraits(['isSelected'])] : []]}>
-            <Text modifiers={[font({ textStyle: 'subheadline', weight: 'semibold' }), foregroundStyle(on ? '#FFFFFF' : colors.text), lineLimit(1), minimumScaleFactor(0.6),
-              frame({ width: 38, height: 38 }), background(on ? prominent : colors.chip, shapes.circle()), hitShape]}>
-              {name.slice(0, 1)}
-            </Text>
-          </Button>;
-        })}
-      </HStack>}
+      {schedule.cadence === 'weekly' && (stacked
+        ? weekOrder.map(day => <Toggle key={day} isOn={schedule.daysOfWeek.includes(day)} onIsOnChange={() => editor.toggleWeekday(day)}>
+          <Text>{weekdayNames[day]}</Text>
+        </Toggle>)
+        : <HStack spacing={0} modifiers={[frame({ maxWidth: Infinity }), listRowInsets({ top: 6, leading: 6, bottom: 6, trailing: 6 })]}>
+          {weekOrder.map(day => {
+            const on = schedule.daysOfWeek.includes(day);
+            const name = weekdayNames[day]!;
+            return <Button key={day} onPress={() => editor.toggleWeekday(day)}
+              modifiers={[plainButton, accessibilityLabel(name), ...on ? [accessibilityAddTraits(['isSelected'])] : []]}>
+              <HStack modifiers={[frame({ width: 44, height: 44 }), hitShape]}>
+                <Text modifiers={[font({ textStyle: 'subheadline', weight: 'semibold' }), foregroundStyle(on ? '#FFFFFF' : colors.text),
+                  frame({ width: 38, height: 38 }), background(on ? prominent : colors.chip, shapes.circle())]}>
+                  {name.slice(0, 1)}
+                </Text>
+              </HStack>
+            </Button>;
+          })}
+        </HStack>)}
       {schedule.cadence === 'monthly' && <SheetPickerRow label="On the" value={schedule.dayOfMonth} options={dayOfMonthChoices}
         onChange={dayOfMonth => editor.setSchedule({ dayOfMonth })} />}
       {schedule.cadence !== 'manual' && <SheetPickerRow label="At" value={schedule.hour} options={hourChoices} onChange={hour => editor.setSchedule({ hour })} />}

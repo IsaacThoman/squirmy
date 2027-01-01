@@ -1,9 +1,26 @@
-import { createContext } from 'react';
-import { useWindowDimensions } from 'react-native';
+import { createContext, useContext } from 'react';
+import { Platform, useWindowDimensions } from 'react-native';
+import type { EdgeInsets } from 'react-native-safe-area-context';
 
-/** The width a page's content lays out in: the window's, every page filling it to its gutters. */
+/** The live window insets, before the native tabs add their own safe area. */
+export const TabWindowInsets = createContext<EdgeInsets | null>(null);
+
+/**
+ * The clock and vertical tabs can share one edge of the window. Constrain the list itself
+ * as well as its tiles, so the last column, row actions and floating buttons agree on where
+ * the page ends. Backgrounds still fill the window.
+ */
+export function useBrowseFrame() {
+  const { width } = useWindowDimensions();
+  const insets = useContext(TabWindowInsets);
+  const safe = Platform.OS === 'ios' && !Platform.isTV ? insets : null;
+  const marginLeft = safe?.left ?? 0;
+  const marginRight = safe?.right ?? 0;
+  return { width: width - marginLeft - marginRight, margins: { marginLeft, marginRight } };
+}
+
 export function useContentWidth(): number {
-  return useWindowDimensions().width;
+  return useBrowseFrame().width;
 }
 
 /**

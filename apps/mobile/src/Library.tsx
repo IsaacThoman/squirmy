@@ -43,7 +43,7 @@ import {
   liftPinnedCollections, uniqueCollections, useCapabilities, visibleLibraryCategories, visibleSearchFilters, visibleSearchSections,
 } from './library/capabilities';
 import { similarSongsId } from './library/similarSongs';
-import { useContentWidth } from './library/contentWidth';
+import { useBrowseFrame } from './library/contentWidth';
 import { chooseLibraryView, gridLayout, gridSizesFor, libraryViewIcons, libraryViewOption, libraryViewTitles, wrapGridScale } from './library/gridLayout';
 import { genreColumns as wideGenreColumns } from './library/regularLayout';
 import { setLibraryView, useLibraryCategory, useLibraryView, type LibraryCategory } from './library/libraryView';
@@ -195,6 +195,7 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
   const onOpen = useCallback((href: Href) => latest.current.onOpen(href), []);
   const onTrackMenu = useCallback<BrowseProps['onTrackMenu']>((track, playlist) => latest.current.onTrackMenu(track, playlist), []);
   const { top, contentTop, inline } = useTitleRow(12);
+  const { margins } = useBrowseFrame();
   const { state } = useAccount();
   const capabilities = useCapabilities();
   const home = useHome();
@@ -230,7 +231,7 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
     {accountButton}
   </TitleRow>;
 
-  return <View style={styles.page}>
+  return <View style={[styles.page, margins]}>
     <HomeList handle={list} sections={sections} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu} scrollY={scrollY}
       top={materialTabs ? 0 : top} contentGap={materialTabs ? 0 : contentTop - top} titleRow={inline ? inline.top + navButtonHeight : undefined} bottomInset={bottomInset} header={materialTabs ? <>
       <TabTitle title="Listen now" inline endRoom={tabBarEnd(0, Boolean(onOpenAccount))} />
@@ -274,6 +275,7 @@ const categoryIcon = (category: LibraryCategory) => categoryIcons[category];
  */
 export function LibraryPlaceholder({ onOpenDownloads }: Pick<BrowseProps, 'onOpenDownloads'>) {
   const styles = useStyles();
+  const { margins } = useBrowseFrame();
   const titleRow = useTitleRow(12);
   const offline = useOffline();
   const capabilities = useCapabilities();
@@ -292,7 +294,7 @@ export function LibraryPlaceholder({ onOpenDownloads }: Pick<BrowseProps, 'onOpe
       inline={Boolean(titleRow.inline)} onChange={() => undefined} />}>
     <BarButtons buttons={buttons} />
   </TitleRow>;
-  return <View style={styles.page}>
+  return <View style={[styles.page, margins]}>
     {titleRow.inline ? row : <View style={[styles.placeholderHeader, { paddingTop: titleRow.rowTop }]}>{row}</View>}
   </View>;
 }
@@ -300,10 +302,11 @@ export function LibraryPlaceholder({ onOpenDownloads }: Pick<BrowseProps, 'onOpe
 /** iOS: Search's title and field in their places until the tab is first chosen, as `LibraryPlaceholder` stands for the Library. */
 export function SearchPlaceholder() {
   const styles = useStyles();
+  const { margins } = useBrowseFrame();
   const { rowTop, contentTop, inline } = useTitleRow(12);
   const capabilities = useCapabilities();
   const scopes = useMemo(() => visibleSearchSections(capabilities, { titleCase: true }), [capabilities]);
-  return <View style={[styles.page, { paddingTop: inline ? contentTop : rowTop }]}>
+  return <View style={[styles.page, margins, { paddingTop: inline ? contentTop : rowTop }]}>
     <TitleRow inline={inline} title={<TitleMenu title="Search" hint="Chooses what Search finds" sections={scopes} icon={scopeIcon} value="all"
       label={searchMenuLabel} inline={Boolean(inline)} onChange={() => undefined} />} />
     <View style={[styles.searchHeader, inline && styles.searchHeaderInline]}><SearchField value="" onChange={noChange} placeholder={searchPlaceholders.all} /></View>
@@ -343,7 +346,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const contentGap = 12;
   const titleRow = useTitleRow(contentGap);
   const { fontScale } = useWindowDimensions();
-  const width = useContentWidth();
+  const { width, margins } = useBrowseFrame();
   const actions = usePlaybackActions();
   const list = useRef<LibraryListHandle>(null);
   useTabRetap(() => list.current?.scrollToTop(true));
@@ -589,7 +592,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   // their own). The search field and folder rows sit closer, and a group's title (Your Mixes)
   // keeps its own room above it (`groupTop`).
   const foldersShown = capabilities.playlistFolders && (Boolean(currentFolder) || (playlistScope && !query.trim() && Boolean(folders.data?.length)));
-  const titleGap = showSearch && !foldersShown ? searchUnderTitle
+  const titleGap = showSearch ? searchUnderTitle
     : foldersShown || groups?.[0]?.title ? controlsUnderTitle
     : showSongs || !grid ? contentUnderTitle - rowCoverPadding : contentUnderTitle;
   // With the title beside the iPad's tabs, the first tiles stand as far under them as Home's
@@ -698,14 +701,13 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   </View>;
   const folderRows = <>
     {/* Keep the focused field above even a long list of folders and clear of the keyboard. */}
-    {materialTabs && findField}
+    {findField}
     {currentFolder && <View style={styles.sortRow}>
       <BrowseButton label="All playlist folders" title={materialTabs ? 'All folders' : 'All Folders'} icon="chevron.left" onPress={closeFolder} />
     </View>}
     {capabilities.playlistFolders && playlistScope && !currentFolder && !query.trim() && folders.data?.map(folder =>
       <View style={styles.sortRow} key={folder.id}><BrowseButton label={`Open folder ${folder.name}`} title={folder.name} icon="folder"
         onPress={() => { setFolderId(folder.id); scrollToTop(); }} /></View>)}
-    {!materialTabs && findField}
   </>;
   /* Android's sort and view, over the list (iOS's are in the bar's ⋯). Matches from the server come best first, whatever the sort. */
   const sortControl = materialTabs && !hideSort && (showSongs
@@ -788,7 +790,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   useLayoutEffect(() => {
     if (!hold) previous.current = empty || materialTabs || showSearch ? null : nextList;
   });
-  return <View style={styles.page} pointerEvents={hold ? 'none' : 'auto'} accessibilityElementsHidden={hold}>
+  return <View style={[styles.page, margins]} pointerEvents={hold ? 'none' : 'auto'} accessibilityElementsHidden={hold}>
     {hold ? previous.current : nextList}
     {inline && titleRowView}
     {!materialTabs && onBack && <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
@@ -867,7 +869,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const colors = useColors();
   const styles = useStyles();
   const { fontScale } = useWindowDimensions();
-  const width = useContentWidth();
+  const { width, margins } = useBrowseFrame();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<SearchFilter>('all');
   const capabilities = useCapabilities();
@@ -1071,7 +1073,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
 
   // The title, a menu of what Search looks in, as the Library's title is a menu of what it shows,
   // on the row Home's and the Library's titles take; the search field under it; the results under that.
-  return <View style={[styles.page, { paddingTop: inline ? contentTop : rowTop }]}>
+  return <View style={[styles.page, margins, { paddingTop: inline ? contentTop : rowTop }]}>
     <TitleRow inline={inline} title={<TitleMenu title={activeFilter === 'all' ? 'Search' : searchMenuLabel(activeFilter)} hint="Chooses what Search finds"
       sections={searchScopes} icon={scopeIcon} value={activeFilter} label={searchMenuLabel} inline={Boolean(inline)} onChange={next => { tapFeedback(); setFilter(next); }} />} />
     <View style={[styles.searchHeader, inline && styles.searchHeaderInline]}>

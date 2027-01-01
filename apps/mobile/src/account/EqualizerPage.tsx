@@ -55,7 +55,7 @@ export function EqualizerLink() {
     value={equalizerLabel(storedEqualizer(), state.profiles)} subtitle={device?.name} />;
 }
 
-function EqualizerPage() {
+export function EqualizerPage({ onClose }: { onClose?: () => void }) {
   const state = useEqualizerState();
   const { port, profiles, devices, fallback } = state;
   const device = activeDevice(state);
@@ -68,7 +68,7 @@ function EqualizerPage() {
   const active = setting.profileId ?? setting.preset;
   const create = () => push('eq-profile/new');
   const custom = active === 'custom';
-  return <SheetPage title="Equalizer" header={custom ? <Curve pinned bands={setting.custom.bandsDb} /> : null} trailing={
+  return <SheetPage title="Equalizer" onClose={onClose} header={custom ? <Curve pinned bands={setting.custom.bandsDb} /> : null} trailing={
     <Button onPress={create} modifiers={[accessibilityLabel('New Profile')]}><Symbol name="plus" color={colors.text} size={19} /></Button>
   }>
     <Section title="Current Output" footer={port && !device
