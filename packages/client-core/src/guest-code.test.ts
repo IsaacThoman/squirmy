@@ -42,10 +42,10 @@ const filled = (shapes: [number, number][][], x: number, y: number) => shapes.re
     return (ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax ? !odd : odd
   }, inside), false)
 
-describe('guestCodeShape', () => {
+describe.each(['M', 'Q'] as const)('guestCodeShape with %s correction', ecc => {
   it.each(links)('fills the middle of every dark module and no light one: %s', link => {
-    const { size, data } = encode(link, { ecc: 'M', border: 0 })
-    const shape = guestCodeShape(link)
+    const { size, data } = encode(link, { ecc, border: 0 })
+    const shape = guestCodeShape(link, ecc)
     expect(shape.size).toBe(size + 8)
     const shapes = outlines(shape.path)
     const wrong: string[] = []

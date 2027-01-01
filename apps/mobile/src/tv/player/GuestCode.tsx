@@ -52,9 +52,9 @@ export function GuestCode({ id, top, offset }: { id: string; top: number; offset
 }
 
 const styles = StyleSheet.create({
-  frame: { position: 'absolute', left: 40, width: guestCodeSize, height: guestCodeSize, justifyContent: 'flex-end' },
+  frame: { position: 'absolute', left: tv.gutter, width: guestCodeSize, height: guestCodeSize, justifyContent: 'flex-end' },
   paper: { borderRadius: tv.radius, shadowColor: '#000', shadowOpacity: 0.38, shadowOffset: { width: 0, height: 16 }, shadowRadius: 24 },
   mark: { padding: 2, borderRadius: 8, backgroundColor: '#201e26' },
-  corner: { alignItems: 'center', justifyContent: 'center', width: guestCodeSize, height: guestCodeSize, borderRadius: 16, backgroundColor: 'rgba(0,0,0,0.52)' },
+  corner: { alignItems: 'center', justifyContent: 'center', width: guestCodeSize, height: guestCodeSize, borderRadius: 16, backgroundColor: 'rgba(0,0,0,0.88)' },
   detail: { ...type.footnote, color: ink.muted },
 });

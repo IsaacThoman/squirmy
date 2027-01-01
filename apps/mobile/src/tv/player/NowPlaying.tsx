@@ -103,7 +103,8 @@ function Playing() {
   const split = centered && panel !== 'none';
   const showCaption = compact || (!centered && panel === 'none');
   const lyricTop = idle ? 0 : 104;
-  const albumLeft = (split ? columnCenter : 960) - coverSize / 2;
+  // Leave room for the focused cover to lift beside the guest code.
+  const albumLeft = split && codeId ? tv.gutter + guestCodeSize + 40 : (split ? columnCenter : 960) - coverSize / 2;
   const albumOffset = useArtworkOffset(albumLeft, centered && !shift.reduceMotion);
   const captionTop = compact && idle ? compactIdleTop : compactTop;
   const captionOffset = useArtworkOffset(captionTop, compact && !shift.reduceMotion);
