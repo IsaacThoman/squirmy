@@ -229,8 +229,6 @@ final class VisualizerView: ExpoView, MTKViewDelegate {
   private var anchor = 0.0
   private var observing = false
   private var awake = false
-  private static var wakeCount = 0
-  private static var previousIdleSetting = false
 
   var scene = VisualizerScene() {
     didSet {
@@ -273,9 +271,7 @@ final class VisualizerView: ExpoView, MTKViewDelegate {
       SharedEngine.shared.spectrum.endObserving(visualizer: true)
     }
     if awake {
-      awake = false
-      Self.wakeCount = max(0, Self.wakeCount - 1)
-      UIApplication.shared.isIdleTimerDisabled = Self.wakeCount > 0 || Self.previousIdleSetting
+      DispatchQueue.main.async { ScreenAwake.shared.visualizerChanged(awake: false) }
     }
   }
 
@@ -337,9 +333,7 @@ final class VisualizerView: ExpoView, MTKViewDelegate {
     let wake = activeVisible && scene.playing && scene.keepAwake
     if awake != wake {
       awake = wake
-      if wake && Self.wakeCount == 0 { Self.previousIdleSetting = UIApplication.shared.isIdleTimerDisabled }
-      Self.wakeCount = max(0, Self.wakeCount + (wake ? 1 : -1))
-      UIApplication.shared.isIdleTimerDisabled = Self.wakeCount > 0 || Self.previousIdleSetting
+      ScreenAwake.shared.visualizerChanged(awake: wake)
     }
     #if os(iOS)
     let preferredFPS = ProcessInfo.processInfo.isLowPowerModeEnabled ? 30 : (window?.screen.maximumFramesPerSecond ?? 60)

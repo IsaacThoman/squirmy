@@ -91,6 +91,11 @@ final class SharedEngine {
     let all = Array(listeners.values)
     lock.unlock()
     DispatchQueue.main.async {
+      #if os(tvOS)
+      if case .status(let status) = event {
+        ScreenAwake.shared.setPlaying(status.state == .playing)
+      }
+      #endif
       if case .status(let status) = event, status.entryId != nil {
         NotificationCenter.default.post(name: Self.clockNotification, object: nil, userInfo: [
           "elapsed": status.positionMs / 1000,

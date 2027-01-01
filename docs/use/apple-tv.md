@@ -47,6 +47,8 @@ Home, Library, mixes, Search, and shared playback follow the [web app](./web.md)
 
 ## Now Playing on TV
 
+While Squirmy is in the foreground and playing music on Apple TV, the system screen saver stays off, even as you browse. Pause playback or leave the app to let the screen saver start on its usual schedule.
+
 **Now Playing** starts with a large cover and remembers your layout on this Apple TV. Use **Play/Pause** on the remote or press Select on the progress bar. Move up from the bar for playback and song options, or down for track info and display controls.
 
 - Choose the waveform to switch [visualizers](./web.md#visualizers) between **Off**, **Liquid**, and **MilkDrop** (with synced **Liked presets**, **All presets**, like/unlike for the current preset, previous/next/random controls, and **Auto-cycle** over **All** or **Liked** presets in order or with **Randomize**). This also updates **Settings → Now Playing → Visualizer Background**. You can [watch either visualizer while another device plays](../server/playback.md#visualizers-on-other-devices).
