@@ -286,6 +286,7 @@ await step('the queue shows fetching as loading, on the current song only', asyn
   await button('Play & more', page.getByRole('main')).click()
   await page.getByRole('menuitem', { name: 'Play', exact: true }).click()
   await button('Queue').click()
+  await button('Open in Now Playing').click()
   const queue = page.getByRole('dialog', { name: 'Now Playing' })
   const upNext = queue.getByRole('region', { name: /^(Continue Playing|Up Next|Next from:)/ })
   await queue.getByRole('button', { name: 'Pause' }).getByRole('status', { name: 'Loading' }).waitFor({ timeout: 30_000 })
@@ -304,6 +305,7 @@ await step('the queue shows fetching as loading, on the current song only', asyn
         await button('Show queue').click()
       } else {
         await button('Queue').click()
+        await button('Open in Now Playing').click()
       }
     }
   })

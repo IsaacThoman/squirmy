@@ -314,7 +314,7 @@ html[data-desktop="true"][data-desktop-fullscreen="true"][data-desktop-window="m
 }
 /* In a wide Mac window the page header shares the title bar with the traffic lights.
    The controls below opt out of dragging, including links inside a scrolling tab row. */
-html[data-desktop="true"] [data-titlebar-header="drag"] [data-page-header].sticky,
+html[data-desktop="true"] [data-titlebar-header="drag"] :is([data-page-header].sticky, .queue-toolbar, .side-panel-toolbar),
 html[data-desktop="true"] .desktop-drag {
   -webkit-app-region: drag;
   user-select: none;

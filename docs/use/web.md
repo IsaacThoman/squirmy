@@ -43,6 +43,7 @@ See [Playback](../server/playback.md) and [Acquisition](../server/acquisition.md
 - **Continue from here**: when the playing song appears in another list, choose **Continue from here** to play that list next without interrupting playback.
 - **Pop-out player**: in Chrome and Edge, click **Pop out player** in the player bar for an always-on-top mini window (unavailable in Safari and Firefox).
 - **Multi-select and drag-and-drop**: select tracks with `Click`, `Ctrl/⌘-click`, `Shift-click`, or `Ctrl/⌘+A` to use the bottom action bar. Drag songs, albums, playlists, or mixes onto a sidebar playlist, **Liked Songs**, the queue, or the player bar (**Drop to play next**).
+- **Queue and lyrics beside the page**: in a window at least 1280 px wide, **Queue** and **Lyrics** open in a panel that stays while you browse. Press the same button to close it, or **Open in Now Playing** for the large view. The browser remembers whether it is open. In a narrower window and on a phone they open Now Playing.
 - **Undo**: queue removals, clears, and reordering show **Undo** under the player.
 
 ### Visualizers
@@ -121,7 +122,7 @@ Press **`?`** outside any text field or menu for the full list. On Mac, use `⌘
 | `V` | Toggle the visualizer background in Now Playing or full screen |
 | `Q` / `Y` | Show or hide queue / lyrics |
 | `F` | Toggle full screen (in Now Playing) |
-| `Escape` | Exit full screen, close Now Playing, or clear selection |
+| `Escape` | Exit full screen, close Now Playing, clear selection, or close the queue or lyrics panel while focus is in it |
 | `Ctrl+K`, `/` or `Ctrl+F` | Search and commands (`Ctrl+F` again for browser Find) |
 | `Ctrl+B` | Fold or expand sidebar |
 | `Ctrl+,` | Open **Settings** |

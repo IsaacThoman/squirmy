@@ -7,6 +7,7 @@ import { album, likedTracks, mixSummaries, personalHome, playlistSummaries, trac
 import { users } from '@/fixtures/server'
 import { fakeServices, type FakeOptions } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
+import { SIDE_PANEL_QUERY } from './side-panel-state'
 import { DEFAULT_SIDEBAR_WIDTH, MOBILE_QUERY, SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_MIN_WIDTH } from './sidebar-state'
 
 const COLLAPSED_KEY = 'squirmy.sidebar.collapsed'
@@ -33,6 +34,22 @@ const sidebar = () => screen.getByLabelText('Sidebar')
 const searchField = () => screen.findByRole('combobox', { name: 'Search' })
 const settings = () => screen.findByRole('dialog', { name: 'Settings' })
 const settingsSection = async () => within(await settings()).getAllByRole('heading', { level: 2 }).at(-1)?.textContent
+
+/** A window wide enough for the queue and lyrics beside the page; returns a way to resize it. */
+function stubWide() {
+  const listeners = new Set<() => void>()
+  const viewport = { wide: true }
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    media,
+    get matches() { return media === SIDE_PANEL_QUERY && viewport.wide },
+    addEventListener: (_type: string, listener: () => void) => { if (media === SIDE_PANEL_QUERY) listeners.add(listener) },
+    removeEventListener: (_type: string, listener: () => void) => { listeners.delete(listener) },
+  }))
+  return (wide: boolean) => {
+    viewport.wide = wide
+    for (const listener of [...listeners]) listener()
+  }
+}
 
 /** Lays the app out as on a phone or a desktop, and lets a test resize the window across the two. */
 function stubViewport(phone: boolean) {
@@ -724,6 +741,96 @@ describe('AppShell', () => {
       await userEvent.keyboard('{Escape}')
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Now Playing' })).not.toBeInTheDocument())
       await waitFor(() => expect(toggle).toHaveFocus())
+    })
+  })
+
+  describe('panel beside the page', () => {
+    const panel = (name: string) => screen.queryByRole('complementary', { name })
+    const nowPlaying = () => screen.queryByRole('dialog', { name: 'Now Playing' })
+    const playAmber = async () => {
+      await press('k')
+      await userEvent.type(await searchField(), 'amber')
+      await userEvent.click(await screen.findByRole('option', { name: 'Amber Song · Lune Park' }))
+      await screen.findByRole('button', { name: 'Open Now Playing' })
+    }
+
+    it('opens from the player bar, stays while pages change and is remembered', async () => {
+      stubWide()
+      const { unmount } = await renderShell()
+      expect(panel('Queue')).not.toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
+      expect(await within(panel('Queue')!).findByRole('heading', { name: 'Queue' })).toBeInTheDocument()
+      expect(nowPlaying()).not.toBeInTheDocument()
+      await userEvent.click(within(sidebar()).getByRole('link', { name: 'Library' }))
+      expect(where()).toMatch(/^\/library/)
+      expect(panel('Queue')).toBeInTheDocument()
+
+      unmount()
+      const again = await renderShell()
+      expect(panel('Queue')).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Hide queue' }))
+      expect(panel('Queue')).not.toBeInTheDocument()
+      again.unmount()
+      await renderShell()
+      expect(panel('Queue')).not.toBeInTheDocument()
+    })
+
+    it('switches between queue and lyrics with Q and Y, and closes with the same key', async () => {
+      stubWide()
+      await renderShell()
+      await playAmber()
+      await userEvent.keyboard('q')
+      expect(panel('Queue')).toBeInTheDocument()
+      await userEvent.keyboard('y')
+      expect(panel('Queue')).not.toBeInTheDocument()
+      expect(panel('Lyrics')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Hide lyrics' })).toHaveAttribute('aria-pressed', 'true')
+      await userEvent.keyboard('y')
+      expect(panel('Lyrics')).not.toBeInTheDocument()
+      expect(nowPlaying()).not.toBeInTheDocument()
+    })
+
+    it('closes on Escape only from inside, and gives focus to the player’s button', async () => {
+      stubWide()
+      await renderShell()
+      await userEvent.keyboard('q')
+      const close = await screen.findByRole('button', { name: 'Close queue' })
+      screen.getByRole('main').focus()
+      await userEvent.keyboard('{Escape}')
+      expect(panel('Queue')).toBeInTheDocument()
+      close.focus()
+      await userEvent.keyboard('{Escape}')
+      expect(panel('Queue')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Queue' })).toHaveFocus()
+    })
+
+    it('opens its pane in Now Playing, where the buttons act on Now Playing, and is there after', async () => {
+      stubWide()
+      await renderShell()
+      await userEvent.keyboard('q')
+      const expand = await screen.findByRole('button', { name: 'Open in Now Playing' })
+      await userEvent.click(expand)
+      const dialog = await screen.findByRole('dialog', { name: 'Now Playing' })
+      expect(within(dialog).getByRole('button', { name: 'Hide queue' })).toHaveAttribute('aria-pressed', 'true')
+      await userEvent.keyboard('q')
+      await waitFor(() => expect(nowPlaying()).not.toBeInTheDocument())
+      expect(panel('Queue')).toBeInTheDocument()
+      await waitFor(() => expect(expand).toHaveFocus())
+    })
+
+    it('gives way to Now Playing in a narrow window and comes back in a wide one', async () => {
+      const resize = stubWide()
+      await renderShell()
+      await userEvent.keyboard('q')
+      expect(panel('Queue')).toBeInTheDocument()
+      act(() => resize(false))
+      expect(panel('Queue')).not.toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
+      expect(await screen.findByRole('dialog', { name: 'Now Playing' })).toBeInTheDocument()
+      await userEvent.keyboard('q')
+      await waitFor(() => expect(nowPlaying()).not.toBeInTheDocument())
+      act(() => resize(true))
+      expect(panel('Queue')).toBeInTheDocument()
     })
   })
 

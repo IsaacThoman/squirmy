@@ -50,6 +50,8 @@ type QueueContentProps = {
   shown?: boolean
   /** Before a song's menu goes to its album or artist: Now Playing closes over the page. */
   onNavigate?: () => void
+  /** Buttons at the end of the bar above the queue, where it is a panel of its own beside the page. */
+  actions?: ReactNode
   className?: string
 }
 
@@ -62,6 +64,7 @@ function sameQueueProps(prev: QueueContentProps, next: QueueContentProps): boole
     prev.modes !== next.modes
     || prev.shown !== next.shown
     || prev.onNavigate !== next.onNavigate
+    || prev.actions !== next.actions
     || prev.className !== next.className
     || prev.player.controls !== next.player.controls
   ) return false
@@ -98,7 +101,7 @@ function sameQueueProps(prev: QueueContentProps, next: QueueContentProps): boole
  * or, once a list's heading has scrolled away, that list's heading, so the list scrolls under
  * nothing.
  */
-export const QueueContent = memo(function QueueContent({ player, modes = true, shown = true, onNavigate, className }: QueueContentProps) {
+export const QueueContent = memo(function QueueContent({ player, modes = true, shown = true, onNavigate, actions, className }: QueueContentProps) {
   const { state, controls } = player
   const { retryQueueSummaries } = controls
   const guest = useContext(GuestQueueContext)
@@ -150,7 +153,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
   return (
     <QueueMovesContext value={moves}>
       <div className={cn('flex min-h-0 flex-col', className)}>
-        <div className="queue-toolbar flex h-12 shrink-0 items-center gap-2 border-b border-foreground/10 px-2">
+        <div className={cn('queue-toolbar flex h-12 shrink-0 items-center gap-2 border-b border-foreground/10', actions ? 'pl-4 pr-2' : 'px-2')}>
           {/* The list scrolled to, in the place of "Queue": its heading in the list says the same to a screen reader. */}
           <div className="grid min-w-0 flex-1 [&>*]:col-start-1 [&>*]:row-start-1">
             {promotedAutoplay ? (
@@ -184,10 +187,11 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
                 : <>{state.history.length ? 'History' : 'Previous songs'} <ChevronUp aria-hidden className="size-4" /></>}
             </button>
           )}
+          {actions}
         </div>
         <ScrollArea className="min-h-0 flex-1">
           {/* The queue keeps its own place as the lists above grow (`useQueuePlacement`); the browser's scroll anchoring would move it twice. */}
-          <div data-drop-target="" className="flex flex-col pb-4 [overflow-anchor:none]" {...drop.handlers}>
+          <div data-drop-target="" className={cn('flex flex-col pb-4 [overflow-anchor:none]', actions && 'px-2')} {...drop.handlers}>
             {hasAbove && (
               <div ref={above}>
                 {state.history.length > 0 && (

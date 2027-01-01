@@ -204,10 +204,10 @@ const shots = [
   { name: 'library-playlists', path: '/library?filter=playlists' },
   { name: 'wantlist', path: '/wantlist' },
   { name: 'add-music', path: '/imports' },
-  // The player: Now Playing with its art, queue and lyrics.
+  // The player: the queue beside the page, and Now Playing with its art and lyrics.
   { name: 'queue', path: album, click: 'Queue', wait: 900 },
   { name: 'now-playing', path: '/', click: 'Open Now Playing', wait: 900 },
-  { name: 'now-playing-lyrics', path: '/', click: 'Lyrics', wait: 900 },
+  { name: 'now-playing-lyrics', path: '/', click: 'Lyrics', then: 'Open in Now Playing', wait: 900 },
   // Settings, every section; Appearance in the default and another color theme.
   ...settingsSections.map(section => ({ name: `settings-${section}`, path: `/settings/${section}` })),
   { name: 'settings-appearance-ocean', path: '/settings/appearance', theme: 'ocean' },
