@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { guestCodeColors, guestCodeShape } from '@squirmy/client-core/guest-code';
+import { guestCodeShape } from '@squirmy/client-core/guest-code';
 import type { JamInfo, JamLink } from '@squirmy/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -9,7 +9,7 @@ import { GuestCode } from './GuestCode';
 import { ListenTogetherScreen } from './ListenTogether';
 import { useGuestCode } from './useGuestCode';
 
-const url = 'https://music.example/jam/token';
+const url = 'https://music.example/jam/q7Vf2KxW9bTnR4mZc8LpYd3HsJ6gAe1U';
 const id = '01900000-0000-7000-8000-0000000000a3';
 const mocks = vi.hoisted(() => ({
   playback: { jam: undefined as JamInfo | undefined, canJam: true, detached: false, connection: 'online', actions: { jam: vi.fn() } },
@@ -30,6 +30,7 @@ vi.mock('react-native', () => {
 vi.mock('expo-image', () => ({
   Image: ({ source, accessibilityLabel }: { source: { uri: string }; accessibilityLabel: string }) => <img src={source.uri} alt={accessibilityLabel} />,
 }));
+vi.mock('../../BrandMark', () => ({ BrandMark: () => <span data-testid="squirmy" /> }));
 vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn() }));
 vi.mock('../../inlineFeedback', () => ({ announce: vi.fn() }));
 vi.mock('../../account/AccountProvider', () => ({ useSignedInApi: () => ({ sessions: { jamLink: mocks.jamLink } }) }));
@@ -55,7 +56,7 @@ function wrap(children: ReactNode) {
   return <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>;
 }
 function mount() {
-  render(wrap(<GuestCode id={id} artwork={{ id: 'cover', color: '#cc3344', version: 1 } as never} top={0} offset={0 as never} />));
+  render(wrap(<GuestCode id={id} top={0} offset={0 as never} />));
 }
 function Corner() {
   return <output>{useGuestCode(mocks.playback.jam)[0] ? 'shown' : 'hidden'}</output>;
@@ -63,15 +64,16 @@ function Corner() {
 const corner = () => screen.getByRole('status').textContent;
 const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 
-it('draws the link in the playing cover’s colour, with its words underneath', async () => {
+it('draws a white corner code without a caption', async () => {
   mocks.jamLink.mockResolvedValue({ url });
   mount();
-  const picture = await screen.findByAltText('QR code to join as a guest');
+  const picture = await screen.findByAltText('Scan to add a song');
   const svg = atob(picture.getAttribute('src')!.split('base64,')[1]!);
-  expect(svg).toContain(guestCodeShape(url).path);
-  expect(svg).toContain(guestCodeColors('#cc3344').ink);
-  expect(screen.getByText('Add a song')).toBeTruthy();
-  expect(screen.getByText('Scan with your camera')).toBeTruthy();
+  expect(svg).toContain(guestCodeShape(url, 'Q').path);
+  expect(svg).toContain('fill="#fff"');
+  expect(screen.getByTestId('squirmy')).toBeTruthy();
+  expect(screen.queryByText('Add a song')).toBeNull();
+  expect(screen.queryByText('Scan with your camera')).toBeNull();
 });
 
 it('says so when the link doesn’t load, and asks again by itself', async () => {
@@ -81,7 +83,7 @@ it('says so when the link doesn’t load, and asks again by itself', async () =>
   await act(() => vi.advanceTimersByTimeAsync(100));
   expect(screen.getByText('Couldn’t load the QR code.')).toBeTruthy();
   await act(() => vi.advanceTimersByTimeAsync(10_100));
-  expect(screen.getByAltText('QR code to join as a guest')).toBeTruthy();
+  expect(screen.getByAltText('Scan to add a song')).toBeTruthy();
   expect(screen.queryByText('Couldn’t load the QR code.')).toBeNull();
 });
 
@@ -95,7 +97,9 @@ it('starts a session from its panel and leaves the code off Now Playing until as
 
   mocks.playback.jam = session;
   rerender(screens());
-  expect(await screen.findByAltText('QR code to join as a guest')).toBeTruthy();
+  const panelCode = await screen.findByAltText('QR code to join as a guest');
+  expect(atob(panelCode.getAttribute('src')!.split('base64,')[1]!)).toContain(guestCodeShape(url).path);
+  expect(screen.queryByTestId('squirmy')).toBeNull();
   expect(corner()).toBe('hidden');
   press('Show QR code on Now Playing, Off');
   expect(corner()).toBe('shown');

@@ -13,8 +13,8 @@ const quietZone = 4
 export type GuestCodeShape = { size: number; path: string }
 
 /** The link as one SVG path: modules joined to their neighbours, with the corners rounded where they end. */
-export function guestCodeShape(url: string): GuestCodeShape {
-  const { size, data } = encode(url, { ecc: 'M', border: 0 })
+export function guestCodeShape(url: string, ecc: 'M' | 'Q' = 'M'): GuestCodeShape {
+  const { size, data } = encode(url, { ecc, border: 0 })
   const inFinder = (x: number, y: number) => (y < 7 && (x < 7 || x >= size - 7)) || (y >= size - 7 && x < 7)
   const dark = (x: number, y: number) => Boolean(data[y]?.[x]) && !inFinder(x, y)
   let path = ''
