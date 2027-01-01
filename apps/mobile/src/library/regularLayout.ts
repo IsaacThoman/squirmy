@@ -18,9 +18,11 @@ export const twoColumnWidth = 700;
  * last row is as full as the others (six genres make two rows of three, not four and two).
  */
 export function genreColumns(width: number, fontScale: number, count = 0): number {
-  if (fontScale >= largeTextScale) return 1;
-  if (width < twoColumnWidth) return 2;
-  const fit = Math.max(2, Math.floor((width - gutter * 2 + 12) / 312));
+  const large = fontScale >= largeTextScale;
+  if (width < twoColumnWidth) return large ? 1 : 2;
+  // At accessibility sizes keep the cards about as wide as a full phone row.
+  const target = large ? 400 : 300;
+  const fit = Math.max(2, Math.round((width - gutter * 2 + 12) / (target + 12)));
   if (count <= 0) return fit;
   return Math.max(2, Math.ceil(count / Math.ceil(count / fit)));
 }
@@ -86,8 +88,8 @@ export function songColumns(width: number, count: number, fontScale: number): nu
  * and no more than 62 % of the window), so a face isn't cut to the crown of its head.
  */
 export function heroBannerHeight(width: number, height: number): number {
-  if (width < twoColumnWidth) return Math.round(Math.min(width * 1.12, 480));
-  return Math.round(Math.max(480, Math.min(width * 0.5625, height * 0.62)));
+  const ideal = width < twoColumnWidth ? Math.min(width * 1.12, 480) : Math.max(480, width * 0.5625);
+  return Math.round(Math.min(ideal, height * 0.62));
 }
 
 /**

@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parametricResponseDb, type ExternalAccount } from '@squirmy/client-core';
 import { accountPage } from './AccountPages';
+import { closeSheet } from '../closeSheet';
 import { connectEqualizer, equalizerState, playingEqualizer, saveOutput, setEqualizerProfiles, setOutputPort, storedEqualizer } from '../player/engine/equalizerStore';
 import { chooseEqualizer, defaultEqualizer } from '../player/engine/equalizer';
 import { AudioFormatScreen as IosAudioFormatScreen } from './AudioFormatScreen.ios';
@@ -200,8 +201,11 @@ vi.mock('../SheetUI', () => ({
 vi.mock('../SheetStack', () => ({
   SheetLink: ({ page, title, subtitle, value, cover }: Props) =>
     <button type="button" onClick={() => harness.push(page)}>{cover as ReactNode}{title as string}{subtitle ? ` ${subtitle}` : ''}{value ? ` ${value}` : ''}</button>,
-  SheetPage: ({ title, header, centered, children }: Props) =>
-    <div role="region" aria-label={title as string} data-centered={centered as boolean}>{header as ReactNode}{children}</div>,
+  SheetPage: ({ title, header, centered, children, onClose }: Props) =>
+    <div role="region" aria-label={title as string} data-centered={centered as boolean}>
+      {Boolean(onClose) && <button type="button" onClick={onClose as () => void}>Close</button>}
+      {header as ReactNode}{children}
+    </div>,
   SheetRowLabel: ({ title, subtitle, cover, value }: Props) => <span>{cover as ReactNode}<span>{title as string}</span>
     <span>{subtitle as string}</span><span>{value as string}</span></span>,
   SheetStack: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
@@ -327,6 +331,18 @@ describe('iOS equalizer', () => {
   const apoText = 'Preamp: -6 dB\nFilter 1: ON LSC Fc 105 Hz Gain 5.5 dB Q 0.70';
   beforeEach(() => { vi.clearAllMocks(); });
   afterEach(() => { connectEqualizer(null); });
+
+  it('offers Close when Equalizer opens directly and leaves navigation to Back when pushed', () => {
+    harness.equalizerAvailable = true;
+    const direct = wrap(<IosSettingsSectionScreen section="equalizer" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(closeSheet).toHaveBeenCalledOnce();
+    direct.unmount();
+
+    wrap(accountPage('settings/equalizer'));
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+    expect(screen.getByText('New Profile')).toBeTruthy();
+  });
 
   it('plots the selected parametric profile in the overview, its thumbnail and the device editor', () => {
     connectEqualizer('studio');

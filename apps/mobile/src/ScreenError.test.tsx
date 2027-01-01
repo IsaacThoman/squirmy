@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '../test/render';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { TabWindowInsets } from './library/contentWidth';
 import { canGoBackInStack, PageError } from './ScreenError';
 
 const backMock = vi.fn();
@@ -19,8 +20,9 @@ vi.mock('expo-router/react-navigation', () => ({
 }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios', isTV: false },
+  useWindowDimensions: () => ({ width: 466 }),
   StyleSheet: { create: <T,>(styles: T) => styles },
-  View: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+  View: ({ children, style }: { children?: React.ReactNode; style: unknown[] }) => <div style={Object.assign({}, ...style)}>{children}</div>,
 }));
 vi.mock('./closeSheet', () => ({ closeSheet: vi.fn() }));
 vi.mock('./library/AlbumButtons', () => ({
@@ -50,6 +52,7 @@ describe('canGoBackInStack', () => {
 });
 
 describe('PageError', () => {
+  afterEach(cleanup);
   beforeEach(() => {
     backMock.mockReset();
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -63,10 +66,13 @@ describe('PageError', () => {
     expect(screen.getByText('This page hit an error. Try again.')).toBeTruthy();
   });
 
-  it('shows a working Back button on a pushed stack route', () => {
+  it('keeps Back reachable beside the system controls on a pushed stack route', () => {
     state.routeKey = 'album-1';
     state.routes = [{ key: 'search-index' }, { key: 'album-1' }];
-    render(<PageError error={new Error('boom')} retry={async () => undefined} />);
+    const { container } = render(<TabWindowInsets value={{ top: 0, left: 84, right: 0, bottom: 34 }}>
+      <PageError error={new Error('boom')} retry={async () => undefined} />
+    </TabWindowInsets>);
+    expect(container.firstElementChild).toHaveProperty('style.marginLeft', '84px');
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     expect(backMock).toHaveBeenCalledTimes(1);
     expect(screen.getByText('This page hit an error. Try again, or go back.')).toBeTruthy();

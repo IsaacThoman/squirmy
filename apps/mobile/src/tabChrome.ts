@@ -1,11 +1,11 @@
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
-import { createContext, useContext } from 'react';
+import { useContext } from 'react';
 import { Dimensions, Platform, useWindowDimensions } from 'react-native';
-import { initialWindowMetrics, useSafeAreaInsets, type EdgeInsets } from 'react-native-safe-area-context';
+import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { TabWindowInsets } from './library/contentWidth';
 import { floatingMiniPlayer, navigationBar } from './material/tokens';
 
-/** The live window insets, before the native tabs add their own safe area. */
-export const TabWindowInsets = createContext<EdgeInsets | null>(null);
+export { TabWindowInsets };
 
 /** Whether the tabs are the system's floating glass bar, with the mini-player as its accessory. */
 export function usesNativeTabs(): boolean {
@@ -45,7 +45,9 @@ export function useTabChrome(): { contentInset: number } {
   // A wide iPad window has top tabs and only the mini-player at the bottom. When the
   // window narrows, the top safe area drops and the tabs move below the mini-player.
   const topTabs = Platform.OS === 'ios' && Platform.isPad && insets.top - windowInsets.top >= navButtonHeight;
-  const chromeHeight = topTabs ? nativeAccessoryHeight : nativeBottomTabsHeight;
+  // With tabs down the side, only the mini-player covers the foot of the list.
+  const sideTabs = windowInsets.left > 0 || windowInsets.right > 0;
+  const chromeHeight = topTabs || sideTabs ? nativeAccessoryHeight : nativeBottomTabsHeight;
   return { contentInset: windowInsets.bottom + chromeHeight + clearance };
 }
 

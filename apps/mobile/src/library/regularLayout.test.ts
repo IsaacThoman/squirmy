@@ -54,6 +54,10 @@ describe('song columns', () => {
 });
 
 describe('artist banner', () => {
+  it.each([[466, 678], [951, 669]])('leaves the artist details visible on a short %i × %i window', (width, height) => {
+    expect(heroBannerHeight(width, height)).toBe(Math.round(height * 0.62));
+  });
+
   it('keeps the phone banner as it was', () => {
     expect(phones.map(width => heroBannerHeight(width, 874))).toEqual([420, 450, 480]);
     expect(heroFocus(402, 450)).toBe(30);
@@ -73,11 +77,16 @@ describe('genre columns', () => {
   it('keeps a phone’s two, and one at accessibility sizes', () => {
     for (const width of [375, 402, 440]) expect(genreColumns(width, 1)).toBe(2);
     expect(genreColumns(402, 1.6)).toBe(1);
-    expect(genreColumns(1376, 2)).toBe(1);
+  });
+
+  it('fits phone-width cards at accessibility sizes on a wide screen', () => {
+    expect(genreColumns(867, 1.786, 6)).toBe(2);
+    expect(genreColumns(1376, 2, 6)).toBe(3);
   });
 
   it('fits more in a wide window', () => {
     expect(genreColumns(744, 1)).toBe(2);
+    expect(genreColumns(951, 1, 6)).toBe(3);
     expect(genreColumns(1032, 1)).toBe(3);
     expect(genreColumns(1376, 1)).toBe(4);
   });

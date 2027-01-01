@@ -12,7 +12,7 @@ import { useCollectionActions } from './collectionActions';
 import { gutter, railTileSize, useCollectionDim } from './shared';
 import type { SongListPageProps, SongPageRail } from './SongListPage';
 import { useSongListView } from './useSongListView';
-import { useContentWidth } from './contentWidth';
+import { useBrowseFrame } from './contentWidth';
 import { wideRailTile } from './regularLayout';
 
 export { shortListSeparatorEnd } from './songListItems';
@@ -42,7 +42,7 @@ export function SongListPage({ sections, header, footer, rails, after, onOpen, e
   const collectionDim = useCollectionDim();
   const markOf = useCollectionMarks();
   const { fontScale } = useWindowDimensions();
-  const width = useContentWidth();
+  const { width, margins } = useBrowseFrame();
 
   const dimmedRails = useMemo(() => rails?.map(rail => ({
     ...rail,
@@ -90,7 +90,7 @@ export function SongListPage({ sections, header, footer, rails, after, onOpen, e
     onBrowseMenuRequest: builtRails ? browse.onMenuRequest : undefined,
   });
   if (!NativeList || !Slot) return null;
-  return <View style={styles.page}>
+  return <View style={[styles.page, margins]}>
     <NativeList style={styles.page} {...view.listProps}>
       <Slot name="header" style={styles.slot}>{header}</Slot>
       {sections.map(section => section.heading

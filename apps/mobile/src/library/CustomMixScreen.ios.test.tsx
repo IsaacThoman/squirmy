@@ -3,12 +3,13 @@ import { Children, isValidElement, useEffect, useState, type ReactNode } from 'r
 import type { TrackSummary } from '@squirmy/contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, within } from '../../test/render';
+import * as Native from 'react-native';
 import { buildTitle, CustomMixForm } from './CustomMixScreen.ios';
 import { draftFromSeeds, draftFromTemplate, type MixDraft } from './customMix';
 
 type AlertButton = { text: string; onPress?: () => void };
 type Props = { children?: ReactNode; [key: string]: unknown };
-type Modifier = { a11y?: string; tag?: string | number; selected?: boolean; disabled?: boolean; height?: number; hitShape?: boolean; separator?: number };
+type Modifier = { a11y?: string; tag?: string | number; selected?: boolean; disabled?: boolean; height?: number; width?: number; hitShape?: boolean; separator?: number };
 
 const harness = {
   preventRemoveCallback: null as ((args: { repeat: () => void }) => void) | null,
@@ -78,6 +79,7 @@ vi.mock('@expo/ui/swift-ui', () => {
   const mods = (props: Props) => (props.modifiers as Modifier[] | undefined) ?? [];
   const a11y = (props: Props) => mods(props).find(item => item.a11y)?.a11y;
   const Pass = (props: Props) => <div aria-label={a11y(props)}
+    data-hit-width={mods(props).some(item => item.hitShape) ? mods(props).find(item => item.width)?.width : undefined}
     data-hit-height={mods(props).some(item => item.hitShape) ? mods(props).find(item => item.height)?.height : undefined}
     data-separator={mods(props).find(item => item.separator !== undefined)?.separator}>{props.children}</div>;
   return {
@@ -120,7 +122,7 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => {
     accessibilityAddTraits: (traits: string[]) => ({ selected: traits.includes('isSelected') }),
     accessibilityHidden: mod, accessibilityLabel: (a11y: string) => ({ a11y }), background: mod, disabled: (disabled?: boolean) => ({ disabled }),
     alignmentGuide: (guide: string, value: number) => guide === 'listRowSeparatorLeading' ? { separator: value } : {},
-    frame: (size: { height?: number; minHeight?: number }) => ({ height: size.height ?? size.minHeight }),
+    frame: (size: { width?: number; height?: number; minHeight?: number }) => ({ width: size.width, height: size.height ?? size.minHeight }),
     fixedSize: mod, font: mod, foregroundStyle: mod, keyboardType: mod, lineLimit: mod, listRowBackground: mod, listRowInsets: mod, listSectionMargins: mod, menuIndicator: mod,
     strokeBorder: mod,
     minimumScaleFactor: mod, monospacedDigit: mod, multilineTextAlignment: mod, padding: mod, pickerStyle: mod, tag: (tag: string | number) => ({ tag }),
@@ -374,6 +376,31 @@ describe('Pushed pages', () => {
     expect(harness.editor.setFilters).toHaveBeenLastCalledWith({ losslessOnly: true });
     fireEvent.click(within(page).getByRole('checkbox', { name: 'Keep Out of My Taste' }));
     expect(harness.editor.set).toHaveBeenLastCalledWith({ excludeFromTaste: true });
+  });
+
+  it('keeps all seven weekdays tappable when the window narrows or text grows', () => {
+    harness.editor = makeEditor(seedDraft());
+    harness.pages = ['schedule'];
+    const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    const form = () => <CustomMixForm template="blank" onClose={vi.fn()} onSaved={vi.fn()} />;
+    const view = render(form());
+    for (const day of days) {
+      const label = screen.getByRole('button', { name: day }).firstElementChild;
+      expect(Number(label?.getAttribute('data-hit-width'))).toBeGreaterThanOrEqual(44);
+      expect(Number(label?.getAttribute('data-hit-height'))).toBeGreaterThanOrEqual(44);
+    }
+    const dimensions = vi.spyOn(Native, 'useWindowDimensions');
+    try {
+      for (const [width, fontScale] of [[320, 1], [951, 1.786]] as const) {
+        dimensions.mockReturnValue({ width, height: 669, scale: 3, fontScale });
+        view.rerender(form());
+        for (const day of days) expect(screen.getByRole('checkbox', { name: day })).toBeTruthy();
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Sunday' }));
+        expect(harness.editor.toggleWeekday).toHaveBeenLastCalledWith(0);
+      }
+    } finally {
+      dimensions.mockRestore();
+    }
   });
 
   it('sets the refresh, its days and the song count', () => {

@@ -9,7 +9,7 @@ describe('recentGrid', () => {
   });
 
   it('keeps whole-point covers flush with both gutters across window and text sizes', () => {
-    for (const width of [320, 375, 390, 402, 430, 744, 834, 1024, 1032, 1376]) {
+    for (const width of [320, 375, 382, 390, 402, 430, 744, 834, 867, 1024, 1032, 1376]) {
       for (const scale of [1, 1.353]) {
         const { columns, size, gap } = recentGrid(width, scale);
         expect(Number.isInteger(size)).toBe(true);
@@ -17,6 +17,12 @@ describe('recentGrid', () => {
         expect(columns * size + (columns - 1) * gap).toBeCloseTo(width - gutter * 2);
       }
     }
+  });
+
+  it('fits more large-text tiles after unfolding without squeezing them into a standard-size row', () => {
+    expect(recentGrid(382, 1.786)).toMatchObject({ columns: 2, limit: 4 });
+    expect(recentGrid(867, 1.786)).toMatchObject({ columns: 4, size: 196, limit: 8 });
+    expect(recentGrid(1032, 1.353)).toMatchObject({ columns: 5, limit: 5 });
   });
 
   it('shows two wider columns from xxxLarge, so titles wrap', () => {
