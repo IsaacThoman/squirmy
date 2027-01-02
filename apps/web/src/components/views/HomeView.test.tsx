@@ -29,6 +29,7 @@ describe('personal home', () => {
   it('jumps back into albums, mixes, playlists and Liked Songs, each with its own card', async () => {
     renderHome(personalHome)
     const rail = await screen.findByRole('region', { name: 'Jump back in' })
+    expect(within(rail).getByText('Mira Vale')).toHaveClass('sr-only')
     const links = within(rail).getAllByRole('link')
     expect(links.map(link => [link.textContent, link.getAttribute('href')])).toEqual([
       ['Blue Hour', `/album/${album('blue-hour').id}`],

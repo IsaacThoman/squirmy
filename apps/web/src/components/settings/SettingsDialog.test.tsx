@@ -508,6 +508,15 @@ describe('SettingsDialog', () => {
       expect(saved()).toMatchObject({ mode: 'dark', theme: 'ember' })
     })
 
+    it('saves a slower animation speed and restores normal motion', async () => {
+      renderSettings({ section: 'appearance' })
+      const speeds = within(screen.getByRole('group', { name: 'Animation speed' }))
+      await userEvent.click(speeds.getByText('0.25×'))
+      expect(saved()).toMatchObject({ animationSpeed: 0.25 })
+      await userEvent.click(speeds.getByText('1×'))
+      expect(saved()).not.toHaveProperty('animationSpeed')
+    })
+
     it('toggles solid backgrounds', async () => {
       renderSettings({ section: 'appearance' })
       const override = screen.getByRole('switch', { name: 'Use solid backgrounds' })

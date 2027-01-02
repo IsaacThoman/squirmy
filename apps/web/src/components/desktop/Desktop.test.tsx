@@ -98,6 +98,7 @@ describe('DesktopTitleBar', () => {
     const heading = await screen.findByRole('heading', { name: 'Listen now' })
     const pane = () => heading.closest('[data-titlebar-header]')
     expect(pane()).toHaveAttribute('data-titlebar-header', 'drag')
+    expect(pane()!.firstElementChild).toHaveClass('desktop-drag', 'pointer-events-none')
     await act(async () => command.send('toggle-sidebar'))
     expect(pane()).toBeNull()
     await act(async () => command.send('toggle-sidebar'))

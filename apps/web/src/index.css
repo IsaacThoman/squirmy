@@ -312,9 +312,21 @@ html[data-desktop="true"][data-desktop-fullscreen="true"][data-desktop-window="m
   --desktop-left: 0px;
   --desktop-right: 0px;
 }
+/* Keep app labels out of text selections and ordinary links out of native drags.
+   Tracks and collections explicitly opt in to dragging. */
+:is([data-shell-frame], .now-playing-slide) {
+  -webkit-user-select: none;
+  user-select: none;
+  & :is(input, textarea, [contenteditable="true"], pre, code, .select-text) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  & :is(a, img):not([draggable="true"]) { -webkit-user-drag: none; }
+}
+
 /* In a wide Mac window the page header shares the title bar with the traffic lights.
    The controls below opt out of dragging, including links inside a scrolling tab row. */
-html[data-desktop="true"] [data-titlebar-header="drag"] [data-page-header].sticky,
+html[data-desktop="true"] [data-titlebar-header="drag"] [data-page-header],
 html[data-desktop="true"] .desktop-drag {
   -webkit-app-region: drag;
   user-select: none;
@@ -373,6 +385,12 @@ html[data-desktop="true"] .dialog-centered {
   max-height: min(34rem, calc(100dvh - var(--palette-top) - 1rem));
 }
 html[data-desktop="true"] :is([data-desktop-titlebar], .desktop-drag) { user-select: none; }
+@media (width >= 768px) {
+  html[data-desktop-os="darwin"][data-desktop-window="main"]:not([data-desktop-fullscreen="true"]) {
+    & .now-playing-slide { padding-top: env(safe-area-inset-top); }
+    & .now-playing-toolbar { padding-left: calc(var(--desktop-left) + 12px); }
+  }
+}
 /* In a wide Windows window the page and Now Playing start at the top too, beside the caption
    buttons: controls keep out of that corner, and what scrolls through it fades away. */
 @media (width >= 768px) {

@@ -152,9 +152,6 @@ function Card({ compact, to, title, subtitle, art, onPlay, want, dimmed, unavail
   return (
     <div
       {...rowProps}
-      // The card is a link, which the browser lets be dragged; this adds what the app's drop targets read.
-      onDragStart={drag && (event => startCollectionDrag(event, drag))}
-      onDragEnd={drag && endTrackDrag}
       className={cn(
         'group/card relative flex min-w-0',
         hasMenu && '[-webkit-touch-callout:none]',
@@ -172,6 +169,9 @@ function Card({ compact, to, title, subtitle, art, onPlay, want, dimmed, unavail
       <div className={compact ? 'min-w-0 flex-1' : 'contents'}>
         <div className={cn('flex w-full min-w-0 items-center gap-1', !compact && 'mt-2')}>
           <Link
+            draggable={Boolean(drag)}
+            onDragStart={drag && (event => startCollectionDrag(event, drag))}
+            onDragEnd={drag && endTrackDrag}
             to={to}
             title={title}
             {...prefetch}
@@ -194,7 +194,7 @@ function Card({ compact, to, title, subtitle, art, onPlay, want, dimmed, unavail
           * Words, not a target: a press on them belongs to the card's link (its pseudo-element
           * covers the card). Faded, the line is a layer of its own and would take the press.
           */}
-        <div className={cn('pointer-events-none w-full truncate text-xs text-muted-foreground', compact && !unavailable && '@max-[15rem]/tile:sr-only', dimmed && 'opacity-70')}>{pin?.pinned && <PinnedMark />}{Boolean(unavailable) && <UnavailableNote label={unavailableLabel} />}{subtitle}</div>
+        <div className={cn('pointer-events-none w-full truncate text-xs text-muted-foreground', compact && !unavailable && 'sr-only', dimmed && 'opacity-70')}>{pin?.pinned && <PinnedMark />}{Boolean(unavailable) && <UnavailableNote label={unavailableLabel} />}{(!compact || !unavailable) && subtitle}</div>
       </div>
       {compact && hasMenu && trigger(title, cn('z-10 hidden size-8 @min-[15rem]/tile:inline-flex', menuRevealed))}
       {renderCardMenu(own, pin, menuProps)}
