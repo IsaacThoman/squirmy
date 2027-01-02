@@ -99,14 +99,25 @@ describe('owned music enrichment', () => {
     expect((await albumRow(owned.albumId)).enrichedAt).not.toBeNull()
   })
 
-  it('replaces small art with the Cover Art Archive front, stored', async () => {
+  it('prefers the release-group front over a physical pressing cover, and uses a digital release cover first', async () => {
     const small = await imageAsset(300)
+    await db.update(releases).set({ format: 'CD' }).where(eq(releases.id, owned.releaseId))
     await db.update(albums).set({ artworkAssetId: small.id, enrichedAt: null }).where(eq(albums.id, owned.albumId))
     await enrichAlbum(owned.albumId)
 
-    const [cover] = await db.select().from(assets).where(eq(assets.id, (await albumRow(owned.albumId)).artworkAssetId!))
-    expect(cover).toMatchObject({ kind: 'cover', status: 'ready', width: 700, height: 700, remoteUrl: null })
-    expect(cover!.source).toMatch(/^https:\/\/coverartarchive\.org\/release\/52709206/)
+    const [groupCover] = await db.select().from(assets).where(eq(assets.id, (await albumRow(owned.albumId)).artworkAssetId!))
+    expect(groupCover).toMatchObject({ kind: 'cover', status: 'ready', width: 700, height: 700, remoteUrl: null })
+    expect(groupCover!.source).toMatch(/^https:\/\/coverartarchive\.org\/release\/30702389/)
+
+    // A Digital Media canonical release takes its own Cover Art Archive front first.
+    await db.update(releases).set({ format: 'Digital Media' }).where(eq(releases.id, owned.releaseId))
+    await db.update(albums).set({ artworkAssetId: small.id, enrichedAt: null }).where(eq(albums.id, owned.albumId))
+    await enrichAlbum(owned.albumId)
+
+    const [digitalCover] = await db.select().from(assets).where(eq(assets.id, (await albumRow(owned.albumId)).artworkAssetId!))
+    expect(digitalCover).toMatchObject({ kind: 'cover', status: 'ready', width: 700, height: 700, remoteUrl: null })
+    expect(digitalCover!.source).toMatch(/^https:\/\/coverartarchive\.org\/release\/52709206/)
+    await db.update(releases).set({ format: null }).where(eq(releases.id, owned.releaseId))
   })
 
   it('fetches lyrics on demand, stores a marker when there are none, and leaves local lyrics alone', async () => {

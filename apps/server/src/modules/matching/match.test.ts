@@ -15,7 +15,7 @@ import { createLibraryRoot, createUser } from '../../test/factories.js'
 import { useHttpFixtures } from '../../test/http.js'
 import { demoAlbums, ingestAlbum, ingestLoose, type DemoAlbum } from '../../test/matching.js'
 import { matchingModule } from './index.js'
-import { matchGroup, sweep } from './match.js'
+import { matchGroup, preselect, sweep } from './match.js'
 import { queueNewlyPossibleMatching, retryWithFingerprints } from './retry.js'
 
 const okComputerGroup = 'b1392450-e666-3926-a536-22c65f834433'
@@ -481,5 +481,24 @@ describe('matching.match-album', () => {
     await drainJobs()
     const pending = await db.select().from(mediaFiles).where(and(eq(mediaFiles.rootId, sweepRoot), eq(mediaFiles.matchStatus, 'pending')))
     expect(pending).toEqual([])
+  })
+
+  it('preselects Digital Media ahead of CD on a same-day tie even when CD appears first', () => {
+    const group = {
+      mbid: 'b8ee5ccf-81d3-41c8-a9ca-2a7273d06b40', title: 'The Provocateur', type: 'ep' as const,
+      primaryType: 'EP', secondaryTypes: [], disambiguation: '', artistCredit: [], artistName: 'ADÉLA',
+      date: '2025-08-22', year: 2025,
+    }
+    const base = {
+      title: 'The Provocateur', status: 'official', country: 'US', barcode: null, disambiguation: '',
+      artistCredit: [], artistName: 'ADÉLA', date: '2025-08-22', year: 2025, labels: [], trackCount: 7, score: 100, releaseGroup: group,
+    }
+    const cd = { ...base, mbid: '1bbc206f-8187-429a-a1d5-e90923eae5aa', media: [{ format: 'CD', trackCount: 7 }] }
+    const digital = { ...base, mbid: '2949a37d-7824-46d6-ae09-c156ee3bd063', media: [{ format: 'Digital Media', trackCount: 7 }] }
+    const evidence = {
+      mode: 'album' as const, artist: 'ADÉLA', album: 'The Provocateur', year: 2025,
+      files: Array.from({ length: 7 }, (_, i) => ({ id: `f-${i}`, title: `Track ${i + 1}`, artist: 'ADÉLA', disc: 1, track: i + 1, durationMs: 180_000, recordingMbids: [] })),
+    }
+    expect(preselect([cd, digital], evidence)).toEqual([digital.mbid])
   })
 })
