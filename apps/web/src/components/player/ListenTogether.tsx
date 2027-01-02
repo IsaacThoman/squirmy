@@ -111,7 +111,7 @@ function RunningJam({ player, jam, onDone }: { player: Player; jam: JamInfo; onD
       )}
       <section aria-label="People in this session" className="shrink-0 border-t pt-3">
         <h3 aria-live="polite" className="mb-2 text-xs font-medium text-muted-foreground">{guests === 0 ? 'Waiting for guests' : `${guests} ${guests === 1 ? 'guest' : 'guests'}`}</h3>
-        <ul className="max-h-44 overflow-y-auto">
+        <ul>
           {jam.members.map(member => (
             <li key={member.userId} className="flex min-h-11 items-center gap-3 px-1">
               <MemberAvatar name={member.name} />

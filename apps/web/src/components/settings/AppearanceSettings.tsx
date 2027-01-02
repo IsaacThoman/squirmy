@@ -2,7 +2,7 @@ import { Check, Monitor, Moon, Rows3, Rows4, Sun } from 'lucide-react'
 import { useId } from 'react'
 import { Row } from '@/components/ui/section'
 import { Switch } from '@/components/ui/switch'
-import { setAppearanceMode, setColorTheme, setOverrideBackdrop, useAppearance, type AppearanceMode } from '@/lib/appearance'
+import { animationSpeeds, setAnimationSpeed, setAppearanceMode, setColorTheme, setOverrideBackdrop, useAppearance, type AppearanceMode } from '@/lib/appearance'
 import { COLOR_THEMES, resolvePalette, type ColorTheme, type ThemeAppearance } from '@/lib/color-themes'
 import { setDensity, useDensitySetting, type Density } from '@/lib/density'
 import { localStorageLocation } from '@/lib/device'
@@ -31,6 +31,7 @@ export function AppearanceSettings() {
   const appearance = useAppearance()
   const modeLabel = useId()
   const themeLabel = useId()
+  const speedLabel = useId()
   const densityLabel = useId()
   const overrideId = useId()
   const density = useDensitySetting()
@@ -88,6 +89,16 @@ export function AppearanceSettings() {
           })}
         </div>
       </div>
+      <Row label={<span id={speedLabel}>Animation speed</span>} description="Slow down interface animations to inspect transitions.">
+        <div role="group" aria-labelledby={speedLabel} className="flex w-full rounded-lg border p-0.5 @xl:w-auto">
+          {animationSpeeds.map(speed => (
+            <button key={speed} type="button" aria-pressed={(appearance.animationSpeed ?? 1) === speed}
+              onClick={() => setAnimationSpeed(speed)} className={segment((appearance.animationSpeed ?? 1) === speed)}>
+              {speed}×
+            </button>
+          ))}
+        </div>
+      </Row>
       <Row
         htmlFor={overrideId}
         label="Use solid backgrounds"

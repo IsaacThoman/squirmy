@@ -92,6 +92,8 @@ Open **Devices → Listen together → Start listening together** to invite othe
 
 **Settings** also holds browser-local **Appearance** options (theme mode, display density, color theme, and **Use solid backgrounds**), [scrobbling](../server/integrations.md) and **Share listening activity** (for the sidebar's **Listening now**), [Share links](./sharing.md), [Subsonic app passwords](../server/subsonic.md), [webhooks and API tokens](../server/integrations.md), and the **Admin panel**.
 
+Choose **Settings → Appearance → Animation speed** to slow down interface transitions on this device. Choose **1×** to restore normal speed. This leaves music playback and your system’s reduced-motion preference unchanged.
+
 Turn on **Settings → Appearance → Use solid backgrounds** to use your theme's background on collection pages and in Now Playing when the visualizer is off.
 
 ## Importing and exporting listening history
