@@ -30,12 +30,17 @@
  * 10. Albums only Deezer knows, typed an album, of artists with soundtracks, are read from
  *    Deezer once: one it files under Films/Games is a soundtrack (`retypeDeezerSoundtracks`),
  *    a bounded number per run. Titles that say so were retyped by migration 0023.
+ * 11. Unlocked albums whose stored cover came from a physical pressing on the Cover Art
+ *    Archive (often a user photo or scan of a CD jewel case) are replaced in place with a
+ *    clean digital release, release-group, or Deezer cover when one exists
+ *    (`repairPhysicalCovers`), a bounded number per run.
  */
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import { albums } from '../../database/schema.js'
+import { albums, assets } from '../../database/schema.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { creditKey, matchKey } from '../../lib/text.js'
+import { canonicalRelease } from '../catalog/availability.js'
 import { deezer } from '../metadata/index.js'
 import { decodeEntities } from '../metadata/deezer.js'
 import { repairAlbumTracks } from './album-tracks.js'
@@ -44,6 +49,7 @@ import { foldArtistCopies } from './artist-copies.js'
 import { linkDeezerAlbum } from './deezer-rows.js'
 import { mergeDuplicateEditions, restoreStandardEditions, splitMergedEditions } from './editions.js'
 import { unlinkContradictedBridges } from './namesakes.js'
+import { replacePhysicalCover } from './owned.js'
 import { foldTagBuiltArtists, queueAllSuspectedBridges, reconcileAllArtists, reconcileArtistAlbums } from './reconcile.js'
 import { attempt } from './rows.js'
 
@@ -56,6 +62,8 @@ const explicitBatch = 200
 const imageBatch = 100
 /** Deezer-only albums read per run to tell a soundtrack by its genre. */
 const soundtrackBatch = 100
+/** Albums whose stored cover came from a physical CAA release, checked per run. */
+const coverRepairBatch = 100
 
 export type RepairReport = {
   editions: number; standardEditions: number; duplicateEditions: number; unlinked: number; artistCopies: number; merged: number; bridgedStubs: number; tagArtists: number; decoded: number; years: number; explicitAlbums: number
@@ -64,6 +72,8 @@ export type RepairReport = {
   soundtrackChecks: number; soundtracks: number
   /** Albums that listed a song twice, and the rows merged on them. */
   twinAlbums: number; twinsMerged: number
+  /** Albums with a stored cover from a physical CAA release checked, and how many got a cleaner cover. */
+  coverChecks: number; coversReplaced: number
 }
 
 export async function repairReleases(): Promise<RepairReport> {
@@ -84,7 +94,8 @@ export async function repairReleases(): Promise<RepairReport> {
   const twins = await repairAlbumTracks({ deezerEnabled })
   const twinCounts = { twinAlbums: twins.albums, twinsMerged: twins.merged }
   const imageArtists = settings.musicBrainzEnabled ? await repairImages() : 0
-  if (!deezerEnabled) return { editions, standardEditions, duplicateEditions, unlinked, artistCopies, merged, bridgedStubs, tagArtists, decoded, years, explicitAlbums: 0, topTrackArtists: 0, rankedArtists: 0, imageArtists, soundtrackChecks: 0, soundtracks: 0, ...twinCounts }
+  const coverCounts = await repairPhysicalCovers()
+  if (!deezerEnabled) return { editions, standardEditions, duplicateEditions, unlinked, artistCopies, merged, bridgedStubs, tagArtists, decoded, years, explicitAlbums: 0, topTrackArtists: 0, rankedArtists: 0, imageArtists, soundtrackChecks: 0, soundtracks: 0, ...twinCounts, ...coverCounts }
   const explicitAlbums = await backfillExplicit()
   const soundtrackCounts = await retypeDeezerSoundtracks()
   // Popular Deezer tracks on no release and without an album: the artist page showed them with no artwork.
@@ -108,7 +119,7 @@ export async function repairReleases(): Promise<RepairReport> {
       and exists (select 1 from external_ids e where e.provider = 'deezer' and e.entity_type = 'artist' and e.entity_id = a.id)
     order by md5(a.id::text || current_date::text) limit ${topTrackBatch}`)
   for (const artist of unranked) await refreshTopTracks(artist.id)
-  return { editions, standardEditions, duplicateEditions, unlinked, artistCopies, merged, bridgedStubs, tagArtists, decoded, years, explicitAlbums, topTrackArtists: artists.length, rankedArtists: unranked.length, imageArtists, ...soundtrackCounts, ...twinCounts }
+  return { editions, standardEditions, duplicateEditions, unlinked, artistCopies, merged, bridgedStubs, tagArtists, decoded, years, explicitAlbums, topTrackArtists: artists.length, rankedArtists: unranked.length, imageArtists, ...soundtrackCounts, ...twinCounts, ...coverCounts }
 }
 
 /**
@@ -221,7 +232,7 @@ export async function backfillExplicit(): Promise<number> {
   return rows.length
 }
 
-/** Step 8: pictures not chosen from the artist's MusicBrainz profile. */
+/** Step 9: pictures not chosen from the artist's MusicBrainz profile. */
 async function repairImages(): Promise<number> {
   const rows = await db.execute<{ id: string }>(sql`
     select a.id from artists a left join assets s on s.id = a.image_asset_id
@@ -231,4 +242,68 @@ async function repairImages(): Promise<number> {
     order by md5(a.id::text || current_date::text) limit ${imageBatch}`)
   for (const row of rows) await repickArtistImage(row.id)
   return rows.length
+}
+
+/**
+ * Step 11: unlocked albums whose stored cover came from a physical pressing on the Cover
+ * Art Archive (before `ownedCover` put digital and release-group art ahead of physical
+ * releases, or before migration 0054 switched the album's edition to Digital Media).
+ * Replaces the cover in place when a clean digital release, release-group, or Deezer
+ * cover exists, and stamps `assets.checked_at` when none does so it is left alone for
+ * 30 days.
+ */
+export async function repairPhysicalCovers(): Promise<{ coverChecks: number; coversReplaced: number }> {
+  const settings = await getServerSettings()
+  if (!settings.coverArtArchiveEnabled && !settings.deezerEnabled) return { coverChecks: 0, coversReplaced: 0 }
+  const rows = await db.execute<{
+    albumId: string
+    assetId: string
+    groupMbid: string | null
+    releaseMbid: string | null
+    releaseFormat: string | null
+    deezerId: string | null
+  }>(sql`
+    select a.id as "albumId", a.artwork_asset_id as "assetId", a.mbid as "groupMbid",
+      rl.mbid as "releaseMbid", rl.format as "releaseFormat",
+      (select min(e.external_id) from external_ids e
+        where e.provider = 'deezer' and e.entity_type = 'album' and e.entity_id = a.id) as "deezerId"
+    from albums a
+    join assets s on s.id = a.artwork_asset_id
+    left join releases rl on rl.id = ${canonicalRelease('a')}
+    where a.merged_into_id is null
+      and not a.artwork_locked
+      and s.kind = 'cover'
+      and s.status = 'ready'
+      and (s.checked_at is null or s.checked_at < now() - interval '30 days')
+      and exists (
+        select 1 from releases src
+        where src.album_id = a.id
+          and src.mbid is not null
+          and (src.format is null or src.format !~* '^([0-9]+×)?digital media$')
+          and (lower(s.source) like 'https://coverartarchive.org/release/' || src.mbid::text || '/%'
+            or lower(s.source) like 'http://coverartarchive.org/release/' || src.mbid::text || '/%')
+      )
+      and (a.mbid is not null
+        or exists (select 1 from external_ids e where e.provider = 'deezer' and e.entity_type = 'album' and e.entity_id = a.id))
+    order by md5(a.id::text || current_date::text)
+    limit ${coverRepairBatch}`)
+  let coversReplaced = 0
+  for (const row of rows) {
+    let replaced = false
+    const ok = await attempt('physical cover repair', async () => {
+      const dz = row.deezerId && settings.deezerEnabled ? await deezer.getAlbum(Number(row.deezerId)) : null
+      replaced = await replacePhysicalCover(row.albumId, row.assetId, {
+        releaseMbid: row.releaseMbid,
+        releaseFormat: row.releaseFormat,
+        groupMbid: row.groupMbid,
+        deezerCover: dz?.coverUrl ?? null,
+      })
+    })
+    if (replaced) {
+      coversReplaced += 1
+    } else if (ok) {
+      await db.update(assets).set({ checkedAt: new Date() }).where(eq(assets.id, row.assetId))
+    }
+  }
+  return { coverChecks: rows.length, coversReplaced }
 }

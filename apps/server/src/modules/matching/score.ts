@@ -510,6 +510,9 @@ export type ScoredRelease = { release: MbRelease; evaluation: Evaluation }
 /** Formats files are most often ripped or bought from. */
 export const preferredFormat = /^(cd|digital media)$/i
 
+/** Digital releases: preferred over CDs on a same-day tie so editions match stores and clean covers. */
+export const digitalFormat = /^digital media$/i
+
 /** Sorts earlier dates first, and a full date before a bare year or month within it. */
 export function dateOrder(date: string | null): string {
   return date ? `${date}-99-99`.slice(0, 10) : '9999'
@@ -517,15 +520,16 @@ export function dateOrder(date: string | null): string {
 
 /**
  * Best first. Near-equal scores (many pressings share a track list) fall back to official
- * releases, CDs and digital releases, the earliest date, then the MBID so the order is
- * stable.
+ * releases, CDs and digital releases, the earliest date, a digital release over a CD out
+ * the same day, then the MBID so the order is stable.
  */
 export function rank<T extends ScoredRelease>(candidates: T[]): T[] {
   const key = ({ release, evaluation }: T) => [
     -Math.round(evaluation.score * 1000),
     release.status === 'official' ? 0 : 1,
-    release.media.every((medium) => preferredFormat.test(medium.format ?? '')) ? 0 : 1,
+    release.media.length > 0 && release.media.every((medium) => preferredFormat.test(medium.format ?? '')) ? 0 : 1,
     dateOrder(release.date),
+    release.media.length > 0 && release.media.every((medium) => digitalFormat.test(medium.format ?? '')) ? 0 : 1,
     release.mbid,
   ] as const
   return [...candidates].sort((a, b) => {

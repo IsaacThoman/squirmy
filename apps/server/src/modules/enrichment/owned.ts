@@ -19,6 +19,16 @@ import { albumChanged, albumOwned, attempt, currentId, externalIdOf, linkExterna
 const goodCoverPx = 500
 /** ISRC lookups per album for recordings the album's Deezer page did not cover. */
 const isrcLookups = 30
+/** A `releases.format` summary whose media are all Digital Media (single or multi-disc). */
+export const digitalReleaseFormat = /^(?:\d+×)?digital media$/i
+const releaseCoverUrl = /^https?:\/\/coverartarchive\.org\/release\/[0-9a-f-]{36}\//i
+
+export type CoverSources = {
+  releaseMbid: string | null
+  releaseFormat: string | null
+  groupMbid: string | null
+  deezerCover: string | null
+}
 
 /**
  * Album detail first, then for an album with present files: the cover, a description,
@@ -31,8 +41,8 @@ export async function enrichAlbum(id: string): Promise<void> {
   await albumDetailRun(id)
   const albumId = await currentId('album', id)
   if (!albumId || !(await albumOwned(albumId))) return
-  const [album] = await db.execute<{ mbid: string | null; releaseMbid: string | null; barcode: string | null; description: string | null; genres: string[]; primaryArtistId: string | null; artistName: string | null }>(sql`
-    select a.mbid, rl.mbid as "releaseMbid", rl.barcode, a.description, a.genres, a.primary_artist_id as "primaryArtistId", ar.name as "artistName"
+  const [album] = await db.execute<{ mbid: string | null; releaseMbid: string | null; releaseFormat: string | null; barcode: string | null; description: string | null; genres: string[]; primaryArtistId: string | null; artistName: string | null }>(sql`
+    select a.mbid, rl.mbid as "releaseMbid", rl.format as "releaseFormat", rl.barcode, a.description, a.genres, a.primary_artist_id as "primaryArtistId", ar.name as "artistName"
     from albums a left join releases rl on rl.id = ${canonicalRelease('a')} left join artists ar on ar.id = a.primary_artist_id
     where a.id = ${albumId}`)
   if (!album) return
@@ -47,7 +57,7 @@ export async function enrichAlbum(id: string): Promise<void> {
       }
     }),
     await attempt('cover', async () => {
-      if (await ownedCover(albumId, { releaseMbid: album.releaseMbid, groupMbid: album.mbid, deezerCover: found.deezer?.coverUrl ?? null })) found.shown = true
+      if (await ownedCover(albumId, { releaseMbid: album.releaseMbid, releaseFormat: album.releaseFormat, groupMbid: album.mbid, deezerCover: found.deezer?.coverUrl ?? null })) found.shown = true
     }),
     await attempt('description', async () => {
       if (await addDescription(albumId, album, found.deezer)) found.shown = true
@@ -106,32 +116,85 @@ async function linkTracksByIsrc(albumId: string): Promise<Map<number, number>> {
 
 /**
  * Keeps a stored cover that is at least 500 px on its short side (folder or embedded art,
- * usually). Otherwise downloads, in order, the Cover Art Archive's release front, its
- * release-group front and Deezer's cover until one is 500 px, stores them, and uses the
- * largest when it beats what the album has. Returns whether it gave the album a cover.
+ * usually). Otherwise downloads candidates until one is 500 px, stores them, and uses the
+ * largest when it beats what the album has. A digital release's own Cover Art Archive front
+ * comes first (edition-exact digital artwork); for physical or unknown pressings, the
+ * release-group front and Deezer come ahead of the pressing's own cover, because physical
+ * pressings on the Cover Art Archive often hold camera photos or scans of a jewel case.
+ * Returns whether it gave the album a cover.
  */
-async function ownedCover(albumId: string, sources: { releaseMbid: string | null; groupMbid: string | null; deezerCover: string | null }): Promise<boolean> {
-  const [current] = await db.select({ status: assets.status, width: assets.width, height: assets.height }).from(albums)
-    .innerJoin(assets, eq(assets.id, albums.artworkAssetId)).where(eq(albums.id, albumId))
+async function ownedCover(albumId: string, sources: CoverSources): Promise<boolean> {
+  const [current] = await db.select({
+    locked: albums.artworkLocked,
+    status: assets.status,
+    width: assets.width,
+    height: assets.height,
+    remoteUrl: assets.remoteUrl,
+  }).from(albums)
+    .leftJoin(assets, eq(assets.id, albums.artworkAssetId))
+    .where(eq(albums.id, albumId))
+  if (!current || current.locked) return false
   const side = (asset: { width: number | null; height: number | null } | undefined) => Math.min(asset?.width ?? 0, asset?.height ?? 0)
-  let best = { id: null as string | null, side: current?.status === 'ready' ? side(current) : 0 }
+  let best = { id: null as string | null, side: current.status === 'ready' ? side(current) : 0 }
   if (best.side >= goodCoverPx) return false
 
-  const candidates = [
-    () => (sources.releaseMbid ? coverart.getReleaseCover(sources.releaseMbid) : null),
-    () => (sources.groupMbid ? coverart.getReleaseGroupCover(sources.groupMbid) : null),
-    () => sources.deezerCover,
-  ]
+  const isDigital = digitalReleaseFormat.test(sources.releaseFormat ?? '')
+  // A clean lazy remote cover already on the album (Deezer search, release-group discography)
+  // beats falling back to a physical pressing's Cover Art Archive photo.
+  const cleanRemote = current.status === 'remote' && current.remoteUrl && !releaseCoverUrl.test(current.remoteUrl)
+    ? current.remoteUrl
+    : null
+  const release = () => (sources.releaseMbid ? coverart.getReleaseCover(sources.releaseMbid) : null)
+  const group = () => (sources.groupMbid ? coverart.getReleaseGroupCover(sources.groupMbid) : null)
+  const deezerCover = () => sources.deezerCover
+  const candidates = isDigital
+    ? [release, group, deezerCover, ...(cleanRemote ? [() => cleanRemote] : [])]
+    : [group, deezerCover, ...(cleanRemote ? [() => cleanRemote] : []), release]
+
+  const tried = new Set<string>()
   for (const candidate of candidates) {
     if (best.side >= goodCoverPx) break
     const url = await candidate()
-    const image = url ? await fetchImage(url) : null
-    const asset = url && image ? await storeImage(image.bytes, { kind: 'cover', source: url }).catch(() => null) : null
+    if (!url || tried.has(url)) continue
+    tried.add(url)
+    const image = await fetchImage(url)
+    const asset = image ? await storeImage(image.bytes, { kind: 'cover', source: url }).catch(() => null) : null
     if (asset && side(asset) > best.side) best = { id: asset.id, side: side(asset) }
   }
   if (!best.id) return false
   await assignAlbumArtwork(albumId, best.id, { onlyIfEmpty: false })
   return true
+}
+
+/**
+ * Replaces an album's physical-pressing Cover Art Archive cover with a clean digital one
+ * when available: a digital canonical release's own front, else the release-group front,
+ * else Deezer. Skips candidates whose stored bytes match `currentAssetId` and never clears
+ * the existing cover if no better one is at least 500 px.
+ */
+export async function replacePhysicalCover(albumId: string, currentAssetId: string, sources: CoverSources): Promise<boolean> {
+  const isDigital = digitalReleaseFormat.test(sources.releaseFormat ?? '')
+  const candidates = [
+    ...(isDigital && sources.releaseMbid ? [() => coverart.getReleaseCover(sources.releaseMbid!)] : []),
+    ...(sources.groupMbid ? [() => coverart.getReleaseGroupCover(sources.groupMbid!)] : []),
+    ...(sources.deezerCover ? [() => sources.deezerCover] : []),
+  ]
+  const tried = new Set<string>()
+  for (const candidate of candidates) {
+    const url = await candidate()
+    if (!url || tried.has(url)) continue
+    tried.add(url)
+    const image = await fetchImage(url)
+    if (!image) continue
+    const asset = await storeImage(image.bytes, { kind: 'cover', source: url }).catch(() => null)
+    if (!asset || asset.id === currentAssetId) continue
+    if (Math.min(asset.width ?? 0, asset.height ?? 0) < goodCoverPx) continue
+    if (await assignAlbumArtwork(albumId, asset.id, { onlyIfEmpty: false })) {
+      await albumChanged(albumId)
+      return true
+    }
+  }
+  return false
 }
 
 /** The English Wikipedia summary linked from the release group, and Deezer's genres when MusicBrainz has none. Returns whether it wrote either. */

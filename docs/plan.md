@@ -101,7 +101,7 @@ discover → probe → group → match → enrich → measure loudness
   5. AcoustID fingerprints when a key is set and no earlier candidate qualifies for automatic acceptance.
   6. Below the threshold, a review queue with "Fix match" for plausible candidates.
 - **Manual matches are locked.** A rescan never overwrites them.
-- **Enrich.** Covers (the folder image or embedded art, whichever is larger; when that is under 500 px, the Cover Art Archive release, then release group, then Deezer, keeping the largest), artist images, bios, lyrics (`.lrc` sidecar or embedded, synced first, then LRCLIB). `sharp` resizes images and produces the album color and a blur placeholder.
+- **Enrich.** Covers (the folder image or embedded art, whichever is larger; when that is under 500 px, the Cover Art Archive digital release or release group, then Deezer, falling back to a physical release front last, keeping the largest), artist images, bios, lyrics (`.lrc` sidecar or embedded, synced first, then LRCLIB). `sharp` resizes images and produces the album color and a blur placeholder.
 - **Every stage is a resumable job.** Heavy ones run at low priority.
 
 Music is playable from its tags the whole time identification runs, and the admin page shows progress.
