@@ -1,15 +1,12 @@
 import { spawn } from 'node:child_process'
-import { setPriority } from 'node:os'
 import { Worker } from 'node:worker_threads'
 import { getConfig } from '../../config.js'
-import { audioInput } from '../../lib/ffmpeg.js'
+import { audioInput, yieldCpu } from '../../lib/ffmpeg.js'
 import { SAMPLE_RATE, SonicAnalyzer, type SonicFeatures } from './dsp/analyzer.js'
 import type { SonicWorkerRequest, SonicWorkerResponse } from './worker.js'
 
 /** Longer tracks (DJ mixes, live sets) are analysed for their first half hour only. */
 export const MAX_ANALYSIS_SECONDS = 30 * 60
-/** The lowest scheduling priority: decoding gives way to everything else on the machine. */
-const DECODER_NICENESS = 19
 const WORKER_START_TIMEOUT_MS = 10_000
 
 type AnalyzerWorker = {
@@ -101,11 +98,7 @@ export async function analyzeAudioFile(file: string, options: { timeoutMs?: numb
       '-map', '0:a:0', '-vn', '-ac', '1', '-ar', String(SAMPLE_RATE), '-t', String(MAX_ANALYSIS_SECONDS),
       '-f', 'f32le', '-',
     ], { stdio: ['ignore', 'pipe', 'pipe'], signal: options.signal })
-    try {
-      if (child.pid) setPriority(child.pid, DECODER_NICENESS)
-    } catch {
-      // Some containers refuse priority changes; the decode then runs at normal priority.
-    }
+    yieldCpu(child)
     const fallbackAnalyzer = worker ? null : new SonicAnalyzer()
     let carry: Buffer = Buffer.alloc(0)
     let stderr = ''
