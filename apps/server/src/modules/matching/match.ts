@@ -18,7 +18,7 @@ import { acoustid, musicbrainz } from '../metadata/index.js'
 import type { MbRelease, MbReleaseSummary } from '../metadata/musicbrainz.js'
 import { applyMatch, enqueueEnrichment, type ApplyResult } from './apply.js'
 import { majority, taggedAlbumArtist } from './local.js'
-import { dateOrder, evaluate, preferredFormat, rank, textSimilarity, toCandidate, type Evaluation, type FileEvidence, type GroupEvidence } from './score.js'
+import { dateOrder, digitalFormat, evaluate, preferredFormat, rank, textSimilarity, toCandidate, type Evaluation, type FileEvidence, type GroupEvidence } from './score.js'
 
 export type GroupFile = typeof mediaFiles.$inferSelect
 
@@ -99,9 +99,10 @@ function groupSummary(files: GroupFile[]): MatchGroupSummary {
 /**
  * Orders release summaries by how likely their track list fits, before any is fetched,
  * and keeps the first `limit` with distinct shapes: pressings of one edition share a
- * track list, so fetching more than one of them only costs time.
+ * track list, so fetching more than one of them only costs time. Ties on the same date
+ * prefer Digital Media over physical pressings.
  */
-function preselect(summaries: MbReleaseSummary[], evidence: GroupEvidence, limit = fetchLimit, votes?: Map<string, number>): string[] {
+export function preselect(summaries: MbReleaseSummary[], evidence: GroupEvidence, limit = fetchLimit, votes?: Map<string, number>): string[] {
   const fileCount = evidence.files.length
   const discs = new Set(evidence.files.map((file) => file.disc ?? 1)).size
   const priority = (release: MbReleaseSummary) => {
@@ -123,9 +124,11 @@ function preselect(summaries: MbReleaseSummary[], evidence: GroupEvidence, limit
     if (release.media.length > 0 && release.media.every((medium) => preferredFormat.test(medium.format ?? ''))) value += 0.2
     return value
   }
+  const isDigital = (release: MbReleaseSummary) =>
+    release.media.length > 0 && release.media.every((medium) => digitalFormat.test(medium.format ?? ''))
   const ordered = summaries
-    .map((release) => ({ release, value: priority(release) }))
-    .sort((a, b) => b.value - a.value || dateOrder(a.release.date).localeCompare(dateOrder(b.release.date)))
+    .map((release) => ({ release, value: priority(release), digital: isDigital(release) ? 0 : 1 }))
+    .sort((a, b) => b.value - a.value || dateOrder(a.release.date).localeCompare(dateOrder(b.release.date)) || a.digital - b.digital)
   const chosen: string[] = []
   const shapes = new Set<string>()
   for (const { release } of ordered) {

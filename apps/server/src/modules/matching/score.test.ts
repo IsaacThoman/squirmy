@@ -209,6 +209,22 @@ describe('rank', () => {
     expect(dateOrder('1997')).toBe('1997-99-99')
     expect(dateOrder(null)).toBe('9999')
   })
+
+  it('prefers Digital Media over CD on a same-day tie regardless of MBID order', () => {
+    const evidence = album(files(okComputer))
+    const cd = release('OK Computer', [okComputer], {
+      mbid: '1bbc206f-8187-429a-a1d5-e90923eae5aa',
+      date: '2025-08-22',
+      media: [{ format: 'CD', trackCount: 12 }],
+    })
+    const digital = release('OK Computer', [okComputer], {
+      mbid: '2949a37d-7824-46d6-ae09-c156ee3bd063',
+      date: '2025-08-22',
+      media: [{ format: 'Digital Media', trackCount: 12 }],
+    })
+    const ranked = rank([cd, digital].map((candidate) => ({ release: candidate, evaluation: evaluate(evidence, candidate) })))
+    expect(ranked.map((entry) => entry.release.mbid)).toEqual([digital.mbid, cd.mbid])
+  })
 })
 
 describe('evaluate parity across ordered, shuffled, multi-disc and adversarial sets', () => {

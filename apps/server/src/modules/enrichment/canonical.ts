@@ -1,7 +1,7 @@
 import { matchKey } from '../../lib/text.js'
 import { printedTitleKey } from '../search/keys.js'
 import type { MbReleaseSummary } from '../metadata/musicbrainz.js'
-import { dateOrder, preferredFormat } from '../matching/score.js'
+import { dateOrder, digitalFormat, preferredFormat } from '../matching/score.js'
 
 /** Official first; promotional copies, bootlegs and pseudo-releases only when nothing better exists. */
 const statusRank = (status: string | null) => {
@@ -27,8 +27,6 @@ const censored = (release: MbReleaseSummary) => /\b(clean|edited|censored)\b/i.t
 const otherMix = (release: MbReleaseSummary) =>
   /\b(dolby|atmos|spatial|surround|binaural|360|quadraphonic|5\.1|7\.1|instrumentals?|a ?cappella|acapella|karaoke|sped up|slowed)\b/i
     .test(`${release.disambiguation} ${release.title}`)
-
-const digitalFormat = /^digital media$/i
 
 /** What identifies the edition a store album is, as far as it is known. */
 export type EditionHint = {
