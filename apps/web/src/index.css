@@ -281,6 +281,32 @@
 }
 
 /*
+ * Forced colors (Windows contrast themes) drop box shadows and backgrounds, which draw the focus
+ * ring and the current menu item. There a real outline takes their place. Outside every layer, so
+ * it wins over `outline-none`.
+ */
+@media (forced-colors: active) {
+  /* What takes focus only from script (the page, a dialog, a menu's own box) stays unmarked, as elsewhere. */
+  :focus-visible:not(main, aside, [role='dialog'], [role='alertdialog'], [role='menu'], [data-lean-back]) {
+    outline: 2px solid Highlight;
+    outline-offset: 0;
+  }
+  .focus-visible\:ring-inset:focus-visible { outline-offset: -2px; }
+  /* A card's link draws its ring around the whole card. */
+  .focus-visible\:after\:ring-2:focus-visible {
+    outline: none;
+    &::after { outline: 2px solid Highlight; }
+  }
+  .focus-visible\:after\:ring-inset:focus-visible::after { outline-offset: -2px; }
+  /* The item the arrows are on: in a menu, and in a list whose field keeps the focus (not the lyric being sung). */
+  [data-highlighted],
+  [role='option'][aria-selected='true']:not([data-active]) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+/*
  * Animations run once, at once, so they land on their end state; an endless one cut to 1ms would
  * otherwise loop a thousand times a second and flicker.
  */
