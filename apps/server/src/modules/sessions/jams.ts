@@ -589,7 +589,7 @@ export function jams({ clock, update }: { clock: Clock; update: Update }) {
           byLink.set(hashToken(created.link), created)
           arm(created)
           const host = { userId, name: user.name || user.username, joinedAt: now }
-          update(record, { id: newId(), hostUserId: userId, members: [host], startedAt: now, allowLibraryEdits: true }, device.canPlay ? device.id : undefined)
+          update(record, { id: newId(), hostUserId: userId, members: [host], startedAt: now, allowLibraryEdits: false }, device.canPlay ? device.id : undefined)
         }
       } else if (!room) return { ok: false, error: 'not_in_jam' }
       else if (request.action === 'end') end(room)

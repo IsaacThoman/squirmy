@@ -192,7 +192,7 @@ export const JamInfo = z.object({
   /** Host first, then guests in the order they joined. */
   members: z.array(JamMember),
   startedAt: z.number(),
-  /** Enabled in a new room. Servers without guest Library support omit this. */
+  /** Off in a new room, until the host turns it on. Servers without guest Library support omit this. */
   allowLibraryEdits: z.boolean().optional(),
 })
 export type JamInfo = z.infer<typeof JamInfo>

@@ -34,7 +34,7 @@ import { announceAvailability } from '../acquisition/resolve.js'
 import { createSession } from '../auth/service.js'
 import { albumVersions } from '../catalog/versions.js'
 import { empty as emptySearchResults } from '../search/catalog.js'
-import { createPlaylist, deletePlaylist, getPlaylist, setPlaylistCollaborator, updatePlaylist } from '../userdata/playlists.js'
+import { addPlaylistItems, createPlaylist, deletePlaylist, getPlaylist, setPlaylistCollaborator, updatePlaylist } from '../userdata/playlists.js'
 import { sessionsModule } from './index.js'
 import { configureSessions, getSnapshot, remotes } from './service.js'
 import { serial } from './store.js'
@@ -229,6 +229,13 @@ describe('listen together', () => {
     expect(token).not.toEqual(started.jam.id)
     expect(JSON.stringify(started)).not.toContain(token)
     return { speaker, token, id: started.jam.id }
+  }
+
+  /** As `start`, with the host letting guests edit the Library, which is off in a new session. */
+  async function startEditable() {
+    const started = await start()
+    expect(await started.speaker.client.jam({ action: 'setLibraryEdits', allowed: true })).toMatchObject({ ok: true, jam: { allowLibraryEdits: true } })
+    return started
   }
 
   it('streams levels only to a live participant and closes the stream immediately on removal', async () => {
@@ -709,12 +716,12 @@ describe('listen together', () => {
     expect(queue?.queue).toHaveLength(0)
   })
 
-  it('saves to the host by default and refreshes other guests without a playback or queue update', async () => {
-    const { token, speaker } = await start()
+  it('saves to the host once edits are allowed and refreshes other guests without a playback or queue update', async () => {
+    const { token, speaker } = await startEditable()
     const first = body(await join(token), JamJoined)
     const { guestToken: other, snapshot } = body(await join(token), JamJoined)
     const key = first.guestToken
-    expect(snapshot).toMatchObject({ allowLibraryEdits: true, libraryVersion: 0 })
+    expect(snapshot.allowLibraryEdits).toBe(true)
     expect(speaker.client.getSnapshot().session.jam?.allowLibraryEdits).toBe(true)
     const id = album.tracks[0]!.recordingId
     const poll = (since: JamSnapshot) => get(other,
@@ -763,8 +770,51 @@ describe('listen together', () => {
     expect(body(await app.inject({ url: '/api/v1/library/artists', headers: account(host) }), ArtistPage).items[0]?.id).toBe(album.artist.id)
   })
 
+  it('starts view only, and lets guests change the host’s Library only while the host allows it', async () => {
+    const { token, speaker } = await start()
+    const { guestToken: key, snapshot } = body(await join(token), JamJoined)
+    expect(snapshot.allowLibraryEdits).toBe(false)
+    const id = album.tracks[0]!.recordingId
+    const list = await createPlaylist(host.userId, { name: 'Private evening' })
+    await addPlaylistItems(host.userId, list.id, playAlbum().tracks.slice(0, 2))
+    const items = async () => (await getPlaylist(host.userId, list.id)).items
+    const [first, second] = await items()
+    const path = `/playlists/${list.id}`
+    // Whether edits are allowed never changes what guests can see: private playlists show either way.
+    const sees = async () => {
+      expect(body(await get(key, '/library/playlists'), JamPlaylistPage).items).toMatchObject([{ name: 'Private evening' }])
+      expect(body(await get(key, `/library${path}`), JamPlaylistDetail).items.length).toBeGreaterThan(0)
+      for (const url of ['/home', '/items', '/albums', '/artists', '/tracks', '/liked', '/mixes', '/genres', '/collection/albums']) {
+        expect((await get(key, `/library${url}`)).statusCode).toBe(200)
+      }
+      await send(key, { type: 'enqueue', placement: 'last', tracks: playAlbum().tracks.slice(0, 1) })
+    }
+    const writes = [
+      () => edit(key, 'PUT', `/likes/track/${id}`), () => edit(key, 'DELETE', `/likes/track/${id}`),
+      () => edit(key, 'PUT', `/pins/playlist/${list.id}`), () => edit(key, 'DELETE', `/pins/playlist/${list.id}`),
+      () => post(key, '/library/playlists', { name: 'By a guest' }), () => post(key, `/library${path}/items`, { tracks: [{ trackId: id }] }),
+      () => post(key, `/library${path}/items/move`, { itemId: second!.itemId, toIndex: 0 }),
+      () => edit(key, 'DELETE', `${path}/items/${first!.itemId}`),
+    ]
+    await sees()
+    for (const write of writes) expect(errorCode(await write(), 403)).toBe('library_read_only')
+    expect(await items()).toEqual([first, second])
+
+    await speaker.client.jam({ action: 'setLibraryEdits', allowed: true })
+    await sees()
+    for (const write of writes) expect((await write()).statusCode).toBe(200)
+    expect((await items()).map(item => item.itemId)).toEqual([second!.itemId, expect.any(String)])
+    // Never through a guest, allowed or not: renaming, publishing or deleting a playlist, and the host's history.
+    for (const method of ['PATCH', 'DELETE'] as const) {
+      expect((await app.inject({ method, url: `/api/v1/jam/library${path}`, headers: { 'x-jam-token': key }, payload: {} })).statusCode).toBe(404)
+    }
+    expect((await get(key, '/library/history')).statusCode).toBe(404)
+    await speaker.client.jam({ action: 'setLibraryEdits', allowed: false })
+    expect(errorCode(await writes[0]!(), 403)).toBe('library_read_only')
+  })
+
   it('filters Library before paging and keeps only pins that belong to a category', async () => {
-    const { token } = await start()
+    const { token } = await startEditable()
     const { guestToken: key, snapshot } = body(await join(token), JamJoined)
     expect(snapshot.supportsLibraryFilters).toBe(true)
     const other = await createAlbum({ owned: true, title: 'Later' })
@@ -793,7 +843,7 @@ describe('listen together', () => {
   })
 
   it('finds only shared library music and genres, including when the host turns editing off', async () => {
-    const { token, speaker } = await start()
+    const { token, speaker } = await startEditable()
     const { guestToken: key } = body(await join(token), JamJoined)
     const saved = await createAlbum({ title: 'Winter Blues', owned: true, tracks: [{ title: 'Snowdrift' }] })
     const outside = await createAlbum({ title: 'Winter Elsewhere', owned: true, tracks: [{ title: 'Snowdrift' }] })
@@ -850,7 +900,7 @@ describe('listen together', () => {
   })
 
   it('keeps the host’s Library and all playback controls available when the host disables edits', async () => {
-    const { token, speaker } = await start()
+    const { token, speaker } = await startEditable()
     const { guestToken: key } = body(await join(token), JamJoined)
     const id = album.tracks[0]!.recordingId
     const list = body(await post(key, '/library/playlists', { name: 'Evening' }), JamPlaylist)
@@ -893,11 +943,11 @@ describe('listen together', () => {
     await change(false)
     await speaker.client.jam({ action: 'end' })
     expect(errorCode(await edit(key, 'PUT', `/likes/track/${id}`), 410)).toBe('jam_ended')
-    expect(await speaker.client.jam({ action: 'start' })).toMatchObject({ ok: true, jam: { allowLibraryEdits: true } })
+    expect(await speaker.client.jam({ action: 'start' })).toMatchObject({ ok: true, jam: { allowLibraryEdits: false } })
   })
 
   it('uses the host’s playlist membership, redacts account details and limits track edits to host-owned lists', async () => {
-    const { token } = await start()
+    const { token } = await startEditable()
     const { guestToken: key } = body(await join(token), JamJoined)
     const tracks = playAlbum().tracks.slice(0, 2)
     const privateList = await createPlaylist(guest.userId, { name: 'Secret' })
@@ -941,7 +991,7 @@ describe('listen together', () => {
   })
 
   it('reports a simultaneous playlist add only to the listener whose duplicate was skipped', async () => {
-    const { token } = await start()
+    const { token } = await startEditable()
     const [one, two] = await Promise.all([join(token), join(token)])
     const keys = [one, two].map(reply => body(reply, JamJoined).guestToken)
     const playlist = await createPlaylist(host.userId, { name: 'Morning' })
@@ -958,7 +1008,7 @@ describe('listen together', () => {
   })
 
   it('rejects a stale guest undo when another listener just moved the same occurrence', async () => {
-    const { token } = await start()
+    const { token } = await startEditable()
     const one = body(await join(token), JamJoined).guestToken
     const two = body(await join(token), JamJoined).guestToken
     const playlist = await createPlaylist(host.userId, { name: 'Daybreak' })
@@ -982,7 +1032,7 @@ describe('listen together', () => {
   })
 
   it('shows saved mixes with music but without recipes and excludes unsaved mixes', async () => {
-    const { token } = await start()
+    const { token } = await startEditable()
     const { guestToken: key } = body(await join(token), JamJoined)
     const id = newId()
     const track = { id: album.tracks[0]!.recordingId, albumId: album.albumId, durationMs: 200_000 }
@@ -1616,7 +1666,7 @@ describe('listen together', () => {
   })
 
   it('resolves merged artists and handles unliked cursor boundaries on /library/artists/:id/liked', async () => {
-    const { token } = await start()
+    const { token } = await startEditable()
     const { guestToken: key } = body(await join(token), JamJoined)
     const winner = await createArtist({ name: 'Merged Winner' })
     const loser = await createArtist({ name: 'Merged Loser' })
