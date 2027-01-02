@@ -35,11 +35,12 @@ export function startTrackDrag(event: DragEventLike, drag: TrackDrag) {
   event.dataTransfer.setData('text/plain', drag.tracks.map(track => `${track.title} – ${track.artistCredit}`).join('\n'))
 }
 
-/** A card's drag. The card is a link, so the browser's own data (its address) stays with it. */
+/** Only the app's drop targets need the collection identifier. */
 export function startCollectionDrag(event: DragEventLike, collection: CollectionDrag) {
   currentCollection = collection
   current = null
-  event.dataTransfer.effectAllowed = 'copyLink'
+  event.dataTransfer.clearData?.()
+  event.dataTransfer.effectAllowed = 'copy'
   event.dataTransfer.setData(collectionType, `${collection.kind}:${collection.id}`)
 }
 

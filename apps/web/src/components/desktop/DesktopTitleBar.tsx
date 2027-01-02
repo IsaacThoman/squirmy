@@ -74,13 +74,13 @@ export function DesktopTitleBar() {
   }, [windows, fullscreen])
   if (!desktop || fullscreen) return null
   const chrome = desktop.selecting ? undefined : desktop.chrome
-  const playing = chrome?.nowPlayingArtwork
+  const playing = chrome?.nowPlayingOpen || !!chrome?.nowPlayingArtwork
   const cap = playing ? undefined : chrome
   const besideLights = desktopOs() === 'darwin' && cap && !cap.mobile && !cap.collapsed
   // The page and Now Playing reach the top of a wide window and bring their own place to drag it by.
-  const underPage = besideLights || (windows && chrome && !chrome.mobile)
+  const underPage = besideLights || ((windows || playing) && chrome && !chrome.mobile)
   const interactive = cap && !cap.mobile && !coarse && !cap.modalOpen
-  const artwork = playing ?? chrome?.onArtwork
+  const artwork = playing ? chrome?.nowPlayingArtwork : chrome?.onArtwork
   // Behind a dialog the name stands in for the sidebar's own, so it keeps that size and place.
   // A window with no sidebar in the title bar gets the small one, and Now Playing none.
   const standsIn = cap && !cap.mobile && !coarse

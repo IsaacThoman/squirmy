@@ -1,5 +1,5 @@
 import { useDesktop } from '@/desktop/context'
-import { desktopOs, isDesktopRuntime } from '@/lib/desktop'
+import { isDesktopRuntime } from '@/lib/desktop'
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { playingFromLabel, streamFormat } from '@squirmy/client-core'
 import { ChevronDown, Info, Maximize2, Minimize2 } from 'lucide-react'
@@ -264,7 +264,7 @@ function NowPlayingContent({ display, open, pane: desktopPane, onPaneChange, onO
         onBlurCapture={() => { if (isDesktopRuntime()) setKeyboardFocus(false) }}
         className="now-playing-toolbar relative flex h-14 shrink-0 items-center justify-between gap-3 px-3 max-[360px]:gap-1 max-[360px]:px-2 md:px-5"
       >
-        {desktopOs() === 'win32' && <div aria-hidden className="desktop-drag pointer-events-none absolute inset-y-0 left-0 right-(--desktop-right) max-md:hidden" />}
+        {isDesktopRuntime() && <div aria-hidden className="desktop-drag pointer-events-none absolute inset-y-0 left-(--desktop-left) right-(--desktop-right) max-md:hidden" />}
         <DialogPrimitive.Close asChild>
           <IconButton label="Close Now Playing" tooltip={false} className="text-foreground max-md:size-11 pointer-coarse:size-11"><ChevronDown /></IconButton>
         </DialogPrimitive.Close>

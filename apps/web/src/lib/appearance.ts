@@ -9,7 +9,9 @@ import { colorThemeStylesheet, DEFAULT_COLOR_THEME_ID, findColorTheme, type Them
  * flashes the wrong colors; keep the two in step.
  */
 export type AppearanceMode = 'light' | 'dark' | 'system'
-export type Appearance = { mode: AppearanceMode; theme: string; overrideBackdrop: boolean }
+export const animationSpeeds = [0.1, 0.25, 0.5, 1] as const
+type AnimationSpeed = typeof animationSpeeds[number]
+export type Appearance = { animationSpeed?: AnimationSpeed; mode: AppearanceMode; theme: string; overrideBackdrop: boolean }
 
 export const APPEARANCE_STORAGE_KEY = 'squirmy.appearance'
 const STYLE_ELEMENT_ID = 'squirmy-color-theme'
@@ -23,6 +25,7 @@ function read(): Appearance {
       mode: MODES.includes(saved.mode as AppearanceMode) ? saved.mode as AppearanceMode : fallback.mode,
       theme: findColorTheme(saved.theme).id,
       overrideBackdrop: saved.overrideBackdrop === true,
+      ...animationSetting(saved.animationSpeed),
     }
   } catch {
     return fallback
@@ -89,6 +92,7 @@ function stored(appearance: Appearance): string {
     mode: appearance.mode,
     theme: appearance.theme,
     ...(appearance.overrideBackdrop ? { overrideBackdrop: true } : {}),
+    ...animationSetting(appearance.animationSpeed),
     css,
   })
 }
@@ -128,6 +132,8 @@ export function startAppearance() {
   refreshSaved(current)
   if (started) return
   started = true
+  document.addEventListener('transitionrun', slowMotion)
+  document.addEventListener('animationstart', slowMotion)
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => apply(current))
   window.addEventListener('storage', event => {
     // A null key is another tab clearing all of storage, this choice with it.
@@ -136,6 +142,26 @@ export function startAppearance() {
     apply(current)
     for (const listener of listeners) listener()
   })
+}
+
+function animationSetting(speed?: AnimationSpeed) {
+  return speed && speed !== 1 && animationSpeeds.includes(speed) ? { animationSpeed: speed } : {}
+}
+
+// Scale finite CSS motion, including delayed transitions, without slowing looping
+// indicators or changing media playback. Respect the system reduced-motion setting.
+function slowMotion(event: Event) {
+  const speed = current.animationSpeed
+  if (!speed || !(event.target instanceof Element) || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  for (const animation of event.target.getAnimations()) {
+    if (animation.effect?.getTiming().iterations !== Infinity && animation.playbackRate !== speed) {
+      animation.updatePlaybackRate(speed)
+    }
+  }
+}
+
+export function setAnimationSpeed(animationSpeed: AnimationSpeed) {
+  set({ ...current, animationSpeed: animationSpeed === 1 ? undefined : animationSpeed })
 }
 
 export function setAppearanceMode(mode: AppearanceMode) {
