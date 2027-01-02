@@ -400,6 +400,9 @@ describe('admin host supervisor proxy', () => {
       expect(connectRes.statusCode).toBe(200)
       const info = ConnectInfo.parse(connectRes.json())
       expect(info.supervised).toBe(false)
+      expect(info.needsAddress).toBe(false)
+      const lan = discoverLanIpv4()[0]
+      expect(info.endpoints.find(e => e.kind === 'lan')?.url).toBe(lan ? `http://${lan}:4747` : undefined)
       expect(info.bonjourEnabled).toBe(true)
       expect(info.relayEnabled).toBe(false)
       expect(info.relayStatus).toBeNull()
@@ -422,6 +425,62 @@ describe('admin host supervisor proxy', () => {
     } finally {
       await app.close()
     }
+  })
+
+  describe('in a container', () => {
+    async function connect(env: Record<string, string>, request: { host: string; address?: string; headers?: Record<string, string> }) {
+      setBaseEnv({ SQUIRMY_CONTAINER: 'true', ...env })
+      const app = await createTestHostApp('admin')
+      try {
+        const res = await app.inject({
+          method: 'GET',
+          url: `${API_PREFIX}/admin/connect`,
+          query: request.address === undefined ? {} : { address: request.address },
+          headers: { host: request.host, ...request.headers },
+        })
+        expect(res.statusCode).toBe(200)
+        const info = ConnectInfo.parse(res.json())
+        return { needsAddress: info.needsAddress, urls: info.endpoints.map(endpoint => `${endpoint.kind} ${endpoint.url}`) }
+      } finally {
+        await app.close()
+      }
+    }
+
+    it('never offers the container’s own address', async () => {
+      const own = discoverLanIpv4()
+      const { urls, needsAddress } = await connect({}, { host: 'localhost:8080', address: 'http://localhost:8080' })
+      expect(needsAddress).toBe(true)
+      // The mapped port the admin has open, not the port inside the container.
+      expect(urls).toEqual(['local http://localhost:8080'])
+      expect(own.some(ip => urls.join().includes(ip))).toBe(false)
+    })
+
+    it('uses PUBLIC_URL first, unless only this machine can open it', async () => {
+      const open = { host: '192.168.1.20:4747', address: 'http://192.168.1.20:4747' }
+      expect(await connect({ PUBLIC_URL: 'https://music.example.com/' }, open)).toEqual({ needsAddress: false, urls: ['public https://music.example.com'] })
+      expect(await connect({ PUBLIC_URL: 'http://localhost:4747' }, open)).toEqual({ needsAddress: false, urls: ['lan http://192.168.1.20:4747'] })
+    })
+
+    it('uses the address the page is open at, else the request’s own', async () => {
+      // A proxy that is not trusted: the server sees http and an inner name, the browser knows better.
+      expect((await connect({}, { host: 'app:4747', address: 'https://music.example.com' })).urls).toEqual(['public https://music.example.com'])
+      expect((await connect({}, { host: '192.168.1.20:4747' })).urls).toEqual(['lan http://192.168.1.20:4747'])
+      // The desktop client's page has a reserved name of its own.
+      expect((await connect({}, { host: 'nas.local:4747', address: 'https://desktop.squirmy.invalid' })).urls).toEqual(['lan http://nas.local:4747'])
+    })
+
+    it('uses a typed address and asks again for one that cannot work', async () => {
+      expect(await connect({}, { host: 'localhost:4747', address: '192.168.1.20:4747/admin' }))
+        .toEqual({ needsAddress: false, urls: ['local http://localhost:4747', 'lan http://192.168.1.20:4747'] })
+      for (const address of ['http://127.0.0.1:4747', 'http://[::1]:4747', 'http://0.0.0.0:4747', 'javascript:alert(1)', 'not an address', '']) {
+        expect(await connect({}, { host: 'localhost:4747', address }), address).toEqual({ needsAddress: true, urls: ['local http://localhost:4747'] })
+      }
+    })
+
+    it('does not believe forwarded headers', async () => {
+      const headers = { 'x-forwarded-host': 'evil.example.com', 'x-forwarded-proto': 'https' }
+      expect((await connect({}, { host: 'localhost:4747', headers })).needsAddress).toBe(true)
+    })
   })
 
   it('requires admin role for /admin/connect and /admin/host/*', async () => {

@@ -27,9 +27,18 @@ export const ConnectEndpoint = z.object({
 })
 export type ConnectEndpoint = z.infer<typeof ConnectEndpoint>
 
+/** `GET /admin/connect` query. */
+export const ConnectQuery = z.object({
+  /** The address the page is open at, or one the admin typed. Used only by a server in a container without `PUBLIC_URL`. */
+  address: z.string().max(2048).optional(),
+})
+export type ConnectQuery = z.infer<typeof ConnectQuery>
+
 /** `GET /admin/connect`: connection endpoints, Bonjour state, and relay status when supervised. */
 export const ConnectInfo = z.object({
   endpoints: z.array(ConnectEndpoint),
+  /** No address other devices could use is known, so the page asks for one. */
+  needsAddress: z.boolean(),
   bonjourEnabled: z.boolean(),
   supervised: z.boolean(),
   relayEnabled: z.boolean(),

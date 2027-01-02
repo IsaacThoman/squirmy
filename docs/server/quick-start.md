@@ -77,6 +77,10 @@ curl http://localhost:4747/ready
 
 Additional users can register from the sign-in page for your approval, or you can create accounts in [Users and access](./users.md).
 
+## Connect your phone
+
+Open **Admin → Connect & remote** for a QR code. It holds `PUBLIC_URL` if you set one, otherwise the address you have Squirmy open at. If you opened `http://localhost:4747`, enter the address other devices use, such as `http://192.168.1.20:4747`.
+
 ## What happens during the first scan
 
 Track progress in **Admin → Library**:

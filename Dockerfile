@@ -66,6 +66,7 @@ WORKDIR /app
 ARG SQUIRMY_VERSION=
 ENV NODE_ENV=production \
     SQUIRMY_VERSION=${SQUIRMY_VERSION} \
+    SQUIRMY_CONTAINER=true \
     SQUIRMY_DATA_DIR=/data \
     SQUIRMY_WEB_DIST=/app/apps/web/dist \
     HOST=0.0.0.0 \

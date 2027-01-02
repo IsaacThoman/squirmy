@@ -27,6 +27,29 @@ describe('ConnectAdmin', () => {
     expect(screen.queryByRole('switch', { name: 'Enable remote access' })).toBeNull()
   })
 
+  it('sends the page’s address and asks for one other devices can open', async () => {
+    const { services, api } = fakeServices({ status: { supervised: false } })
+    const shown = await api.admin.connect()
+    api.admin.connect.mockClear()
+    const local = shown.endpoints.filter(endpoint => endpoint.kind === 'local')
+    api.admin.connect.mockImplementation(async query => (
+      query?.address === 'http://192.168.1.42:4000' ? shown : { ...shown, endpoints: local, needsAddress: true }
+    ))
+    renderWithApp(<ConnectAdmin />, '/admin/connect', services)
+
+    const field = await screen.findByLabelText('Server address')
+    expect(api.admin.connect).toHaveBeenCalledWith({ address: window.location.origin })
+    expect(screen.queryByRole('img')).toBeNull()
+
+    await userEvent.type(field, 'http://127.0.0.1:4000{Enter}')
+    expect(await screen.findByText('Other devices can’t open that address.')).toBeInTheDocument()
+
+    await userEvent.clear(field)
+    await userEvent.type(field, 'http://192.168.1.42:4000{Enter}')
+    expect(await screen.findByAltText('QR code for Local network')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Server address')).toBeNull()
+  })
+
   it('shows Off badge on Remote access (Relay) when relay is disabled', async () => {
     const { services } = fakeServices({ status: { supervised: true } })
     renderWithApp(<ConnectAdmin />, '/admin/connect', services)
@@ -42,6 +65,7 @@ describe('ConnectAdmin', () => {
         { kind: 'local', label: 'This computer', description: 'Local loopback', url: 'http://localhost:4000', qrSvg: 'data:image/svg+xml;base64,PHN2Zy8+' },
         { kind: 'public', label: 'Remote access', description: 'Reachable anywhere', url: 'https://studio.relay.example.com', qrSvg: 'data:image/svg+xml;base64,PHN2Zy8+' },
       ],
+      needsAddress: false,
       bonjourEnabled: false,
       supervised: true,
       relayEnabled: true,

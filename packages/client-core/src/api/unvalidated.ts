@@ -39,6 +39,7 @@ import type {
   ClearProviderMissesResponse,
   ConfirmTwoFactorRequest,
   ConnectInfo,
+  ConnectQuery,
   ConnectListenBrainzRequest,
   CreateAcquisitionProviderRequest,
   CreateAppPasswordRequest,
@@ -566,7 +567,7 @@ export function buildApiClient(options: Omit<ApiClientOptions, 'validate'>, hook
       /** How much the provider cache holds against its limit. */
       acquisitionUsage: () => get<AcquisitionUsage>('admin.acquisitionUsage', '/admin/acquisition/usage'),
       /** Reachable connection URLs, QR codes, Bonjour and relay state. */
-      connect: () => get<ConnectInfo>('admin.connect', '/admin/connect'),
+      connect: (query: ConnectQuery = {}) => get<ConnectInfo>('admin.connect', '/admin/connect', query),
       hostStatus: () => get<HostStatus>('admin.hostStatus', '/admin/host/status'),
       hostConfig: () => get<HostConfig>('admin.hostConfig', '/admin/host/config'),
       updateHostConfig: (body: UpdateHostConfigRequest) => send<HostConfig>('admin.updateHostConfig', 'PATCH', '/admin/host/config', body),

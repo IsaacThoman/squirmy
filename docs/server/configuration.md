@@ -69,6 +69,7 @@ services:
 | `FFMPEG_PATH` | `ffmpeg` | Path to `ffmpeg` (invoked with local-file protocol/format whitelists). |
 | `FFPROBE_PATH` | `ffprobe` | Path to `ffprobe` (invoked with the same whitelists). |
 | `FPCALC_PATH` | `fpcalc` | Path to Chromaprint `fpcalc` for AcoustID fingerprinting. |
+| `SQUIRMY_CONTAINER` | Unset (image: `true`) | Tells Squirmy its own network addresses are the container's, so **Admin → Connect & remote** uses `PUBLIC_URL` or the address you opened instead. |
 | `SQUIRMY_VERSION` | Unset (image: build arg) | Version reported in the UI, Subsonic responses, and outbound metadata User-Agent. |
 
 ## Server settings
